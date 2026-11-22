@@ -125,8 +125,9 @@ renders is the listening step, not part of this page.
 - Random walk to spread: the mandolin chord at depth 0.5, at 0.1 Hz and at 5 Hz, root 196 Hz.
 - Tracked root against manual root: the soft note, the fast run (note changes) and the chord, each
   as a `root_source=1` render and a `root_source=2` render. The chord is the case where the tracker
-  is least sure of one pitch, so its parameter-steps check reports the root jumps and can fail;
-  that is evidence for the listener, not a broken page.
+  is least sure of one pitch, so its parameter-steps check is the one to watch; with the stability
+  guard it passes (2 events, the same as the manual-root chord render), though the root still settles
+  on the chord's sub-harmonic, which is for the listener to judge.
 
 The page uses `output_format = "pcm16"` and is about 11 MB. Build and open it:
 

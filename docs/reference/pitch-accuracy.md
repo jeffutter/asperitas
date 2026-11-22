@@ -183,3 +183,25 @@ than the confidence gate. The owner chose to protect the tracked-root stage rath
 the stage's stability guard (`docs/reference/resonator.md`, Tracked root) only moves the root after an
 estimate has held for 10 ms, or 170 ms for a leap of more than 7 semitones, with the tracker
 unchanged. The numbers above are the tracker's alone and do not include the guard.
+
+### With the stability guard
+
+`asperitas-cli pitch-corpus` was run before and after checking the guard against the chord case and
+the output is identical: the tracker is unchanged, so the rows above (chord confident on 95.1% and
+89.3% of frames, fast runs within 50 cents on 89.7% and 87.2% of voiced time) are the same with and
+without the stage. What the guard changes is the root. From `asperitas-cli trace <clip> <prefix>
+--params root_source=2 root_hz=196`:
+
+| Clip | Confident estimate changes (semitone) | Root range | Root semitone changes |
+|---|--:|---|--:|
+| mandolin_chord | 27 | 146.8 to 196.0 Hz | 5 |
+| octave_mandolin_chord | 1 | 73.4 to 196.0 Hz | 17 |
+| mandolin_fast_run | 12 | 196.0 to 440.0 Hz | 14 |
+
+The root-change count rounds the glided root to a semitone per block, so it counts the glide's
+passage through intermediate semitones as well as target moves. On the tracked-root chord case of
+`audio/review/modulation.toml` (root 196 Hz, mandolin chord) the "parameter steps" check passes
+with 2 events at 0.011 s and 0.026 s, the same count as the manual-root chord render (the tracked
+fast run shows 4 events against 12 for the manual one). The chord's root still settles on its
+sub-harmonic (146.8 Hz) because the tracker holds that estimate steadily; a longer hold cannot reject
+it, only the tracker could (see `resonator.md`, Known limits).
