@@ -3,7 +3,8 @@
 #   cargo run --release -p asperitas-cli -- review audio/review/modulation.toml /private/tmp/modulation-review.html
 #   open /private/tmp/modulation-review.html
 # Paths resolve relative to this file. The cases are for listening; judging them is a separate step.
-# The follower drives damping and the random walk drives spread.
+# The follower drives damping and the random walk drives spread. The walk cases set the base spread to
+# mid range so the walk is not clamped at the parameter maximum.
 
 output_format = "pcm16"
 
@@ -44,18 +45,18 @@ params = ["root_hz=440", "follower_depth=1"]
 reference = "dry"
 
 [[case]]
-name = "random walk to spread, chord, 0.1 Hz"
+name = "random walk to spread, chord, 0.5 Hz, spread 0.5, depth 1"
 clip = "../instruments/mandolin_chord.wav"
 processor = "resonator"
 trace = true
-params = ["root_hz=196", "walk_depth=0.5", "walk_rate_hz=0.1"]
+params = ["root_hz=196", "spread=0.5", "walk_depth=1", "walk_rate_hz=0.5"]
 
 [[case]]
-name = "random walk to spread, chord, 5 Hz"
+name = "random walk to spread, chord, 5 Hz, spread 0.5, depth 1"
 clip = "../instruments/mandolin_chord.wav"
 processor = "resonator"
 trace = true
-params = ["root_hz=196", "walk_depth=0.5", "walk_rate_hz=5"]
+params = ["root_hz=196", "spread=0.5", "walk_depth=1", "walk_rate_hz=5"]
 
 [[case]]
 name = "manual root, soft note"

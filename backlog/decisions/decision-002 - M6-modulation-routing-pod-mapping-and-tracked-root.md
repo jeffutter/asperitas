@@ -60,7 +60,14 @@ cluster reads as a confident wrong note and a major triad reads as no estimate.
 Follower to damping depth 0.6 (squared law, so an effective 0.36): at 0.15 it was musical but
 subtle, at 1 it was better but a little too strong, and 0.6 is the middle to start from. Follower
 attack 5 ms and release 200 ms, glide 20 ms and confidence threshold 0.8 are accepted. The random
-walk rate stays 0.3 Hz and is not judged: the walk to spread could not be heard at 0.1 Hz or 5 Hz,
-so its rate and depth wait on the ticket that makes it audible. Tracking is off, manual root A2 as in
+walk rate stays 0.3 Hz and is not judged. The walk to spread could not be heard at 0.1 Hz or 5 Hz
+because of the review cases, not the DSP. On the 3 s chord at base spread 1.0 (the parameter
+maximum) and depth 0.5, the walk is clamped away from the top: at 0.1 Hz it only reaches 0..0.06
+(one 10 s segment, longer than the clip), so spread stays 1.000, and at 5 Hz spread spans
+0.764..1.000. Side/mid level in 0.5 s windows differs by at most 1.4 dB between the two cases. The
+chord is also quiet in the tail (follower mean 0.095 in the first 0.5 s, 0.019 at 1-2 s), so late
+changes are hard to hear. The review cases now use base spread 0.5, depth 1 and rates 0.5 Hz and
+5 Hz: spread spans 0.447..0.783 at 0.5 Hz and 0.000..1.000 at 5 Hz, side/mid -14.8..-10.8 dB against
+-25.0..-12.1 dB. Defaults are unchanged; the walk's default rate and depth still wait on a listen. Tracking is off, manual root A2 as in
 decision-001. The tracked root follows well enough to play but pops and scoops in places; the
 tracker tickets carry that.
