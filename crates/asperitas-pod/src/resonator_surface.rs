@@ -5,12 +5,16 @@
 //! - knob 1 is structure, knob 2 is damping (the two knobs fill positions 1 and 2);
 //! - an encoder turn moves the root by whole semitones, or by cents while fine-tune is on
 //!   ([`ResonatorControls::with_root_offset`] is the stepping rule);
+//! - while the root is tracked, the encoder moves the transposition offset added to the tracked
+//!   root instead (semitones, or cents while fine-tune is on), and the manual root is kept;
 //! - the encoder click toggles fine-tune;
-//! - button 1 steps the excitation preset, wrapping after the last;
-//! - button 2 is reserved and does nothing.
+//! - button 1 steps the excitation preset, wrapping after the last, and recalls that preset's
+//!   modulation depth and rate ([`PRESET_MODULATION`]); depth and rate have no control of their own;
+//! - button 2 switches the root between manual and tracked.
 //!
-//! The root, spread and preset positions are the surface's own state; the knobs are passed in each
-//! time so a host override can be merged into them upstream of this type.
+//! The root, spread, preset, modulation, root-source and offset positions are the surface's own
+//! state; the knobs are passed in each time so a host override can be merged into them upstream
+//! of this type.
 
 use crate::encoder::ControlEvent;
 use asperitas_dsp::{
@@ -26,6 +30,45 @@ const DAMPING: usize = 2;
 const ROOT: usize = 0;
 /// Position index of the excitation preset control.
 const PRESET: usize = 4;
+/// Position index of the follower depth control; the modulation entries run from here to
+/// [`WALK_RATE`].
+const FOLLOWER_DEPTH: usize = 5;
+const WALK_DEPTH: usize = 6;
+const FOLLOWER_ATTACK: usize = 7;
+const FOLLOWER_RELEASE: usize = 8;
+const WALK_RATE: usize = 9;
+/// Position index of the root source control (1 manual, 2 tracked).
+const ROOT_SOURCE: usize = 10;
+const OFFSET_SEMITONES: usize = 11;
+const OFFSET_CENTS: usize = 12;
+
+/// The tracked-root offset range in cents (48 semitones either way).
+const OFFSET_LIMIT_CENTS: i32 = 4800;
+
+/// One excitation preset's modulation settings, in real units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModulationPreset {
+    pub follower_depth: f32,
+    pub walk_depth: f32,
+    pub follower_attack_ms: f32,
+    pub follower_release_ms: f32,
+    pub walk_rate_hz: f32,
+}
+
+/// Modulation settings per excitation preset, in the order of [`EXCITATION_PRESETS`]. Button 1
+/// recalls the row of the preset it selects. Modulation is on while a row's follower or walk
+/// depth is above zero.
+///
+/// Every row carries the values accepted after the first listen: follower depth 0.6, attack 5 ms,
+/// release 200 ms, walk rate 0.3 Hz. The walk depth is 0 in every row: whether the walk to spread
+/// is audible has not been judged, so it stays off until it is.
+pub const PRESET_MODULATION: [ModulationPreset; 3] = [ModulationPreset {
+    follower_depth: 0.6,
+    walk_depth: 0.0,
+    follower_attack_ms: 5.0,
+    follower_release_ms: 200.0,
+    walk_rate_hz: 0.3,
+}; 3];
 
 /// An RGB LED state: one flag per channel, `true` lit. Matches `RgbLed::set_channels`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -104,24 +147,141 @@ pub fn led_level(peak: f32) -> Rgb {
     }
 }
 
-/// The Pod's state for the resonator: root, spread and preset positions, and fine-tune.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// LED refreshes per second the LED functions assume (a refresh every 50 ms).
+pub const LED_REFRESH_HZ: u32 = 20;
+/// Fine-tune blinks LED 1 at about 2 Hz: the colour toggles every this many refreshes.
+pub const FINE_BLINK_REFRESHES: u32 = 5;
+/// While the root is tracked, LED 1 goes dark for one refresh once per this many (about 1 s).
+pub const TRACKED_GAP_PERIOD: u32 = LED_REFRESH_HZ;
+
+/// LED 1 for the root colour `root_hz`, with the root-source and fine-tune markers, at LED refresh
+/// number `refresh`. The seven lit colours all name pitch classes, so the markers are patterns:
+///
+/// - manual: steady colour;
+/// - fine-tune: the colour blinks at about 2 Hz ([`FINE_BLINK_REFRESHES`]);
+/// - tracked: steady colour with one dark refresh per second ([`TRACKED_GAP_PERIOD`]);
+/// - tracked and fine-tune: the colour blinks at 10 Hz (dark on odd refreshes), faster than either
+///   marker alone.
+///
+/// While tracked, the caller passes the effective root (tracker output plus offset), not the
+/// manual one.
+pub fn led_root_indicator(root_hz: f32, fine: bool, tracked: bool, refresh: u32) -> Rgb {
+    let lit = match (fine, tracked) {
+        (false, false) => true,
+        (true, false) => (refresh / FINE_BLINK_REFRESHES).is_multiple_of(2),
+        (false, true) => !refresh.is_multiple_of(TRACKED_GAP_PERIOD),
+        (true, true) => refresh.is_multiple_of(2),
+    };
+    if lit {
+        led_root_colour(root_hz)
+    } else {
+        RGB_OFF
+    }
+}
+
+/// Modulation activity at or above which LED 2 lights blue.
+pub const MOD_BLUE_ACTIVITY: f32 = 0.02;
+/// Modulation activity at or above which LED 2 turns cyan.
+pub const MOD_CYAN_ACTIVITY: f32 = 0.3;
+/// Modulation activity at or above which LED 2 turns white.
+pub const MOD_WHITE_ACTIVITY: f32 = 0.7;
+
+/// LED 2 colour for modulation activity, a colour family the level meter does not use: off below
+/// [`MOD_BLUE_ACTIVITY`], then blue, cyan and white. `activity` is the larger of the follower
+/// level (`0..1`) and the walk's magnitude (`0..1`); NaN is off.
+pub fn led_modulation(follower: f32, walk: f32) -> Rgb {
+    let activity = follower.max(walk.abs());
+    if activity >= MOD_WHITE_ACTIVITY {
+        WHITE
+    } else if activity >= MOD_CYAN_ACTIVITY {
+        CYAN
+    } else if activity >= MOD_BLUE_ACTIVITY {
+        BLUE
+    } else {
+        RGB_OFF
+    }
+}
+
+/// LED 2: modulation activity while modulation is on, the input level otherwise.
+pub fn led2(modulating: bool, peak: f32, follower: f32, walk: f32) -> Rgb {
+    if modulating {
+        led_modulation(follower, walk)
+    } else {
+        led_level(peak)
+    }
+}
+
+/// The Pod's state for the resonator: root, spread, preset, modulation, root-source and offset
+/// positions, and fine-tune.
+#[derive(Clone, Debug, PartialEq)]
 pub struct ResonatorSurface {
     controls: ResonatorControls,
     fine: bool,
 }
 
+impl Default for ResonatorSurface {
+    fn default() -> Self {
+        let mut surface = Self {
+            controls: ResonatorControls::default(),
+            fine: false,
+        };
+        surface.recall_modulation();
+        surface
+    }
+}
+
 impl ResonatorSurface {
+    /// Write the modulation row of the current preset into the modulation positions.
+    fn recall_modulation(&mut self) {
+        let preset =
+            (roundf(self.controls.value(PRESET)) as usize).clamp(1, EXCITATION_PRESETS.len());
+        let row = PRESET_MODULATION[preset - 1];
+        for (index, value) in [
+            (FOLLOWER_DEPTH, row.follower_depth),
+            (WALK_DEPTH, row.walk_depth),
+            (FOLLOWER_ATTACK, row.follower_attack_ms),
+            (FOLLOWER_RELEASE, row.follower_release_ms),
+            (WALK_RATE, row.walk_rate_hz),
+        ] {
+            self.controls.positions[index] = RESONATOR_CONTROL_PARAMS[index].to_normalised(value);
+        }
+    }
+
+    /// Move the tracked-root offset by `detents` semitones, or cents while fine-tune is on. The
+    /// total clamps to 48 semitones either way; cents carry into semitones.
+    fn move_offset(&mut self, detents: i32) {
+        let total = 100 * roundf(self.controls.value(OFFSET_SEMITONES)) as i32
+            + roundf(self.controls.value(OFFSET_CENTS)) as i32;
+        let step = if self.fine {
+            detents
+        } else {
+            detents.saturating_mul(100)
+        };
+        let total = total
+            .saturating_add(step)
+            .clamp(-OFFSET_LIMIT_CENTS, OFFSET_LIMIT_CENTS);
+        let semitones = (total + 50).div_euclid(100);
+        let cents = total - 100 * semitones;
+        self.controls.positions[OFFSET_SEMITONES] =
+            RESONATOR_CONTROL_PARAMS[OFFSET_SEMITONES].to_normalised(semitones as f32);
+        self.controls.positions[OFFSET_CENTS] =
+            RESONATOR_CONTROL_PARAMS[OFFSET_CENTS].to_normalised(cents as f32);
+    }
+
     /// Apply one decoded control event.
     pub fn apply_event(&mut self, event: ControlEvent) {
         match event {
             ControlEvent::EncoderDelta(detents) => {
                 let n = i32::from(detents);
-                self.controls = if self.fine {
-                    self.controls.with_root_offset(0, n)
+                if self.tracked() {
+                    self.move_offset(n);
                 } else {
-                    self.controls.with_root_offset(n, 0)
-                };
+                    self.controls = if self.fine {
+                        self.controls.with_root_offset(0, n)
+                    } else {
+                        self.controls.with_root_offset(n, 0)
+                    };
+                }
             }
             ControlEvent::ClickPress => self.fine = !self.fine,
             ControlEvent::Button1Press => {
@@ -130,11 +290,16 @@ impl ResonatorSurface {
                 let next = current.clamp(1, count) % count + 1;
                 self.controls.positions[PRESET] =
                     RESONATOR_CONTROL_PARAMS[PRESET].to_normalised(next as f32);
+                self.recall_modulation();
             }
-            // Releases carry no meaning, and button 2 is reserved.
+            ControlEvent::Button2Press => {
+                let source = if self.tracked() { 1.0 } else { 2.0 };
+                self.controls.positions[ROOT_SOURCE] =
+                    RESONATOR_CONTROL_PARAMS[ROOT_SOURCE].to_normalised(source);
+            }
+            // Releases carry no meaning.
             ControlEvent::ClickRelease
             | ControlEvent::Button1Release
-            | ControlEvent::Button2Press
             | ControlEvent::Button2Release => {}
         }
     }
@@ -159,6 +324,22 @@ impl ResonatorSurface {
     /// Whether the encoder currently moves cents instead of semitones.
     pub fn fine(&self) -> bool {
         self.fine
+    }
+
+    /// Whether the root follows the pitch tracker.
+    pub fn tracked(&self) -> bool {
+        roundf(self.controls.value(ROOT_SOURCE)) == 2.0
+    }
+
+    /// Whether the current preset modulates (its follower or walk depth is above zero).
+    pub fn modulating(&self) -> bool {
+        self.controls.value(FOLLOWER_DEPTH) > 0.0 || self.controls.value(WALK_DEPTH) > 0.0
+    }
+
+    /// The transposition offset added to the tracked root, in cents.
+    pub fn offset_cents(&self) -> i32 {
+        100 * roundf(self.controls.value(OFFSET_SEMITONES)) as i32
+            + roundf(self.controls.value(OFFSET_CENTS)) as i32
     }
 
     /// The root frequency in hertz, for LED 1.
@@ -190,7 +371,10 @@ mod tests {
         let d = ResonatorControls::default();
         let c =
             ResonatorSurface::default().controls([d.positions[STRUCTURE], d.positions[DAMPING]]);
-        assert_eq!(c, d);
+        // Everything except the modulation entries, which hold the first preset's row.
+        for i in (0..FOLLOWER_DEPTH).chain(ROOT_SOURCE..RESONATOR_KNOB_COUNT) {
+            assert_eq!(c.positions[i], d.positions[i], "position {i}");
+        }
         let v = d.values();
         assert!((v[0] - 110.0).abs() < 1e-3);
         assert_eq!(v[STRUCTURE], 0.0);
@@ -264,7 +448,7 @@ mod tests {
     }
 
     #[test]
-    fn releases_and_button_two_change_nothing() {
+    fn releases_change_nothing() {
         let base = surface_after(&[
             ControlEvent::EncoderDelta(3),
             ControlEvent::ClickPress,
@@ -273,7 +457,6 @@ mod tests {
         for e in [
             ControlEvent::ClickRelease,
             ControlEvent::Button1Release,
-            ControlEvent::Button2Press,
             ControlEvent::Button2Release,
         ] {
             let mut s = base.clone();
@@ -311,5 +494,194 @@ mod tests {
         assert_eq!(led_level(1.0), RED);
         assert_eq!(led_level(f32::NAN), RGB_OFF);
         assert_eq!(led_level(-1.0), RGB_OFF);
+    }
+
+    fn values(s: &ResonatorSurface) -> [f32; RESONATOR_KNOB_COUNT] {
+        s.controls(KNOBS).values()
+    }
+
+    fn close(a: f32, b: f32) {
+        assert!((a - b).abs() < 1e-3 * b.abs().max(1.0), "{a} vs {b}");
+    }
+
+    #[test]
+    fn modulation_table_has_one_row_per_preset() {
+        assert_eq!(PRESET_MODULATION.len(), EXCITATION_PRESETS.len());
+    }
+
+    #[test]
+    fn the_default_surface_modulates_with_the_first_listen_values() {
+        let s = ResonatorSurface::default();
+        assert!(s.modulating());
+        assert!(!s.tracked());
+        let v = values(&s);
+        close(v[FOLLOWER_DEPTH], 0.6);
+        assert_eq!(v[WALK_DEPTH], 0.0);
+        close(v[FOLLOWER_ATTACK], 5.0);
+        close(v[FOLLOWER_RELEASE], 200.0);
+        close(v[WALK_RATE], 0.3);
+    }
+
+    #[test]
+    fn button_one_recalls_each_presets_depth_and_rate_and_leaves_the_rest() {
+        let mut s = surface_after(&[
+            ControlEvent::EncoderDelta(5),
+            ControlEvent::Button2Press,
+            ControlEvent::EncoderDelta(3),
+        ]);
+        for (step, row) in PRESET_MODULATION.iter().enumerate().cycle().take(7) {
+            let v = values(&s);
+            assert_eq!(v[PRESET], (step % PRESET_MODULATION.len() + 1) as f32);
+            close(v[FOLLOWER_DEPTH], row.follower_depth);
+            close(v[WALK_DEPTH], row.walk_depth);
+            close(v[FOLLOWER_ATTACK], row.follower_attack_ms);
+            close(v[FOLLOWER_RELEASE], row.follower_release_ms);
+            close(v[WALK_RATE], row.walk_rate_hz);
+            close(v[ROOT_SOURCE], 2.0);
+            close(v[OFFSET_SEMITONES], 3.0);
+            close(v[0], 110.0 * 2f32.powf(5.0 / 12.0));
+            s.apply_event(ControlEvent::Button1Press);
+        }
+    }
+
+    #[test]
+    fn button_two_toggles_the_root_source_and_keeps_root_and_offset() {
+        let mut s = surface_after(&[ControlEvent::EncoderDelta(2)]);
+        let root = s.root_hz();
+        s.apply_event(ControlEvent::Button2Press);
+        assert!(s.tracked());
+        s.apply_event(ControlEvent::EncoderDelta(-7));
+        assert_eq!(s.offset_cents(), -700);
+        s.apply_event(ControlEvent::Button2Press);
+        assert!(!s.tracked());
+        assert_eq!(s.root_hz(), root);
+        assert_eq!(s.offset_cents(), -700);
+        s.apply_event(ControlEvent::Button2Press);
+        assert!(s.tracked());
+        assert_eq!(s.offset_cents(), -700);
+    }
+
+    #[test]
+    fn tracked_encoder_moves_the_offset_not_the_root() {
+        let mut s = surface_after(&[ControlEvent::Button2Press]);
+        let root = s.root_hz();
+        s.apply_event(ControlEvent::EncoderDelta(3));
+        assert_eq!(s.offset_cents(), 300);
+        s.apply_event(ControlEvent::ClickPress);
+        s.apply_event(ControlEvent::EncoderDelta(-20));
+        assert_eq!(s.offset_cents(), 280);
+        assert_eq!(s.root_hz(), root);
+        let v = values(&s);
+        assert_eq!(v[OFFSET_SEMITONES], 3.0);
+        close(v[OFFSET_CENTS], -20.0);
+    }
+
+    #[test]
+    fn manual_encoder_leaves_the_offset_alone() {
+        let s = surface_after(&[ControlEvent::EncoderDelta(4), ControlEvent::ClickPress]);
+        assert_eq!(s.offset_cents(), 0);
+    }
+
+    #[test]
+    fn offset_cents_carry_into_semitones_and_clamp_at_both_ends() {
+        let mut s = surface_after(&[ControlEvent::Button2Press, ControlEvent::ClickPress]);
+        s.apply_event(ControlEvent::EncoderDelta(60));
+        assert_eq!(s.offset_cents(), 60);
+        let v = values(&s);
+        assert_eq!(v[OFFSET_SEMITONES], 1.0);
+        close(v[OFFSET_CENTS], -40.0);
+        s.apply_event(ControlEvent::EncoderDelta(-120));
+        assert_eq!(s.offset_cents(), -60);
+        // Whole semitones to the limit, then cents cannot pass it.
+        let mut up = surface_after(&[ControlEvent::Button2Press]);
+        for _ in 0..4 {
+            up.apply_event(ControlEvent::EncoderDelta(i8::MAX));
+        }
+        assert_eq!(up.offset_cents(), 4800);
+        up.apply_event(ControlEvent::ClickPress);
+        up.apply_event(ControlEvent::EncoderDelta(1));
+        assert_eq!(up.offset_cents(), 4800);
+        let mut down = surface_after(&[ControlEvent::Button2Press]);
+        for _ in 0..4 {
+            down.apply_event(ControlEvent::EncoderDelta(i8::MIN));
+        }
+        assert_eq!(down.offset_cents(), -4800);
+        down.apply_event(ControlEvent::ClickPress);
+        down.apply_event(ControlEvent::EncoderDelta(-1));
+        assert_eq!(down.offset_cents(), -4800);
+    }
+
+    #[test]
+    fn root_follow_params_follow_the_surface() {
+        let s = surface_after(&[ControlEvent::Button2Press, ControlEvent::EncoderDelta(2)]);
+        let f = s.controls(KNOBS).root_follow_params();
+        assert!(f.tracking);
+        assert_eq!(f.offset_semitones, 2.0);
+        assert!(
+            !ResonatorSurface::default()
+                .controls(KNOBS)
+                .root_follow_params()
+                .tracking
+        );
+        let m = ResonatorSurface::default()
+            .controls(KNOBS)
+            .modulation_params();
+        close(m.follower_depth, 0.6);
+        close(m.follower.release_ms, 200.0);
+        close(m.walk.rate_hz, 0.3);
+    }
+
+    #[test]
+    fn root_indicator_patterns() {
+        let c = led_root_colour(110.0);
+        // Manual: steady.
+        assert!((0..40).all(|r| led_root_indicator(110.0, false, false, r) == c));
+        // Fine: 5 refreshes lit, 5 dark.
+        for r in 0..40 {
+            let want = if (r / 5) % 2 == 0 { c } else { RGB_OFF };
+            assert_eq!(led_root_indicator(110.0, true, false, r), want, "{r}");
+        }
+        // Tracked: dark exactly once per second.
+        for r in 0..60 {
+            let want = if r % 20 == 0 { RGB_OFF } else { c };
+            assert_eq!(led_root_indicator(110.0, false, true, r), want, "{r}");
+        }
+        // Tracked and fine: alternates every refresh, distinct from both.
+        for r in 0..10 {
+            let want = if r % 2 == 0 { c } else { RGB_OFF };
+            assert_eq!(led_root_indicator(110.0, true, true, r), want, "{r}");
+        }
+        // The colour is the one passed in.
+        assert_eq!(led_root_indicator(65.40639, false, false, 1), RED);
+    }
+
+    #[test]
+    fn modulation_thresholds_at_each_boundary() {
+        assert_eq!(led_modulation(0.0, 0.0), RGB_OFF);
+        assert_eq!(led_modulation(MOD_BLUE_ACTIVITY * 0.99, 0.0), RGB_OFF);
+        assert_eq!(led_modulation(MOD_BLUE_ACTIVITY, 0.0), BLUE);
+        assert_eq!(led_modulation(MOD_CYAN_ACTIVITY * 0.99, 0.0), BLUE);
+        assert_eq!(led_modulation(MOD_CYAN_ACTIVITY, 0.0), CYAN);
+        assert_eq!(led_modulation(MOD_WHITE_ACTIVITY * 0.99, 0.0), CYAN);
+        assert_eq!(led_modulation(MOD_WHITE_ACTIVITY, 0.0), WHITE);
+        // The walk counts by magnitude, in either direction.
+        assert_eq!(led_modulation(0.0, -MOD_CYAN_ACTIVITY), CYAN);
+        assert_eq!(led_modulation(0.0, MOD_CYAN_ACTIVITY), CYAN);
+        assert_eq!(led_modulation(f32::NAN, f32::NAN), RGB_OFF);
+    }
+
+    #[test]
+    fn led_two_shows_modulation_only_while_modulating() {
+        assert_eq!(led2(true, 1.0, 0.0, 0.0), RGB_OFF);
+        assert_eq!(led2(true, 0.0, 0.5, 0.0), CYAN);
+        assert_eq!(led2(false, 1.0, 0.9, 0.0), RED);
+        assert_eq!(led2(false, 0.02, 0.9, 0.0), GREEN);
+        // No colour of the modulation family is one the level meter produces.
+        for a in [0.0, 0.05, 0.5, 0.9] {
+            let m = led_modulation(a, 0.0);
+            for p in [0.0, 0.02, 0.5, 1.0] {
+                assert!(m == RGB_OFF || m != led_level(p));
+            }
+        }
     }
 }

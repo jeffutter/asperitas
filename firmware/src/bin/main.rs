@@ -10,9 +10,11 @@ use asperitas_firmware::host_control;
 
 #[cfg(not(feature = "resonator"))]
 use asperitas_dsp::asperitas::{Asperitas, Controls};
-use asperitas_dsp::processor::{Frame, Processor};
+use asperitas_dsp::processor::Frame;
+#[cfg(not(feature = "resonator"))]
+use asperitas_dsp::processor::Processor;
 #[cfg(feature = "resonator")]
-use asperitas_dsp::{Resonator, ResonatorControls};
+use asperitas_dsp::{ResonatorControls, TrackedResonator};
 use asperitas_logging::info;
 #[cfg(feature = "resonator")]
 use asperitas_pod::encoder::ControlSurface;
@@ -20,7 +22,9 @@ use asperitas_pod::knob::Knobs;
 #[cfg(feature = "resonator")]
 use asperitas_pod::led::Led2;
 #[cfg(feature = "resonator")]
-use asperitas_pod::resonator_surface::{led_level, led_root_colour, ResonatorSurface, Rgb};
+use asperitas_pod::resonator_surface::{
+    led2 as led2_colour, led_root_indicator, ResonatorSurface, Rgb,
+};
 use asperitas_pod::ticker_guard::should_reset;
 use daisy_embassy::hal::{bind_interrupts, peripherals, usb};
 use daisy_embassy::{hal, new_daisy_board, DaisyBoard};
@@ -67,7 +71,8 @@ impl<const N: usize> ControlState<N> {
 static KNOB_STATE: ControlState<2> = ControlState::new();
 
 /// The resonator's control positions: root, structure, damping, spread, preset, then the modulation
-/// and root-source keys (held at their defaults until a host drives them).
+/// and root-source keys. The control task writes all of them from the Pod surface, and host
+/// overrides are merged over them in the callback.
 #[cfg(feature = "resonator")]
 static CONTROL_STATE: ControlState<{ asperitas_dsp::RESONATOR_KNOB_COUNT }> = ControlState::new();
 
@@ -75,6 +80,16 @@ static CONTROL_STATE: ControlState<{ asperitas_dsp::RESONATOR_KNOB_COUNT }> = Co
 /// overwrites each block and the control task samples.
 #[cfg(feature = "resonator")]
 static INPUT_PEAK: AtomicU32 = AtomicU32::new(0);
+
+/// The effect's follower level, walk value and effective root in hertz as of the last audio block,
+/// each an `f32` bit pattern, for the LEDs. The callback overwrites them each block and the control
+/// task samples them.
+#[cfg(feature = "resonator")]
+static FOLLOWER_LEVEL: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "resonator")]
+static WALK_VALUE: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "resonator")]
+static EFFECTIVE_ROOT_HZ: AtomicU32 = AtomicU32::new(0);
 
 /// Poll interval for control surface (~1 kHz).
 const POLL_INTERVAL_MS: u64 = 1;
@@ -104,13 +119,14 @@ impl AudioProcessor for KnobChain {
 /// The audio callback's state when `main` runs the resonator: the shared control positions and
 /// the effect they drive.
 ///
-/// Per block the callback reads five atomics, merges host overrides (one critical section around
-/// a copy of the control floats), latches the parameters, processes, and stores the input's peak for LED 2.
-/// It allocates nothing and holds no lock across the block.
+/// Per block the callback reads the control atomics, merges host overrides (one critical section
+/// around a copy of the control floats), latches the controls, runs the tracker, root follow and
+/// modulated resonator over the block, and stores the input's peak, the follower and walk values and
+/// the effective root for the LEDs. It allocates nothing and holds no lock across the block.
 #[cfg(feature = "resonator")]
 struct ResonatorChain {
     state: &'static ControlState<{ asperitas_dsp::RESONATOR_KNOB_COUNT }>,
-    effect: Resonator,
+    effect: TrackedResonator,
 }
 
 #[cfg(feature = "resonator")]
@@ -119,8 +135,7 @@ impl AudioProcessor for ResonatorChain {
         let positions = host_control::merge(self.state.read());
 
         // Controls are applied once per block; the effect smooths the change.
-        self.effect
-            .set_params(&ResonatorControls { positions }.params());
+        self.effect.set_controls(&ResonatorControls { positions });
 
         let mut frames = [Frame::default(); BLOCK_LENGTH];
         decode_block(input, &mut frames);
@@ -129,9 +144,18 @@ impl AudioProcessor for ResonatorChain {
             .fold(0.0f32, |m, f| m.max(f[0].abs()).max(f[1].abs()));
         INPUT_PEAK.store(peak.to_bits(), Ordering::Relaxed);
         self.effect.process_block(&mut frames);
+        let trace = self.effect.trace();
+        FOLLOWER_LEVEL.store(trace.follower.to_bits(), Ordering::Relaxed);
+        WALK_VALUE.store(trace.walk.to_bits(), Ordering::Relaxed);
+        EFFECTIVE_ROOT_HZ.store(trace.effective_root_hz.to_bits(), Ordering::Relaxed);
         encode_block(&frames, output);
     }
 }
+
+// The tracked resonator takes at most one effect block per call, and the callback hands it whole
+// audio blocks.
+#[cfg(feature = "resonator")]
+const _: () = assert!(BLOCK_LENGTH == asperitas_dsp::asperitas::BLOCK_FRAMES);
 
 asperitas_firmware::audio_sai1_vector!();
 
@@ -175,17 +199,16 @@ async fn knob_poll_task(knob_state: &'static ControlState<2>, mut knobs: Knobs) 
     }
 }
 
-/// How often LED 2 and the fine-tune blink are refreshed, in poll ticks (50 ms).
+/// How often the LEDs are refreshed, in poll ticks (50 ms). The pod's LED patterns count in these
+/// refreshes at `LED_REFRESH_HZ`.
 #[cfg(feature = "resonator")]
 const LED_TICKS: u32 = 50;
 
-/// Fine-tune blinks LED 1 at about 2 Hz: the colour toggles every this many LED refreshes.
-#[cfg(feature = "resonator")]
-const FINE_BLINK_REFRESHES: u32 = 5;
-
 /// Control task for the resonator build: polls the knobs, encoder and buttons at ~1 kHz, applies
 /// the events to the Pod mapping, publishes the control positions for the audio callback, and
-/// drives both LEDs (LED 1 root colour, LED 2 input level).
+/// drives both LEDs: LED 1 shows the root colour (the effective root while tracked) with the
+/// fine-tune and tracked markers, LED 2 shows modulation activity while the preset modulates and the
+/// input level otherwise.
 ///
 /// Same ticker and catch-up bound as `knob_poll_task`; `ControlSurface::poll` needs the 1 kHz
 /// cadence so it sees at most one quadrature transition per call.
@@ -222,20 +245,22 @@ async fn resonator_control_task(
             tick = 0;
             refreshes = refreshes.wrapping_add(1);
 
-            let level = led_level(peak);
+            let follower = f32::from_bits(FOLLOWER_LEVEL.load(Ordering::Relaxed));
+            let walk = f32::from_bits(WALK_VALUE.load(Ordering::Relaxed));
+            let level = led2_colour(surface.modulating(), peak, follower, walk);
             peak = 0.0;
             if last_led2 != Some(level) {
                 led2.set_channels(level.r, level.g, level.b);
                 last_led2 = Some(level);
             }
 
-            let root = led_root_colour(surface.root_hz());
-            let lit = !surface.fine() || (refreshes / FINE_BLINK_REFRESHES).is_multiple_of(2);
-            let shown = if lit {
-                root
+            let tracked = surface.tracked();
+            let root_hz = if tracked {
+                f32::from_bits(EFFECTIVE_ROOT_HZ.load(Ordering::Relaxed))
             } else {
-                asperitas_pod::resonator_surface::RGB_OFF
+                surface.root_hz()
             };
+            let shown = led_root_indicator(root_hz, surface.fine(), tracked, refreshes);
             if last_led1 != Some(shown) {
                 asperitas_logging::led::set_user_colour(shown.r, shown.g, shown.b);
                 last_led1 = Some(shown);
@@ -358,7 +383,13 @@ async fn main(spawner: embassy_executor::Spawner) {
     #[cfg(feature = "resonator")]
     let chain = CHAIN.init(ResonatorChain {
         state: control_state,
-        effect: Resonator::new(48_000.0, &ResonatorControls::default().params()),
+        effect: TrackedResonator::new(
+            48_000.0,
+            &ResonatorSurface::default().controls([
+                ResonatorControls::default().positions[1],
+                ResonatorControls::default().positions[2],
+            ]),
+        ),
     });
 
     // Prepare the audio interface (SAI + codec init + DMA buffers)

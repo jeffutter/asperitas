@@ -21,6 +21,10 @@
 # `scripts/firmware-variants.sh check`. The `*` rows below cover a new binary with no edit here; a new
 # feature set or environment variant is one new row.
 #
+# main with the resonator feature carries the pitch tracker and no longer fits the internal flash in
+# the console build (it overflows `.rodata` by about 18 KB), so that row only lints and the bootloaded
+# row builds it; the RTT-only internal row still fits and keeps the internal link covered.
+#
 # rig is left out of the internal console build: with the excerpt install path it no longer fits the
 # 128 KB internal flash, and the bootloaded rows build it for the layout it does fit. Exactly one
 # stimulus generator links per rig image (rig/generator.rs rejects two at compile time), so each generator's
@@ -31,11 +35,12 @@
 # layout     rtt  features                              tag       env                         bins                    actions
 internal     0    seed3                                 -         -                           *,-rig                  build
 internal     0    seed3                                 -         -                           *                       clippy
-internal     0    seed3,resonator                       -         -                           main                    build,clippy
+internal     0    seed3,resonator                       -         -                           main                    clippy
 internal     1    seed3,log-defmt,resonator             -         -                           main                    build,grade,clippy
 internal     1    seed3,log-defmt                       -         -                           *                       build,grade,clippy
 
 bootloaded   0    seed3                                 -         -                           blinky,main,rig         build,grade
+bootloaded   0    seed3,resonator                       -         -                           main                    build,grade,clippy
 bootloaded   0    seed3,stim-ess                        -         -                           rig                     build,grade,clippy
 bootloaded   0    seed3,stim-pulse                      -         -                           rig                     build,grade,clippy
 bootloaded   0    seed3,stim-excerpt                    -         -                           rig                     build,grade,clippy,replay

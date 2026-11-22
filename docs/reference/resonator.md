@@ -446,17 +446,18 @@ order and defaults are those of the original surface; the rest are appended.
 | `damping` | | 0 to 1 | linear | 0.5 | knob 2 |
 | `spread` | | 0 to 1 | linear | 1 | none |
 | `excitation_preset` | | 1 to 3 | linear | 1 | button 1 |
-| `follower_depth` | | 0 to 1 | linear | 0 | none yet |
-| `walk_depth` | | 0 to 1 | linear | 0 | none yet |
-| `follower_attack_ms` | ms | 0.1 to 500 | log | 5 | none yet |
-| `follower_release_ms` | ms | 1 to 5000 | log | 100 | none yet |
-| `walk_rate_hz` | Hz | 0.01 to 20 | log | 0.5 | none yet |
-| `root_source` | | 1 to 2 (1 manual, 2 tracked) | linear | 1 | none yet |
-| `root_offset_semitones` | st | -48 to 48 | linear | 0 | none yet |
-| `root_offset_cents` | cents | -100 to 100 | linear | 0 | none yet |
+| `follower_depth` | | 0 to 1 | linear | 0 | per preset |
+| `walk_depth` | | 0 to 1 | linear | 0 | per preset |
+| `follower_attack_ms` | ms | 0.1 to 500 | log | 5 | per preset |
+| `follower_release_ms` | ms | 1 to 5000 | log | 100 | per preset |
+| `walk_rate_hz` | Hz | 0.01 to 20 | log | 0.5 | per preset |
+| `root_source` | | 1 to 2 (1 manual, 2 tracked) | linear | 1 | button 2 |
+| `root_offset_semitones` | st | -48 to 48 | linear | 0 | encoder while tracked |
+| `root_offset_cents` | cents | -100 to 100 | linear | 0 | encoder while tracked, fine-tune |
 
-Button 2 is reserved and has no control. Spread has no Pod control: on the Pod it stays at its
-default (widest) and can only be set by key.
+"Per preset" means button 1 recalls the selected preset's row of modulation settings, and there is no
+control for the value itself ([daisy-pod.md](daisy-pod.md#resonator-mapping-as-built)). Spread has no
+Pod control: on the Pod it stays at its default (widest) and can only be set by key.
 
 - Positions are normalised in `[0, 1]`. Out-of-range positions clamp; NaN falls back to the
   parameter's default (`values()` and `params()`).
@@ -469,12 +470,12 @@ default (widest) and can only be set by key.
 - Default positions leave modulation off (both depths 0) and the root manual, and the default
   position of every key maps to its table default exactly, so the default controls translate to
   `ModulationParams::default()` and `RootFollowParams::default()`. The first-listen values
-  (depth 0.15, release 200 ms, walk 0.3 Hz) are for the host wiring to preset, not table defaults.
+  (follower depth 0.6, release 200 ms, walk 0.3 Hz) are for the host wiring to preset, not table defaults; the Pod presets them per excitation preset.
 - `modulation_params()` gives the `ModulationParams` for `ModulatedResonator` (base `params()`, the
   two depths, the follower's attack and release, the walk's rate); `root_follow_params()` gives the
   `RootFollowParams` for `RootFollow` (tracking when `root_source` is 2, `root_hz` as the manual
-  root, the semitone and cent offsets). Neither is wired into a host yet; the CLI, live, rig and
-  firmware still use `params()` only.
+  root, the semitone and cent offsets). `TrackedResonator` takes both from one `ResonatorControls`,
+  and the CLI, live, rig and firmware `main` (under `resonator`) run it.
 - `values()` gives the real-unit values for display; `params()` (also `From<&ResonatorControls>`)
   gives the `ResonatorParams` for `Resonator::set_params`.
 - Encoder stepping rule: `with_root_offset(semitones, cents)` multiplies the root by

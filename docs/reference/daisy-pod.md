@@ -156,8 +156,11 @@ any small discrepancy when comparing against C++ reference behaviour.
 ## Resonator mapping as built
 
 `main` runs the low-pass and gain patch by default. Building it with `--features resonator`
-(`cd firmware && make build BINARY=main FEATURES="seed3 resonator"`) runs the resonator with the
-mapping below instead. The effect is chosen at build time: the feature is additive, needs no boot-time
+runs the resonator, with modulation and the pitch tracker, under the mapping below instead. It does
+not fit the 128 KB internal flash of the console build (the pitch tracker overflows it by about 18 KB),
+so build it with the bootloaded layout:
+`cd firmware && make build BINARY=main FEATURES="seed3 resonator" LAYOUT=bootloaded` (149,541 bytes
+against 491,520), or the RTT-only internal build, which fits at 95,656 bytes. The effect is chosen at build time: the feature is additive, needs no boot-time
 control, and leaves the patch build untouched. The mapping lives in one pure type,
 `asperitas_pod::resonator_surface::ResonatorSurface`, on top of the shared `ResonatorControls`; the
 firmware only feeds it decoded events and latches the result. It is covered by host tests
@@ -167,33 +170,88 @@ firmware only feeds it decoded events and latches the result. It is covered by h
 |---|---|
 | Knob 1 | Structure |
 | Knob 2 | Damping |
-| Encoder turn | Root, whole semitones per detent (one cent per detent while fine-tune is on), clamped to 20 Hz to 2 kHz |
+| Encoder turn, root manual | Root, whole semitones per detent (one cent per detent while fine-tune is on), clamped to 20 Hz to 2 kHz |
+| Encoder turn, root tracked | Transposition offset added to the tracked root, whole semitones per detent (one cent while fine-tune is on), cents carry into semitones, clamped to 48 semitones either way; the manual root is kept |
 | Encoder click | Toggles fine-tune |
-| Button 1 | Next excitation preset, wrapping after the last |
-| Button 2 | Reserved, does nothing |
+| Button 1 | Next excitation preset, wrapping after the last; also recalls that preset's modulation depth and rate |
+| Button 2 | Switches the root between manual and tracked (`root_source` 1 and 2); the manual root and the offset are kept across the switch |
+
+Modulation depth and rate have no control of their own. Each excitation preset carries a row of
+modulation settings (`PRESET_MODULATION`), written into the control positions when the preset is
+selected, so the Pod starts with the first preset's row and button 1 recalls the next. Modulation is
+on whenever the row's follower or walk depth is above zero. Every row holds the values accepted after
+the first listen: follower depth 0.6, attack 5 ms, release 200 ms, walk rate 0.3 Hz. The walk depth is
+0 in every row (open point: whether the walk to spread is audible has not been judged), so only the
+follower modulates today. Live depth and rate gestures are deferred until hardware use shows what is
+reached for.
 
 Spread is not on the Pod; it stays at its default (wide) unless a host override sets it. Host
-overrides (`CTL SET`) merge over all five positions, as for the rig.
+overrides (`CTL SET`) merge over all thirteen positions, as for the rig.
 
 LED 1 shows the root's pitch class (nearest semitone, C first), through `ROOT_COLOURS`:
 
 | Class | C | C# | D | D# | E | F | F# | G | G# | A | A# | B |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
+|---|---|---|---|---|---|---|---|---|---|---|---|
 | Colour | red | yellow | yellow | green | green | cyan | blue | blue | magenta | magenta | white | white |
 
 Seven on/off colours cover twelve classes, so a sharp shares the colour of the natural above it. The
-default root, A2 (110 Hz), is magenta. While fine-tune is on, LED 1 blinks its colour at about 2 Hz.
+default root, A2 (110 Hz), is magenta. While the root is tracked the colour is that of the effective
+root (tracker output plus offset). All seven lit colours are taken by pitch classes, so the root
+source and fine-tune are marked by pattern (`led_root_indicator`, refreshed every 50 ms):
+
+| Root | Fine-tune | LED 1 |
+|---|---|---|
+| manual | off | steady colour |
+| manual | on | blinks at about 2 Hz (5 refreshes lit, 5 dark) |
+| tracked | off | steady colour with one 50 ms dark gap per second |
+| tracked | on | blinks at 10 Hz (dark on alternate refreshes) |
+
 LED 1 keeps its boot red and panic red: the colour only applies once the state is Running
 (`asperitas_logging::led::set_user_colour`).
 
-LED 2 shows the input peak of the last 50 ms: off below -40 dBFS, green from -40 dBFS, yellow from
--12 dBFS, red from -1 dBFS.
+LED 2 shows the input peak of the last 50 ms while the preset does not modulate: off below -40 dBFS,
+green from -40 dBFS, yellow from -12 dBFS, red from -1 dBFS. While modulation is on it shows
+modulation activity instead (`led_modulation`), in colours the level meter does not use, driven by
+the larger of the follower level and the walk's magnitude:
 
-Audio callback cost: per block it latches the five positions, merges host overrides, sets the
-resonator parameters and processes. The input peak scan (32 samples, one relaxed atomic store) is the
-one addition beyond control latching and exists only for LED 2. It allocates nothing and holds no lock
-across the block. The cost on the Cortex-M7 against the 667 microsecond deadline is not yet measured on
-the board.
+| Activity | below 0.02 | 0.02 | 0.3 | 0.7 |
+|---|---|---|---|---|
+| Colour | off | blue | cyan | white |
+
+The LED colours and thresholds are host-tested as tables and have not been looked at on a board.
+
+### Audio callback cost on paper
+
+Per 32-frame block the callback latches the thirteen positions, merges host overrides, and runs the
+tracker, root follow and modulated resonator (`TrackedResonator`) over the block, then stores the
+input peak, the follower and walk values and the effective root in relaxed atomics for the LEDs. The
+tracker runs whether or not the root is tracked, so the root-source button does not change the cost.
+It allocates nothing and holds no lock across the block.
+
+The budget is at most 25 % of the 667 us block, about 165 us (decision-001). Host figures, all on an
+Apple M1 Pro and not the Cortex-M7:
+
+| Part | Host figure | Source |
+|---|---|---|
+| Bank, parameters moved every block (the case once modulation moves the root) | 8.9 us per block | [resonator.md](resonator.md#cost) |
+| Modulation (follower, walk and the routes) | about 23 us per 128-frame callback, so about 5.8 us per block | [asperitas-live.md](asperitas-live.md#cpu-cost), "modulation on" minus "off" |
+| Tracker, ordinary block | 8.7 us average over blocks, so well under 5 us for the three non-analysis blocks | [pitch-tracker.md](pitch-tracker.md#cost) |
+| Tracker, analysis block (one in four) | about 33 us (p90), about 55,000 multiply-adds | pitch-tracker.md |
+| Peak scan and atomics | 32 abs/max operations and four relaxed stores, negligible | not measured separately |
+
+Worst block, an analysis block with modulation: about 8.9 + 5.8 + 33, roughly 48 us on the host,
+29 % of the 165 us budget and 7 % of the block. The cost of tracking over modulation alone is the
+tracker's average, about 8.7 us per block.
+
+The host to Cortex-M7 factor is not known. Inference, not measurement: the M1 is far wider and
+clocks higher than the 480 MHz M7, so the factor is plausibly 3 to 4 or more. The worst block meets
+the 165 us budget at a factor up to about 3.4 and misses it beyond that. A second inference from the
+operation count: 55,000 multiply-adds at one cycle each is 115 us at 480 MHz, and two cycles each
+(loads included) is 230 us, so the analysis block alone could use most of the budget and, at the
+high end, approach the 667 us deadline. The paper estimate therefore does not show the budget is met;
+it shows the analysis block is the part to measure. Pitch-tracker analysis cost is the first thing to
+spread or trim if the board shows an overrun. The board figure (cycle count per block, worst case
+over analysis blocks) belongs to the hardware verification ticket.
 
 ## No Pod support exists in daisy-embassy
 
