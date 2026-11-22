@@ -6,7 +6,7 @@ visible, the settings used, and the objective checks. It exists so an agent, whi
 hand the owner something to review when convenient. The code is `crates/asperitas-cli/src/review.rs`.
 
 The page opens from a local file with no network and no server: audio is embedded as `data:` WAV
-URIs, the waveform is inline SVG, the spectrogram an embedded PNG, and there is no script. The
+URIs, the waveform is inline SVG, the spectrogram an embedded PNG, and the only script is the small inline one for the A/B comparison below. The
 command does not publish it. The person or agent that runs it publishes the file (for example as an
 artifact page) when it wants the owner to see it. No device is needed.
 
@@ -55,6 +55,22 @@ that is not 48 kHz, or an automation or params error from `process`.
   downmixed or quantised), its waveform and its spectrogram. The same for the reference when given.
 - Checks on the output, each marked passed or FAILED. A case with any failed check is marked FAILED
   in its header and in the summary table at the top; nothing is hidden.
+
+## A/B comparison
+
+Under each case's Output player a "Compare at the same position" row switches what that player
+plays, keeping the playback position and whether it was playing, so the same moment is heard on both
+sides without restarting. The choices are:
+
+- Output (the render), and the reference when the case has one (`reference = "dry"` or a path).
+- A select of every other case's Output, for comparing two depths, rates or root sources.
+
+The script reads the `src` of the page's own `<audio>` elements (ids `case-N-out`, `case-N-ref`)
+and assigns it to the case's Output player, so no audio is duplicated and the page size is
+unchanged. If the clips differ in length the position clamps to the shorter one. The row is hidden
+until the script runs, so a viewer without script sees the page without it. The script is the
+`COMPARE_SCRIPT` constant in `review.rs`; its playback behaviour is not covered by `cargo test`,
+only that the page carries the row, the ids and the script.
 
 ## Checks and pass/fail rules
 

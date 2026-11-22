@@ -568,10 +568,10 @@ fn b64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-fn media_html(label: &str, m: &Media) -> String {
+fn media_html(id: &str, label: &str, m: &Media) -> String {
     format!(
         "<div class=\"clip\"><h3>{}</h3>\
-         <audio controls preload=\"metadata\" src=\"data:audio/wav;base64,{}\"></audio>\
+         <audio id=\"{id}\" controls preload=\"metadata\" src=\"data:audio/wav;base64,{}\"></audio>\
          <div class=\"plot\">{}</div>\
          <img class=\"spec\" alt=\"spectrogram\" src=\"data:image/png;base64,{}\">\
          <p class=\"note\">{:.2} s. Waveform: min/max per column. Spectrogram: 0 Hz at the \
@@ -616,6 +616,11 @@ fn page_html(cases: &[Rendered], responses: &[RenderedResponse]) -> String {
          a{color:var(--wave)}audio{width:100%}.note{color:var(--mute);font-size:.8rem;margin:4px 0}\
          .resp{width:100%;height:auto;display:block;border:1px solid var(--line)}\
          pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0}\
+         .ab{margin:6px 0;display:flex;flex-wrap:wrap;gap:6px;align-items:center}\
+         .ab button,.ab select{font:inherit;color:var(--fg);background:var(--bg);\
+         border:1px solid var(--line);border-radius:6px;padding:2px 10px}\
+         .ab button[aria-pressed=\"true\"]{border-color:var(--wave);color:var(--wave);\
+         font-weight:600}\
          </style></head><body><main><h1>Asperitas review</h1>",
     );
     h.push_str("<table><tr><th>Case</th><th>Result</th></tr>");
@@ -657,9 +662,10 @@ fn page_html(cases: &[Rendered], responses: &[RenderedResponse]) -> String {
             if c.failed() { "FAILED" } else { "passed" },
             escape(&c.settings)
         );
-        h.push_str(&media_html("Output", &c.output));
+        h.push_str(&media_html(&format!("case-{i}-out"), "Output", &c.output));
+        h.push_str(&compare_html(i, cases));
         if let Some((label, m)) = &c.reference {
-            h.push_str(&media_html(label, m));
+            h.push_str(&media_html(&format!("case-{i}-ref"), label, m));
         }
         if let Some(png) = &c.trace_png {
             let _ = write!(
@@ -685,9 +691,70 @@ fn page_html(cases: &[Rendered], responses: &[RenderedResponse]) -> String {
         }
         h.push_str("</table></section>");
     }
-    h.push_str("</main></body></html>");
+    h.push_str("</main><script>");
+    h.push_str(COMPARE_SCRIPT);
+    h.push_str("</script></body></html>");
     h
 }
+
+/// The compare row under a case's Output player. It is hidden until the script runs, so a viewer
+/// without script sees the page as it was. Each choice names the `<audio>` element whose source it
+/// plays in the Output player.
+fn compare_html(i: usize, cases: &[Rendered]) -> String {
+    let c = &cases[i];
+    let mut h = format!(
+        "<div class=\"ab\" hidden data-player=\"case-{i}-out\">Compare at the same position: \
+         <button type=\"button\" data-src=\"case-{i}-out\" aria-pressed=\"true\">Output</button>"
+    );
+    if let Some((label, _)) = &c.reference {
+        let _ = write!(
+            h,
+            "<button type=\"button\" data-src=\"case-{i}-ref\" aria-pressed=\"false\">{}</button>",
+            escape(label)
+        );
+    }
+    if cases.len() > 1 {
+        h.push_str(
+            "<select aria-label=\"Another case\"><option value=\"\">Another case...</option>",
+        );
+        for (j, o) in cases.iter().enumerate().filter(|(j, _)| *j != i) {
+            let _ = write!(
+                h,
+                "<option value=\"case-{j}-out\">Case: {}</option>",
+                escape(&o.name)
+            );
+        }
+        h.push_str("</select>");
+    }
+    h.push_str("<span class=\"note\" data-now>Playing: Output</span></div>");
+    h
+}
+
+/// Switches the source of a case's Output player, keeping the position and the play state. Sources
+/// are the `src` strings of the page's own `<audio>` elements, captured before any switch, so no
+/// audio is duplicated. Clips of different length clamp to the shorter one.
+const COMPARE_SCRIPT: &str = "\
+const orig={};document.querySelectorAll('audio[id]').forEach(a=>{orig[a.id]=a.src;});\
+document.querySelectorAll('.ab').forEach(bar=>{\
+bar.hidden=false;\
+const player=document.getElementById(bar.dataset.player);\
+const now=bar.querySelector('[data-now]');\
+const buttons=[...bar.querySelectorAll('button')];\
+const select=bar.querySelector('select');\
+const choose=(id,label)=>{\
+const t=player.currentTime,wasPlaying=!player.paused;\
+player.src=orig[id];\
+player.addEventListener('loadedmetadata',()=>{\
+player.currentTime=Math.min(t,player.duration);\
+if(wasPlaying)player.play();},{once:true});\
+player.load();\
+buttons.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.src===id)));\
+if(select&&select.value!==id)select.value='';\
+now.textContent='Playing: '+label;};\
+buttons.forEach(b=>b.addEventListener('click',()=>choose(b.dataset.src,b.textContent)));\
+if(select)select.addEventListener('change',()=>{\
+if(!select.value)return;\
+choose(select.value,select.options[select.selectedIndex].textContent);});});";
 
 #[cfg(test)]
 mod tests {
@@ -733,6 +800,42 @@ mod tests {
         assert!(page.contains("passed"));
         assert!(!page.contains("FAILED"), "no case should fail");
         assert!(!page.contains("http://") && !page.contains("https://"));
+    }
+
+    #[test]
+    fn compare_control_lists_reference_and_other_cases() {
+        let dir = tempfile::tempdir().unwrap();
+        write_clip(&dir.path().join("a.wav"), 48_000, 1.0);
+        let page = page_for(
+            dir.path(),
+            "[[case]]\nname = \"plain\"\nclip = \"a.wav\"\nreference = \"dry\"\n\
+             [[case]]\nname = \"quiet\"\nclip = \"a.wav\"\nparams = [\"gain_db=-6\"]\n",
+        )
+        .unwrap();
+        for needle in [
+            "id=\"case-0-out\"",
+            "id=\"case-0-ref\"",
+            "id=\"case-1-out\"",
+            "data-src=\"case-0-ref\"",
+            "<option value=\"case-1-out\">Case: quiet</option>",
+            "<option value=\"case-0-out\">Case: plain</option>",
+            "loadedmetadata",
+        ] {
+            assert!(page.contains(needle), "missing {needle}");
+        }
+        assert!(!page.contains("id=\"case-1-ref\""));
+        assert!(!page.contains("data-src=\"case-1-ref\""));
+        assert!(!page.contains("http://") && !page.contains("https://"));
+    }
+
+    #[test]
+    fn single_case_without_reference_has_no_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        write_clip(&dir.path().join("a.wav"), 48_000, 1.0);
+        let page = page_for(dir.path(), "[[case]]\nname = \"solo\"\nclip = \"a.wav\"\n").unwrap();
+        assert!(page.contains("class=\"ab\""));
+        assert!(!page.contains("<select"));
+        assert!(!page.contains("data-src=\"case-0-ref\""));
     }
 
     #[test]
