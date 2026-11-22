@@ -5,8 +5,8 @@ use std::sync::Arc;
 use asperitas_cli::wav_io::read_wav;
 use asperitas_dsp::asperitas::{Asperitas, Controls};
 use asperitas_dsp::processor::{Frame, Processor};
-use asperitas_dsp::resonator_bank::Resonator;
 use asperitas_dsp::resonator_controls::ResonatorControls;
+use asperitas_dsp::tracked_resonator::TrackedResonator;
 
 use crate::controls::ControlSlot;
 
@@ -70,13 +70,107 @@ pub enum EffectKind {
     /// The low-pass and gain patch.
     #[default]
     Asperitas,
-    /// The resonator bank.
+    /// The resonator bank with modulation and the tracked root (the CLI's `TrackedResonator`).
     Resonator,
 }
 
 enum Effect {
     Asperitas(Asperitas),
-    Resonator(Box<Resonator>),
+    Resonator(Box<ResonatorStage>),
+}
+
+/// The tracked resonator and the staging that lets it run on whole blocks whatever the host
+/// buffer length. The stage's pitch tracking and root follow run once per block on the whole
+/// block's input, so a block is never split: the block is processed in one call and its output is
+/// handed out frame by frame.
+struct ResonatorStage {
+    fx: TrackedResonator,
+    /// The latest processed block; `done` frames of it have been handed out.
+    block: [Frame; BLOCK_FRAMES],
+    done: usize,
+    /// Input of the block being gathered (external source only) and how much of it has arrived.
+    gathered: [Frame; BLOCK_FRAMES],
+    filled: usize,
+    /// Frames of silence handed out so far to cover a host length that does not divide the block.
+    padded: usize,
+}
+
+impl ResonatorStage {
+    fn new(sample_rate: f32, controls: &ResonatorControls) -> Self {
+        Self {
+            fx: TrackedResonator::new(sample_rate, controls),
+            block: [[0.0; 2]; BLOCK_FRAMES],
+            done: BLOCK_FRAMES,
+            gathered: [[0.0; 2]; BLOCK_FRAMES],
+            filled: 0,
+            padded: 0,
+        }
+    }
+
+    /// Hand out up to `out.len()` frames of the processed block, returning how many.
+    fn drain(&mut self, out: &mut [Frame]) -> usize {
+        let n = (BLOCK_FRAMES - self.done).min(out.len());
+        out[..n].copy_from_slice(&self.block[self.done..self.done + n]);
+        self.done += n;
+        n
+    }
+
+    /// Looping source: pull a block when one is needed, so the output is the whole-clip render at
+    /// any host length with no latency.
+    fn render_loop(&mut self, slot: &ControlSlot, clip: &mut LoopSource, out: &mut [Frame]) {
+        let mut written = 0;
+        while written < out.len() {
+            if self.done == BLOCK_FRAMES {
+                self.fx.set_controls(&slot.read::<ResonatorControls>());
+                clip.fill(&mut self.block);
+                self.fx.process_block(&mut self.block);
+                self.done = 0;
+            }
+            written += self.drain(&mut out[written..]);
+        }
+    }
+
+    /// External source: a block can only be processed once all its input has arrived, so a host
+    /// length that is not a multiple of the block cannot be answered from the frames at hand. The
+    /// first such call hands out silence up to a delay of `BLOCK_FRAMES - 1` frames, which covers
+    /// every later call of that length; a host length that is a multiple adds no delay.
+    fn render_external(&mut self, slot: &ControlSlot, input: &[Frame], out: &mut [Frame]) {
+        let len = out.len();
+        let blocks = (self.filled + len) / BLOCK_FRAMES;
+        let available = (BLOCK_FRAMES - self.done) + BLOCK_FRAMES * blocks;
+        let short = len.saturating_sub(available);
+        let pad = if short > 0 {
+            short
+                .max((BLOCK_FRAMES - 1).saturating_sub(self.padded))
+                .min(len)
+        } else {
+            0
+        };
+        self.padded += pad;
+        out[..pad].fill([0.0; 2]);
+        let mut written = pad + self.drain(&mut out[pad..]);
+        let mut read = 0;
+        while read < len {
+            if self.filled == 0 {
+                self.fx.set_controls(&slot.read::<ResonatorControls>());
+            }
+            let n = (BLOCK_FRAMES - self.filled).min(len - read);
+            self.gathered[self.filled..self.filled + n].copy_from_slice(&input[read..read + n]);
+            self.filled += n;
+            read += n;
+            if self.filled == BLOCK_FRAMES {
+                debug_assert_eq!(
+                    self.done, BLOCK_FRAMES,
+                    "a processed block is still waiting"
+                );
+                self.block = self.gathered;
+                self.fx.process_block(&mut self.block);
+                self.done = 0;
+                self.filled = 0;
+                written += self.drain(&mut out[written..]);
+            }
+        }
+    }
 }
 
 /// Source, effect and control latch. Output is pre-clamp: the clamp to [-1, 1] belongs to the
@@ -104,9 +198,9 @@ impl Engine {
             EffectKind::Asperitas => {
                 Effect::Asperitas(Asperitas::new(sample_rate, &slot.read::<Controls>()))
             }
-            EffectKind::Resonator => Effect::Resonator(Box::new(Resonator::new(
+            EffectKind::Resonator => Effect::Resonator(Box::new(ResonatorStage::new(
                 sample_rate,
-                &slot.read::<ResonatorControls>().params(),
+                &slot.read::<ResonatorControls>(),
             ))),
         };
         Self {
@@ -125,17 +219,25 @@ impl Engine {
     /// Render `out.len()` frames. `external` supplies the input for [`Source::External`] and must
     /// be as long as `out`; a looping source ignores it. Whatever the call length, controls are
     /// read from the slot only when the stream position is divisible by [`BLOCK_FRAMES`], so a
-    /// change published at any moment lands at the next such position. Never allocates.
+    /// change published at any moment lands at the next such position. The resonator runs on whole
+    /// blocks (whole 32-frame blocks): from a looping source its output is the same at every call
+    /// length; from an external source a call length that is not a multiple of [`BLOCK_FRAMES`]
+    /// delays the output by `BLOCK_FRAMES - 1` frames. Never allocates.
     pub fn render(&mut self, external: &[Frame], out: &mut [Frame]) {
+        if let Effect::Resonator(stage) = &mut self.effect {
+            match &mut self.source {
+                Source::Loop(clip) => stage.render_loop(&self.slot, clip, out),
+                Source::External => stage.render_external(&self.slot, external, out),
+            }
+            self.frame += out.len() as u64;
+            return;
+        }
         let mut done = 0;
         while done < out.len() {
             let into_block = (self.frame % BLOCK_FRAMES as u64) as usize;
             if into_block == 0 {
-                match &mut self.effect {
-                    Effect::Asperitas(fx) => fx.set_controls(&self.slot.read::<Controls>()),
-                    Effect::Resonator(fx) => {
-                        fx.set_params(&self.slot.read::<ResonatorControls>().params())
-                    }
+                if let Effect::Asperitas(fx) = &mut self.effect {
+                    fx.set_controls(&self.slot.read::<Controls>());
                 }
             }
             let n = (BLOCK_FRAMES - into_block).min(out.len() - done);
@@ -144,9 +246,8 @@ impl Engine {
                 Source::Loop(clip) => clip.fill(segment),
                 Source::External => segment.copy_from_slice(&external[done..done + n]),
             }
-            match &mut self.effect {
-                Effect::Asperitas(fx) => fx.process_block(segment),
-                Effect::Resonator(fx) => fx.process_block(segment),
+            if let Effect::Asperitas(fx) = &mut self.effect {
+                fx.process_block(segment);
             }
             self.frame += n as u64;
             done += n;

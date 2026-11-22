@@ -22,8 +22,8 @@ use std::sync::Arc;
 
 use asperitas_dsp::automation::Automation;
 use asperitas_dsp::processor::Frame;
-use asperitas_dsp::resonator_bank::Resonator;
 use asperitas_dsp::resonator_controls::ResonatorControls;
+use asperitas_dsp::tracked_resonator::TrackedResonator;
 use asperitas_live::{
     load_clip, ControlSlot, EffectKind, Engine, LoopSource, Source, BLOCK_FRAMES, SAMPLE_RATE,
 };
@@ -32,23 +32,30 @@ const TOTAL: usize = 8192;
 
 /// Every control: holds (a control left alone between lines), ramps and steps, at frames that are
 /// and are not multiples of 32 (0.0021 s = 101, 0.02 s = 960, 0.0427 s = 2050, 0.0777 s = 3730,
-/// 0.1 s = 4800, 0.12 s = 5760, 0.1403 s = 6734). The excitation preset is discrete, so it only
-/// steps.
+/// 0.1 s = 4800, 0.12 s = 5760, 0.1403 s = 6734; also 0.0031 s = 149, 0.05 s = 2400, 0.0911 s =
+/// 4373, 0.13 s = 6240). The excitation preset, the root source and the semitone offset are
+/// discrete, so they only step. The tracked root is on from frame 101 to 6240.
 const SCRIPT: &str = "\
-0.0021 step root_hz=220 damping=0.3
+0.0021 step root_hz=220 damping=0.3 root_source=2
+0.0031 step follower_depth=0.6 walk_depth=0.4
 0.02 step spread=0.2
 0.0427 ramp root_hz=330
+0.05 step root_offset_semitones=5
 0.0777 step excitation_preset=2
+0.0911 ramp walk_rate_hz=8 follower_depth=0.2
 0.1 ramp damping=0.8 structure=0.6
 0.12 ramp spread=1.0
-0.1403 step excitation_preset=3 root_hz=110
+0.13 step root_source=1 root_offset_semitones=-2
+0.1403 step excitation_preset=3 root_hz=110 root_offset_cents=30
 ";
 
-const BREAKPOINT_FRAMES: [usize; 7] = [101, 960, 2050, 3730, 4800, 5760, 6734];
+const BREAKPOINT_FRAMES: [usize; 11] = [
+    101, 149, 960, 2050, 2400, 3730, 4373, 4800, 5760, 6240, 6734,
+];
 
 fn clip() -> Vec<Frame> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../audio/instruments/mandolin_chord.wav");
+        .join("../../audio/instruments/mandolin_single_note_hard.wav");
     load_clip(path.to_str().unwrap()).unwrap()
 }
 
@@ -65,9 +72,23 @@ fn looped_input() -> Vec<Frame> {
 
 fn reference(a: &Automation<ResonatorControls>) -> Vec<Frame> {
     let mut frames = looped_input();
-    let mut fx = Resonator::new(SAMPLE_RATE as f32, &a.controls_at(0).params());
-    a.render(&mut fx, &mut frames);
+    let mut fx = TrackedResonator::new(SAMPLE_RATE as f32, &a.controls_at(0));
+    a.render_tracked(&mut fx, &mut frames);
     frames
+}
+
+/// Whether the tracker produced an estimate while the reference rendered, so the tracked root
+/// really moved.
+fn tracker_engaged(a: &Automation<ResonatorControls>) -> bool {
+    let mut frames = looped_input();
+    let mut fx = TrackedResonator::new(SAMPLE_RATE as f32, &a.controls_at(0));
+    let mut engaged = false;
+    a.for_each_block(&mut frames, |controls, chunk| {
+        fx.set_controls(controls);
+        fx.process_block(chunk);
+        engaged |= fx.trace().estimate_hz > 0.0;
+    });
+    engaged
 }
 
 /// The next stream position after `pos` at which the driver publishes.
@@ -109,12 +130,11 @@ fn run_engine(
 /// exact frame, rather than at the next block boundary.
 fn run_exact(a: &Automation<ResonatorControls>) -> Vec<Frame> {
     let mut frames = looped_input();
-    let mut fx = Resonator::new(SAMPLE_RATE as f32, &a.controls_at(0).params());
+    let mut fx = TrackedResonator::new(SAMPLE_RATE as f32, &a.controls_at(0));
     let mut pos = 0;
     while pos < TOTAL {
-        use asperitas_dsp::processor::Processor;
         if pos.is_multiple_of(BLOCK_FRAMES) || BREAKPOINT_FRAMES.contains(&pos) {
-            fx.set_params(&a.controls_at(pos as u64).params());
+            fx.set_controls(&a.controls_at(pos as u64));
         }
         let end = next_publish(pos).min(TOTAL);
         fx.process_block(&mut frames[pos..end]);
@@ -161,14 +181,19 @@ fn fixture_mixes_on_and_off_grid_breakpoints() {
     let want = reference(&automation());
     let flat = {
         let mut frames = looped_input();
-        let mut fx = Resonator::new(SAMPLE_RATE as f32, &automation().controls_at(0).params());
-        use asperitas_dsp::processor::Processor;
-        fx.process_block(&mut frames);
+        let mut fx = TrackedResonator::new(SAMPLE_RATE as f32, &automation().controls_at(0));
+        for chunk in frames.chunks_mut(BLOCK_FRAMES) {
+            fx.process_block(chunk);
+        }
         frames
     };
     assert!(
         !bits_equal(&want, &flat),
         "automation must change the output"
+    );
+    assert!(
+        tracker_engaged(&automation()),
+        "the tracker never produced an estimate"
     );
 }
 
@@ -201,4 +226,71 @@ fn applying_breakpoints_at_the_exact_frame_differs_from_the_block_grid() {
     let want = reference(&a);
     assert!(!bits_equal(&run_exact(&a), &want));
     assert!(!bits_equal(&run_exact(&a), &run_engine(&a, || 33)));
+}
+
+/// The CLI's own `run_process` (the binary's code path, reading and writing 32-bit float WAVs
+/// losslessly) over the looped input, with `--automation` or `--params`.
+fn cli_render(automation: Option<&str>, params: &[&str]) -> Vec<Frame> {
+    use asperitas_cli::process::{run_process, ProcessArgs};
+    use asperitas_cli::wav_io::{read_wav, write_wav};
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name).to_str().unwrap().to_string();
+    let (input, output, script) = (path("in.wav"), path("out.wav"), path("script.txt"));
+    write_wav(&input, SAMPLE_RATE, &looped_input()).unwrap();
+    if let Some(text) = automation {
+        std::fs::write(&script, text).unwrap();
+    }
+    run_process(&ProcessArgs {
+        input_path: input,
+        output_path: output.clone(),
+        processor_name: "resonator".into(),
+        params: params.iter().map(|p| p.to_string()).collect(),
+        automation: automation.map(|_| script),
+    })
+    .unwrap();
+    read_wav(&output).unwrap().1
+}
+
+#[test]
+fn engine_matches_asperitas_cli_process_with_modulation_and_tracking_on() {
+    let a = automation();
+    let want = cli_render(Some(SCRIPT), &[]);
+    assert!(
+        bits_equal(&want, &reference(&a)),
+        "CLI differs from the reference"
+    );
+    for host in [1, 33, 128, 480] {
+        assert!(
+            bits_equal(&run_engine(&a, || host), &want),
+            "automation, host buffer {host}"
+        );
+    }
+
+    let params = [
+        "root_hz=196",
+        "root_source=2",
+        "follower_depth=0.6",
+        "walk_depth=0.5",
+        "walk_rate_hz=4",
+    ];
+    let want = cli_render(None, &params);
+    let controls = asperitas_cli::process::parse_resonator_controls(
+        &params.iter().map(|p| p.to_string()).collect::<Vec<_>>(),
+    )
+    .unwrap();
+    for host in [1, 33, 128, 480] {
+        let slot = Arc::new(ControlSlot::new(&controls));
+        let mut engine = Engine::with_effect(
+            EffectKind::Resonator,
+            Source::Loop(LoopSource::new(clip())),
+            slot,
+        );
+        let mut got: Vec<Frame> = Vec::new();
+        while got.len() < TOTAL {
+            let mut buf = vec![[0.0; 2]; host.min(TOTAL - got.len())];
+            engine.render(&[], &mut buf);
+            got.extend(buf);
+        }
+        assert!(bits_equal(&got, &want), "params, host buffer {host}");
+    }
 }

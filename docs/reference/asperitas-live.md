@@ -30,19 +30,54 @@ cargo run -p asperitas-live --release -- --effect resonator --input audio/instru
 `--params` takes the resonator's real-unit keys, parsed and range-checked by the same code as
 `asperitas-cli process --processor resonator` (ranges and meanings in
 [resonator.md](resonator.md)): `root_hz`, `structure`, `damping`, `spread`, and `excitation_preset`
-(a whole number, 1 to 3). `--record`, `--buffer`, `--seconds` and `--line-in` work as for the default
-effect.
+(a whole number, 1 to 3), and the modulation and tracking keys `follower_depth`, `walk_depth`,
+`follower_attack_ms`, `follower_release_ms`, `walk_rate_hz`, `root_source` (1 manual, 2 tracked by
+the pitch tracker), `root_offset_semitones` and `root_offset_cents`. `--record`, `--buffer`,
+`--seconds` and `--line-in` work as for the default effect.
+
+The engine runs the CLI's own stage, `TrackedResonator` (pitch tracker, root follow, modulated
+resonator), so the modulation and the tracked root run in real time on the live signal.
 
 Equivalence guarantee: for the same controls and input, the live engine's output is bit-for-bit
-the output of `asperitas-cli process --processor resonator`, at every host buffer size, including
-sizes that are not a multiple of 32. Controls are latched with `set_params` only at stream positions
-divisible by 32, counted from stream start, and the same holds with an automation file driving the
-controls (`--automation` on the CLI; the live tests drive the slot from the same script).
-Re-applying unchanged params every block leaves the output unchanged, so the CLI's single
-whole-clip render and the engine's per-block loop agree. Tests:
-`crates/asperitas-live/tests/equivalence_resonator.rs` (with a negative control that latches on a
-33-frame grid and differs), `equivalence_resonator_automation.rs`, and the counting-allocator check
-in `no_alloc.rs`, which covers the resonator's render path.
+the output of `asperitas-cli process --processor resonator`, with modulation and tracking on or
+off, at every host buffer size, including sizes that are not a multiple of 32. The stage runs the
+tracker and the root follow once per 32-frame block over the whole block's input, so the engine
+always hands it whole blocks, whatever the host buffer length. Controls are latched with
+`set_controls` only at stream positions divisible by 32, counted from stream start, and the same
+holds with an automation file driving the controls (`--automation` on the CLI; the live tests drive
+the slot from the same script). Re-applying unchanged controls every block leaves the output
+unchanged, so the CLI's single render and the engine's per-block loop agree.
+
+From a looping clip this costs nothing: the engine reads a whole block ahead. From line-in a block
+cannot be processed before all its input has arrived, so a host buffer that is not a multiple of 32
+frames delays the output by 31 frames (0.65 ms at 48 kHz, silence at the start, then the CLI render
+exactly); a multiple of 32 adds no delay. The default `--buffer 128` adds none.
+
+Tests: `crates/asperitas-live/tests/equivalence_resonator.rs` (modulation, tracked root and both,
+each checked to differ from the same controls with them off and the tracker checked to have
+produced an estimate; a negative control that latches on a 31-frame grid and differs; the line-in
+delay), `equivalence_resonator_automation.rs` (a script moving the new keys at frames on and off
+the block grid, also compared with the output of the CLI's `run_process`), and the
+counting-allocator check in `no_alloc.rs`, which runs a pitched signal with the modulation and the
+root source changing through both a looping and a line-in source.
+
+### CPU cost
+
+`cargo run --release -p asperitas-live --example callback_cost` times each `Engine::render` call of
+128 frames (the default `--buffer`, a 2667 us budget) over a looped mandolin note, 100000
+callbacks after a warm-up. Host measurement on an Apple M1 Pro (arm64, macOS), not a Cortex-M7.
+The tracker runs whether or not the root is tracked, so "off" already includes it.
+
+| controls                    | mean    | p99     | p99.9   | max     |
+|-----------------------------|---------|---------|---------|---------|
+| modulation and tracking off | 43.6 us (1.6 %) | 47.8 us | 77.4 us | 148.9 us (5.6 %) |
+| modulation on               | 66.6 us (2.5 %) | 73.6 us | 79.6 us | 201.9 us (7.6 %) |
+| tracking on                 | 45.1 us (1.7 %) | 65.2 us | 69.0 us | 241.5 us (9.1 %) |
+| modulation and tracking on  | 66.6 us (2.5 %) | 74.0 us | 86.7 us | 183.4 us (6.9 %) |
+
+Percentages are of the callback budget. The maximum is host scheduling noise and moved between
+runs; the mean and p99 are the figures to read. Modulation costs about 23 us per callback and
+tracking almost nothing beyond the always-running tracker.
 
 ## Recording
 
@@ -58,9 +93,12 @@ from the host buffer or the audio path, which you hear on the live output.
 On a terminal the knobs are live. For `asperitas`, `q`/`a` raise/lower cutoff and `w`/`s` raise/lower
 gain, in steps of 0.05 of knob travel. Holding shift (or typing the uppercase letter) takes a fine step of 0.005.
 For `resonator` the keys are `q`/`a` root, `w`/`s` structure, `e`/`d` damping, `r`/`f` spread, with
-the same coarse and fine steps, and `t`/`g` the excitation preset, which moves one preset per press
-(shift makes no difference, the control has no values between presets). Each line shows the
-normalised position and the real-unit value (Hz for root, `n of 3` for the preset). `esc` or
+the same coarse and fine steps, `t`/`g` the excitation preset, `y`/`h` follower depth, `u`/`j` walk
+depth, `i`/`k` follower attack, `o`/`l` follower release, `p`/`m` walk rate, `z`/`x` the root source
+(manual or tracked) and `c`/`v` and `b`/`n` the root offset in semitones and cents. The preset, the
+root source and the semitone offset move one setting per press (shift makes no difference, the
+controls have no values between settings). Each line shows the normalised position and the
+real-unit value (Hz for root, `n of 3` for the preset, `manual` or `tracked` for the source). `esc` or
 ctrl-c quits. When stdin or stdout is not a terminal the view is disabled: the knobs stay at their
 starting values and Enter ends the run.
 

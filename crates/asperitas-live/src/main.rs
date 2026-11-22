@@ -19,7 +19,8 @@ enum EffectArg {
     /// The low-pass and gain patch (`cutoff_hz`, `gain_db`).
     #[default]
     Asperitas,
-    /// The resonator bank (`root_hz`, `structure`, `damping`, `spread`, `excitation_preset`).
+    /// The resonator bank with modulation and a tracked root (`root_hz`, `structure`, `damping`,
+    /// `spread`, `excitation_preset`, `follower_depth`, `walk_depth`, `root_source`, ...).
     Resonator,
 }
 
@@ -49,7 +50,10 @@ struct Args {
     effect: EffectArg,
 
     /// Knob values in real units, as for `asperitas-cli process` with the same effect:
-    /// `cutoff_hz=2000 gain_db=-6` for asperitas, `root_hz=220 damping=0.4` for resonator.
+    /// `cutoff_hz=2000 gain_db=-6` for asperitas, `root_hz=220 damping=0.4` for resonator. The
+    /// resonator also takes `follower_depth`, `walk_depth`, `follower_attack_ms`,
+    /// `follower_release_ms`, `walk_rate_hz`, `root_source` (1 manual, 2 tracked),
+    /// `root_offset_semitones` and `root_offset_cents`.
     #[arg(long, num_args = 1.., value_name = "KEY=VALUE")]
     params: Vec<String>,
 
@@ -158,5 +162,26 @@ mod tests {
             err.contains("cutoff_hz") && err.contains("resonator"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn modulation_and_tracking_keys_parse() {
+        use asperitas_cli::process::parse_resonator_controls;
+        let params: Vec<String> = [
+            "follower_depth=0.6",
+            "walk_depth=0.5",
+            "follower_attack_ms=10",
+            "follower_release_ms=300",
+            "walk_rate_hz=2",
+            "root_source=2",
+            "root_offset_semitones=-3",
+            "root_offset_cents=20",
+        ]
+        .map(String::from)
+        .to_vec();
+        let controls = parse_resonator_controls(&params).unwrap();
+        assert_eq!(controls.value(10), 2.0);
+        assert!((controls.value(5) - 0.6).abs() < 1e-6);
+        assert!(parse_resonator_controls(&["root_source=3".to_string()]).is_err());
     }
 }

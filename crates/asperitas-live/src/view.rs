@@ -48,6 +48,14 @@ impl ViewSurface for ResonatorControls {
         ("damping", 'e', 'd'),
         ("spread", 'r', 'f'),
         ("preset", 't', 'g'),
+        ("fol depth", 'y', 'h'),
+        ("wlk depth", 'u', 'j'),
+        ("fol atk", 'i', 'k'),
+        ("fol rel", 'o', 'l'),
+        ("wlk rate", 'p', 'm'),
+        ("source", 'z', 'x'),
+        ("semitones", 'c', 'v'),
+        ("cents", 'b', 'n'),
     ];
 
     fn real_values(&self) -> Vec<f32> {
@@ -55,10 +63,11 @@ impl ViewSurface for ResonatorControls {
     }
 
     fn format_real(index: usize, value: f32) -> String {
-        if Self::is_discrete(index) {
-            format!("{} of {}", value as usize, EXCITATION_PRESETS.len())
-        } else {
-            format_value(value, Self::PARAMS[index].unit)
+        match Self::PARAMS[index].name {
+            "excitation_preset" => format!("{} of {}", value as usize, EXCITATION_PRESETS.len()),
+            "root_source" => if value == 2.0 { "tracked" } else { "manual" }.to_string(),
+            "root_offset_semitones" => format!("{:+} st", value as i32),
+            _ => format_value(value, Self::PARAMS[index].unit),
         }
     }
 }
@@ -249,7 +258,7 @@ mod tests {
     fn other_keys_and_releases_do_nothing() {
         let c = Controls::default();
         assert_eq!(handle_key(&c, press('x')), Action::None);
-        assert_eq!(handle_key(&c, press('c')), Action::None);
+        assert_eq!(handle_key(&c, press('1')), Action::None);
         assert_eq!(
             handle_key(&c, key(KeyCode::Enter, KeyModifiers::NONE)),
             Action::None
@@ -281,53 +290,74 @@ mod tests {
         assert!(line.ends_with(&format!("({gain:.1} dB)")), "{line}");
     }
 
-    /// The first five positions (the ones the view drives).
-    fn rset(action: Action<ResonatorControls>) -> [f32; 5] {
+    const N: usize = asperitas_dsp::resonator_controls::RESONATOR_KNOB_COUNT;
+
+    fn rset(action: Action<ResonatorControls>) -> [f32; N] {
         match action {
-            Action::Set(c) => c.positions[..5].try_into().unwrap(),
+            Action::Set(c) => c.positions,
             other => panic!("expected Set, got {other:?}"),
         }
     }
 
-    /// Controls with the first five positions set and the rest at their defaults.
-    fn rat(positions: [f32; 5]) -> ResonatorControls {
-        let mut c = ResonatorControls::default();
-        c.positions[..5].copy_from_slice(&positions);
+    /// Controls with every position at `value`.
+    fn rall(value: f32) -> ResonatorControls {
+        ResonatorControls {
+            positions: [value; N],
+        }
+    }
+
+    /// Controls at 0.5 with position `knob` set to `value`.
+    fn rwith(knob: usize, value: f32) -> ResonatorControls {
+        let mut c = rall(0.5);
+        c.positions[knob] = value;
         c
     }
 
     #[test]
+    fn every_resonator_control_has_its_own_pair_of_keys() {
+        assert_eq!(ResonatorControls::KEYS.len(), N);
+        let mut seen = std::collections::HashSet::new();
+        for &(label, up, down) in ResonatorControls::KEYS {
+            assert!(label.len() <= 9, "{label}");
+            assert!(up.is_ascii_lowercase() && down.is_ascii_lowercase());
+            assert!(seen.insert(up) && seen.insert(down), "{label}: key reused");
+        }
+    }
+
+    #[test]
     fn resonator_keys_move_the_right_control() {
-        let c = rat([0.5; 5]);
-        for (i, (up, down)) in [('q', 'a'), ('w', 's'), ('e', 'd'), ('r', 'f')]
-            .into_iter()
-            .enumerate()
-        {
-            let mut raised = [0.5; 5];
+        let c = rall(0.5);
+        for (i, &(label, up, down)) in ResonatorControls::KEYS.iter().enumerate() {
+            // The discrete controls step by a setting, not by COARSE_STEP.
+            if ResonatorControls::is_discrete(i) {
+                continue;
+            }
+            let mut raised = [0.5; N];
             raised[i] += COARSE_STEP;
-            assert_eq!(rset(handle_key(&c, press(up))), raised, "{up}");
-            let mut lowered = [0.5; 5];
+            assert_eq!(rset(handle_key(&c, press(up))), raised, "{label} {up}");
+            let mut lowered = [0.5; N];
             lowered[i] -= COARSE_STEP;
-            assert_eq!(rset(handle_key(&c, press(down))), lowered, "{down}");
+            assert_eq!(rset(handle_key(&c, press(down))), lowered, "{label} {down}");
         }
         let fine = key(KeyCode::Char('E'), KeyModifiers::SHIFT);
-        assert_eq!(
-            rset(handle_key(&c, fine)),
-            [0.5, 0.5, 0.5 + FINE_STEP, 0.5, 0.5]
-        );
+        let mut want = [0.5; N];
+        want[2] += FINE_STEP;
+        assert_eq!(rset(handle_key(&c, fine)), want);
     }
 
     #[test]
     fn resonator_values_clamp_at_both_ends() {
-        assert_eq!(rset(handle_key(&rat([0.99; 5]), press('q')))[0], 1.0);
-        assert_eq!(rset(handle_key(&rat([0.0; 5]), press('a')))[0], 0.0);
+        assert_eq!(rset(handle_key(&rall(0.99), press('q')))[0], 1.0);
+        assert_eq!(rset(handle_key(&rall(0.0), press('a')))[0], 0.0);
+        assert_eq!(rset(handle_key(&rall(1.0), press('y')))[5], 1.0);
+        assert_eq!(rset(handle_key(&rall(0.0), press('h')))[5], 0.0);
     }
 
     #[test]
     fn preset_moves_one_setting_per_press_fine_or_coarse() {
         let n = EXCITATION_PRESETS.len();
         let position = |p: usize| (p - 1) as f32 / (n - 1) as f32;
-        let at_preset = |p: usize| rat([0.5, 0.5, 0.5, 0.5, position(p)]);
+        let at_preset = |p: usize| rwith(4, position(p));
         for press_key in [press('t'), key(KeyCode::Char('T'), KeyModifiers::SHIFT)] {
             for p in 1..n {
                 let next = rset(handle_key(&at_preset(p), press_key))[4];
@@ -343,8 +373,43 @@ mod tests {
     }
 
     #[test]
+    fn root_source_toggles_one_setting_per_press_and_reads_as_a_word() {
+        // Position 0 is the manual root, 1 the tracked one.
+        let manual = rwith(10, 0.0);
+        let tracked = rset(handle_key(&manual, press('z')))[10];
+        assert_eq!(tracked, 1.0);
+        let fine = key(KeyCode::Char('Z'), KeyModifiers::SHIFT);
+        assert_eq!(rset(handle_key(&manual, fine))[10], 1.0);
+        assert_eq!(rset(handle_key(&rwith(10, 1.0), press('x')))[10], 0.0);
+        assert_eq!(rset(handle_key(&rwith(10, 1.0), press('z')))[10], 1.0);
+        assert!(readout_line(&manual, 10).ends_with("(manual)"));
+        assert!(readout_line(&rwith(10, 1.0), 10).ends_with("(tracked)"));
+    }
+
+    #[test]
+    fn semitone_offset_steps_by_one_semitone() {
+        let spec = &ResonatorControls::PARAMS[11];
+        let zero = spec.to_normalised(0.0);
+        let c = rwith(11, zero);
+        let up = rset(handle_key(&c, press('c')))[11];
+        assert_eq!(spec.from_normalised(up).round(), 1.0);
+        let down = rset(handle_key(&c, press('v')))[11];
+        assert_eq!(spec.from_normalised(down).round(), -1.0);
+        assert!(
+            readout_line(&c, 11).ends_with("(+0 st)"),
+            "{}",
+            readout_line(&c, 11)
+        );
+        let line = readout_line(&rwith(11, up), 11);
+        assert!(line.ends_with("(+1 st)"), "{line}");
+    }
+
+    #[test]
     fn resonator_readout_shows_normalised_and_real_units() {
-        let c = rat([0.5, 0.25, 0.75, 1.0, 0.5]);
+        let mut c = rall(0.5);
+        c.positions[1] = 0.25;
+        c.positions[2] = 0.75;
+        c.positions[3] = 1.0;
         let v = c.values();
         let line = readout_line(&c, 0);
         assert!(
@@ -357,8 +422,10 @@ mod tests {
         let line = readout_line(&c, 4);
         assert!(line.starts_with("preset    [t/g]"), "{line}");
         assert!(line.ends_with("(2 of 3)"), "{line}");
+        let line = readout_line(&c, 5);
+        assert!(line.starts_with("fol depth [y/h]"), "{line}");
         let view = render_view(&c, "loop a.wav", None);
-        assert_eq!(view.len(), 2 + 5 + 3);
+        assert_eq!(view.len(), 2 + N + 3);
     }
 
     #[test]

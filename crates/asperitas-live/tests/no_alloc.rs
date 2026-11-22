@@ -49,25 +49,49 @@ fn render_does_not_allocate() {
     assert_eq!(ALLOCS.with(|c| c.get()), before);
 }
 
+/// A pitched, decaying-and-returning tone, so the tracker has something to analyse.
+fn pitched(len: usize) -> Vec<[f32; 2]> {
+    (0..len)
+        .map(|i| {
+            let t = i as f32 / 48_000.0;
+            let env = 0.3 + 0.2 * (t * 7.0).sin();
+            let v = env * (std::f32::consts::TAU * 220.0 * t).sin();
+            [v, 0.9 * v]
+        })
+        .collect()
+}
+
 #[test]
 fn resonator_render_does_not_allocate() {
     let slot = Arc::new(ControlSlot::new(&ResonatorControls::default()));
-    let clip: Vec<[f32; 2]> = (0..300).map(|i| [i as f32 * 1e-3; 2]).collect();
+    // 48_000 frames: the tracker analyses throughout, and the loop wraps many times.
     let mut looped = Engine::with_effect(
         EffectKind::Resonator,
-        Source::Loop(LoopSource::new(clip)),
+        Source::Loop(LoopSource::new(pitched(4_800))),
         slot.clone(),
     );
     let mut live = Engine::with_effect(EffectKind::Resonator, Source::External, slot.clone());
-    let input = vec![[0.1f32; 2]; 513];
+    let input = pitched(513);
     let mut out = vec![[0.0f32; 2]; 513];
 
     let before = ALLOCS.with(|c| c.get());
-    for i in 0..50 {
-        // Every control moves, the preset through all its settings.
+    for i in 0..100 {
+        // Every control moves: the preset through all its settings, the modulation depths, rates
+        // and offsets, and the root source switching between manual and tracked.
         let preset = (i % 3) as f32 / 2.0;
+        let sweep = (i % 10) as f32 / 10.0;
         let mut controls = ResonatorControls::default();
-        controls.positions[..5].copy_from_slice(&[0.3 + 0.01 * i as f32, 0.6, 0.4, 0.8, preset]);
+        controls.positions[..5].copy_from_slice(&[0.3 + 0.005 * i as f32, 0.6, 0.4, 0.8, preset]);
+        controls.positions[5..].copy_from_slice(&[
+            0.2 + sweep * 0.7,
+            0.8 - sweep * 0.5,
+            sweep,
+            1.0 - sweep,
+            sweep,
+            (i % 2) as f32,
+            sweep,
+            1.0 - sweep,
+        ]);
         slot.write(&controls);
         looped.render(&[], &mut out);
         live.render(&input, &mut out);
