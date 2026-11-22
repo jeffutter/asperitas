@@ -20,6 +20,14 @@
 //!   (A4 = 440 Hz), [`SNAP_SEMITONES`].
 //! - Tracking on, anything else (low confidence, unvoiced, NaN): the last target is held
 //!   ([`LOW_CONFIDENCE_HOLDS`]). Before the first voiced estimate the target is the manual root.
+//! - The target only moves after the snapped candidate semitone has been the candidate for enough
+//!   consecutive voiced blocks (the stability guard). A step of at most [`LEAP_SEMITONES`] from
+//!   the current target needs [`STABLE_MS`]; a larger step needs [`LEAP_STABLE_MS`]. The first
+//!   target after tracking starts needs only [`STABLE_MS`] whatever its distance. A different candidate restarts the count,
+//!   and a candidate equal to the target clears it. Blocks that are not voiced leave the count
+//!   alone. This rejects the tracker's short octave and sub-harmonic excursions, which on the
+//!   corpus last up to 128 ms on a decaying note and 45 ms in a fast run, while real note changes
+//!   in the corpus are within two semitones and as short as 21 ms.
 //! - The root glides to the target as a one-pole in the semitone (log-frequency) domain with time
 //!   constant [`GLIDE_MS`], advanced once per block, so the glide is the same for any sample rate
 //!   up to the block quantisation. Switching tracking on starts the glide at the manual root.
@@ -31,7 +39,7 @@ use crate::asperitas::BLOCK_FRAMES;
 use crate::param::{ParamSpec, Taper};
 use crate::resonator_bank::RESONATOR_PARAMS;
 use crate::smooth::clean;
-use libm::{exp2f, expf, log2f, roundf};
+use libm::{ceilf, exp2f, expf, log2f, roundf};
 
 /// Confidence at or above which an estimate becomes the target. Equal to the pitch tracker's own
 /// default clarity threshold.
@@ -39,6 +47,18 @@ pub const CONFIDENCE_THRESHOLD: f32 = 0.8;
 
 /// Glide time constant in milliseconds.
 pub const GLIDE_MS: f32 = 20.0;
+
+/// Time a new candidate semitone must hold before it becomes the target, for a step of at most
+/// [`LEAP_SEMITONES`], in milliseconds. Converted to whole blocks, rounded up.
+pub const STABLE_MS: f32 = 10.0;
+
+/// Time a new candidate semitone must hold before it becomes the target, for a step larger than
+/// [`LEAP_SEMITONES`], in milliseconds. Longer than the longest octave excursion measured on the
+/// corpus (128 ms).
+pub const LEAP_STABLE_MS: f32 = 170.0;
+
+/// Largest step in semitones that counts as a note change rather than a leap.
+pub const LEAP_SEMITONES: f32 = 7.0;
 
 /// Whether the target is snapped to the nearest semitone.
 pub const SNAP_SEMITONES: bool = true;
@@ -109,6 +129,15 @@ pub struct RootFollow {
     alpha: f32,
     /// Whether the stage was tracking at the last block; a switch on restarts the glide.
     was_tracking: bool,
+    /// Blocks a candidate must hold for a step within [`LEAP_SEMITONES`].
+    stable_blocks: u32,
+    /// Blocks a candidate must hold for a leap.
+    leap_blocks: u32,
+    /// Whether a voiced estimate has been adopted since tracking started.
+    acquired: bool,
+    /// Candidate semitone being timed and the voiced blocks it has held.
+    candidate: f32,
+    candidate_blocks: u32,
     /// Held target in semitones.
     target: f32,
     /// Glided value in semitones, before the offset.
@@ -120,6 +149,11 @@ impl RootFollow {
         let mut s = Self {
             params: RootFollowParams::default(),
             alpha: 1.0,
+            stable_blocks: 1,
+            leap_blocks: 1,
+            acquired: false,
+            candidate: 0.0,
+            candidate_blocks: 0,
             was_tracking: false,
             target: 0.0,
             glided: 0.0,
@@ -134,6 +168,9 @@ impl RootFollow {
         if hz > 0.0 && hz.is_finite() {
             let block_s = BLOCK_FRAMES as f32 / hz;
             self.alpha = 1.0 - expf(-block_s / (GLIDE_MS * 0.001));
+            let blocks = |ms: f32| ceilf(ms * 0.001 / block_s).max(1.0) as u32;
+            self.stable_blocks = blocks(STABLE_MS);
+            self.leap_blocks = blocks(LEAP_STABLE_MS);
         }
     }
 
@@ -144,6 +181,8 @@ impl RootFollow {
     /// Forget the target and glide; the next tracked block restarts from the manual root.
     pub fn reset(&mut self) {
         self.was_tracking = false;
+        self.acquired = false;
+        self.candidate_blocks = 0;
         self.target = 0.0;
         self.glided = 0.0;
     }
@@ -162,12 +201,31 @@ impl RootFollow {
             self.target = start;
             self.glided = start;
             self.was_tracking = true;
+            self.acquired = false;
+            self.candidate_blocks = 0;
         }
         let voiced =
             confidence >= CONFIDENCE_THRESHOLD && estimate_hz.is_finite() && estimate_hz > 0.0;
         if voiced {
             let st = to_semitones(estimate_hz);
-            self.target = if SNAP_SEMITONES { roundf(st) } else { st };
+            let cand = if SNAP_SEMITONES { roundf(st) } else { st };
+            if self.candidate_blocks > 0 && cand == self.candidate {
+                self.candidate_blocks = self.candidate_blocks.saturating_add(1);
+            } else {
+                self.candidate = cand;
+                self.candidate_blocks = 1;
+            }
+            let need = if self.acquired && (cand - self.target).abs() > LEAP_SEMITONES {
+                self.leap_blocks
+            } else {
+                self.stable_blocks
+            };
+            if self.candidate_blocks >= need {
+                self.target = cand;
+                self.acquired = true;
+            } else if self.acquired && cand == self.target {
+                self.candidate_blocks = 0;
+            }
         }
         self.glided += self.alpha * (self.target - self.glided);
         let offset = clean(self.params.offset_semitones, &ROOT_FOLLOW_PARAMS[0])
@@ -364,6 +422,107 @@ mod tests {
         });
         let out = r.process_block(0.0, 0.0);
         assert!((out - 110.0).abs() < 1e-3, "{out}");
+    }
+
+    fn hz(st: f32) -> f32 {
+        from_semitones(st)
+    }
+
+    /// Settle on `note` (semitones), then return the follower.
+    fn settled(note: f32) -> RootFollow {
+        let mut r = on(hz(note));
+        for _ in 0..2000 {
+            r.process_block(hz(note), 0.9);
+        }
+        r
+    }
+
+    #[test]
+    fn a_blip_shorter_than_the_stability_time_never_moves_the_target() {
+        // Both a note change (2 semitones) and a leap (12 semitones), one block short.
+        for (blip, blocks) in [(2.0, r_stable()), (12.0, r_leap())] {
+            let mut r = settled(69.0);
+            for _ in 0..blocks - 1 {
+                r.process_block(hz(69.0 + blip), 0.9);
+            }
+            assert_eq!(r.target, 69.0);
+            r.process_block(hz(69.0), 0.9);
+            for _ in 0..2000 {
+                let out = r.process_block(hz(69.0), 0.9);
+                assert!((to_semitones(out) - 69.0).abs() < 1e-3);
+            }
+        }
+    }
+
+    fn r_stable() -> u32 {
+        RootFollow::new(RATE).stable_blocks
+    }
+
+    fn r_leap() -> u32 {
+        RootFollow::new(RATE).leap_blocks
+    }
+
+    #[test]
+    fn a_held_change_moves_the_target() {
+        for (change, blocks) in [(2.0, r_stable()), (12.0, r_leap())] {
+            let mut r = settled(69.0);
+            for _ in 0..blocks {
+                r.process_block(hz(69.0 + change), 0.9);
+            }
+            assert_eq!(r.target, 69.0 + change);
+        }
+    }
+
+    #[test]
+    fn a_different_candidate_restarts_the_count() {
+        let mut r = settled(69.0);
+        let n = r_stable();
+        for _ in 0..n - 1 {
+            r.process_block(hz(71.0), 0.9);
+        }
+        for _ in 0..n - 1 {
+            r.process_block(hz(72.0), 0.9);
+        }
+        assert_eq!(r.target, 69.0);
+        r.process_block(hz(72.0), 0.9);
+        assert_eq!(r.target, 72.0);
+    }
+
+    #[test]
+    fn unvoiced_blocks_do_not_advance_or_clear_the_count() {
+        let mut r = settled(69.0);
+        let n = r_stable();
+        for _ in 0..n - 1 {
+            r.process_block(hz(71.0), 0.9);
+        }
+        for _ in 0..50 {
+            r.process_block(0.0, 0.0);
+        }
+        assert_eq!(r.target, 69.0);
+        r.process_block(hz(71.0), 0.9);
+        assert_eq!(r.target, 71.0);
+    }
+
+    #[test]
+    fn the_first_target_after_tracking_starts_needs_only_the_short_time() {
+        // Manual root A2, first estimate an octave and more away.
+        let mut r = on(110.0);
+        for _ in 0..r_stable() {
+            r.process_block(hz(69.0), 0.9);
+        }
+        assert_eq!(r.target, 69.0);
+    }
+
+    #[test]
+    fn times_are_in_milliseconds_at_any_sample_rate() {
+        for rate in [44_100.0f32, 48_000.0, 96_000.0] {
+            let r = RootFollow::new(rate);
+            let block_ms = BLOCK_FRAMES as f32 / rate * 1000.0;
+            assert!(r.stable_blocks as f32 * block_ms >= STABLE_MS - 1e-3);
+            assert!((r.stable_blocks as f32 - 1.0) * block_ms < STABLE_MS + 1e-3);
+            assert!(r.leap_blocks as f32 * block_ms >= LEAP_STABLE_MS - 1e-3);
+            assert!((r.leap_blocks as f32 - 1.0) * block_ms < LEAP_STABLE_MS + 1e-3);
+        }
     }
 
     #[cfg(feature = "pitch")]

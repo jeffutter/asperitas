@@ -179,6 +179,7 @@ gate rejects a chord (at most 10% of chord frames confident). Against it:
 | Noise rejected | 0% of frames confident | yes |
 
 The tracker is good enough for tracked single notes and not for a chord or a fast run without more
-than the confidence gate. The tracked-root stage has to add its own protection (for example
-requiring a stable estimate before following), or the tracker needs a polyphony measure, or the
-owner accepts a chord being followed as its sub-harmonic root. This ticket does not choose.
+than the confidence gate. The owner chose to protect the tracked-root stage rather than the tracker:
+the stage's stability guard (`docs/reference/resonator.md`, Tracked root) only moves the root after an
+estimate has held for 10 ms, or 170 ms for a leap of more than 7 semitones, with the tracker
+unchanged. The numbers above are the tracker's alone and do not include the guard.

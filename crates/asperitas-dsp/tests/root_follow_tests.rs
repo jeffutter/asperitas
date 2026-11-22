@@ -197,3 +197,59 @@ fn chain_with_tracking_off_is_bit_identical_to_the_manual_root_and_tracking_on_d
         "negative control: tracking on must differ"
     );
 }
+
+/// The estimate pattern the tracker produced on the soft mandolin note and the fast run (one
+/// estimate per four blocks, confidence above the gate): the root must stay within 50 cents of the
+/// played note.
+#[test]
+fn recorded_scoops_do_not_move_the_root() {
+    let st_hz = |st: f32| 440.0 * ((st - 69.0) / 12.0).exp2();
+    // Soft note A4: an octave-up run of 192 blocks, short octave flips, sub-harmonic runs.
+    let mut seq: Vec<(f32, usize)> = vec![
+        (69.0, 2500),
+        (81.0, 192),
+        (69.0, 4),
+        (81.0, 4),
+        (69.0, 232),
+        (50.0, 4),
+        (57.0, 8),
+        (69.0, 548),
+        (81.0, 4),
+        (45.0, 12),
+        (69.0, 4),
+        (45.0, 8),
+        (69.0, 4),
+        (81.0, 8),
+        (69.0, 20),
+        (81.0, 36),
+        (69.0, 100),
+    ];
+    // Asserts the root stays between `lo` and `hi` semitones (to 50 cents) after the initial glide.
+    let run = |seq: &[(f32, usize)], lo: f32, hi: f32| {
+        let mut r = RootFollow::new(RATE);
+        r.set_params(&RootFollowParams {
+            tracking: true,
+            manual_root_hz: 440.0,
+            ..RootFollowParams::default()
+        });
+        let mut block = 0;
+        for &(st, n) in seq {
+            for _ in 0..n {
+                let out = r.process_block(st_hz(st), 0.9);
+                if block > 400 {
+                    let out_st = 69.0 + 12.0 * (out / 440.0).log2();
+                    assert!(
+                        out_st > lo - 0.5 && out_st < hi + 0.5,
+                        "block {block}: {out_st} semitones"
+                    );
+                }
+                block += 1;
+            }
+        }
+    };
+    run(&seq, 69.0, 69.0);
+    // Fast run: B3 to a spurious octave-and-one 72 for 68 blocks, then C4 and C#4. The root
+    // never leaves the played notes.
+    seq = vec![(59.0, 400), (72.0, 68), (60.0, 164), (61.0, 400)];
+    run(&seq, 59.0, 61.0);
+}

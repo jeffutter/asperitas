@@ -370,7 +370,7 @@ splits; `reset` replays the same output and walk trace.
 ## Tracked root
 
 Code: `crates/asperitas-dsp/src/root_follow.rs`, exported as `RootFollow`, `RootFollowParams` and the
-constants `CONFIDENCE_THRESHOLD`, `GLIDE_MS`, `SNAP_SEMITONES`, `LOW_CONFIDENCE_HOLDS` and the table
+constants `CONFIDENCE_THRESHOLD`, `GLIDE_MS`, `STABLE_MS`, `LEAP_STABLE_MS`, `LEAP_SEMITONES`, `SNAP_SEMITONES`, `LOW_CONFIDENCE_HOLDS` and the table
 `ROOT_FOLLOW_PARAMS`. A control-rate stage, `no_std` and allocation-free, that turns the pitch
 tracker's estimate and confidence into the `root_hz` fed to the bank. The bank is unchanged. The
 behaviour is decision-002 section 3. The stage does not own a `PitchTracker` (the `pitch` feature is
@@ -384,6 +384,7 @@ off by default for firmware flash reasons); the caller passes `estimate_hz()` an
 | Confidence threshold | 0.8, equal to the tracker's default clarity threshold (a test asserts they match) |
 | Low confidence, unvoiced or non-finite input | hold the last target |
 | Snapping | the estimate is rounded to the nearest equal-tempered semitone, A4 = 440 Hz |
+| Stability guard | a new snapped semitone becomes the target only after it has been the candidate for 10 ms (`STABLE_MS`) of consecutive voiced blocks when it is at most 7 semitones (`LEAP_SEMITONES`) from the target, 170 ms (`LEAP_STABLE_MS`) when it is further; a different candidate restarts the count, a candidate equal to the target clears it, unvoiced blocks leave it alone; the first target after tracking starts needs only 10 ms |
 | Glide | one-pole in the semitone (log-frequency) domain, time constant 20 ms, one step per block |
 | Offset | `offset_semitones` (-48..48) plus `offset_cents` (-100..100) added to the glided value, a transposition |
 | Clamp | the result is clamped to the `root_hz` range of `RESONATOR_PARAMS`, 20 Hz to 2 kHz |
@@ -403,7 +404,10 @@ Tracking adds the tracker's onset latency (4 ms at 1760 Hz to 52 ms at 41 Hz, fr
 `docs/reference/pitch-tracker.md`), up to one 32-frame block (0.67 ms at 48 kHz) and the glide.
 Measured with sine notes through the tracker and the stage (`root_follow_tests.rs`, 220 Hz to 330 Hz,
 a 7 semitone change): the root is within 20 cents of the new note 145 ms after the change, of which
-the glide is most (about 3.5 time constants, 70 ms, to cover 7 semitones to within 0.2). An octave
+the glide is most (about 3.5 time constants, 70 ms, to cover 7 semitones to within 0.2). The
+stability guard adds `STABLE_MS` (10 ms, rounded up to whole blocks) to a note change within 7
+semitones and `LEAP_STABLE_MS` (170 ms) to a leap of more than 7 semitones, so a real octave jump is
+followed 170 ms late. An octave
 jump from 110 Hz to 880 Hz moves at most 118 cents per block.
 
 ### Known limits
@@ -411,6 +415,13 @@ jump from 110 Hz to 880 Hz moves at most 118 cents per block.
 The stage follows whatever the tracker is confident about. The tracker's limits carry over: a close
 chromatic cluster reads as a confident wrong note and a major triad as no estimate (the root then
 holds). Noise and the chords tested produce confidence under 0.8, so the root does not move. A
+The stability guard rejects the tracker's short wrong estimates (octave and sub-harmonic
+excursions: up to 128 ms on the decaying soft mandolin note, 45 ms in the fast run, where real note
+changes are within 2 semitones and last at least 21 ms), which otherwise made the root scoop up and
+snap back; see `docs/investigations/tracked-root-scoop.md`. It cannot reject a wrong estimate that
+holds longer than its time: a chord whose sub-harmonic stays confident for hundreds of milliseconds is
+still followed, and a chord's root can alternate between a note and its octave below on runs longer
+than the guard. A
 note that ends abruptly drops the tracker's confidence to 0 within one or two analyses, so the root
 holds instead of following a stale reading.
 
@@ -420,9 +431,12 @@ Unit tests in `root_follow.rs`: tracking off returns the manual root bits for ho
 negative control that tracking on differs; low confidence, unvoiced and NaN hold the root bit for
 bit; the manual root before the first voiced estimate; snapping at 30 and 60 cents; the glide step is
 bounded by the coefficient and takes many blocks; the offset; finite, in-range output over a grid of
-hostile inputs; the restart on switching on. Integration tests in
+hostile inputs; the restart on switching on; a blip one block short of the stability time never moves the target and a
+held change does (for a note change and a leap); a different candidate restarts the count; unvoiced
+blocks leave the count alone; the first target needs only the short time; the times in milliseconds at
+three sample rates. Integration tests in
 `crates/asperitas-dsp/tests/root_follow_tests.rs`: follow time, hold on silence, noise and a chord
-leave the root alone, glide and range, and the whole chain with tracking off bit-identical to the
+leave the root alone, glide and range, a replay of the recorded scoop pattern keeping the root on the played note, and the whole chain with tracking off bit-identical to the
 manual-root bank (negative control: tracking on differs). A test in
 `crates/asperitas-measure/src/pitch_accuracy.rs` feeds the tracker trace of the synthetic plucked
 notes to the stage and checks the root sits on the snapped note during each decay.
