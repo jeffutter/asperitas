@@ -55,8 +55,12 @@ whenever the preset's depth is above 0.**
 Known limits carried over from the tracker (docs/reference/pitch-tracker.md): a close chromatic
 cluster reads as a confident wrong note and a major triad reads as no estimate.
 
-## 4. First-listen defaults
+## 4. Defaults after the first listen
 
-Modulation depth 0.15 (squared law), follower attack 5 ms and release 200 ms, random walk rate
-0.3 Hz, tracking off, manual root A2 as in decision-001. The first render has depth 0 so it can be
-compared A/B with the unmodulated bank. Values are expected to move during the listening round.
+Follower to damping depth 0.6 (squared law, so an effective 0.36): at 0.15 it was musical but
+subtle, at 1 it was better but a little too strong, and 0.6 is the middle to start from. Follower
+attack 5 ms and release 200 ms, glide 20 ms and confidence threshold 0.8 are accepted. The random
+walk rate stays 0.3 Hz and is not judged: the walk to spread could not be heard at 0.1 Hz or 5 Hz,
+so its rate and depth wait on the ticket that makes it audible. Tracking is off, manual root A2 as in
+decision-001. The tracked root follows well enough to play but pops and scoops in places; the
+tracker tickets carry that.
