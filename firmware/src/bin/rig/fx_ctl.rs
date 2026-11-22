@@ -12,13 +12,14 @@
 //! `select_fx` publishes under a critical section and the callback picks it up at the next block.
 //!
 //! `CTL SET k=<2 hex> v=<4 hex>` / `CTL REL k=<2 hex>` override a knob of the selected stage: patch
-//! knob 0 (filter cutoff) or 1 (output gain); resonator knob 0 root, 1 structure, 2 damping, 3
-//! spread, 4 excitation preset (`ResonatorControls` order), through `host_control`'s override table, the one the shipped firmware uses. Unlike `FX` it is accepted while a capture is armed, so `asperitas-rig`'s override sweep
+//! knob 0 (filter cutoff) or 1 (output gain); resonator knobs 0 to 12 in `ResonatorControls` order (root, structure, damping, spread,
+//! excitation preset, follower depth, walk depth, follower attack, follower release, walk rate,
+//! root source, root offset semitones, root offset cents), through `host_control`'s override table, the one the shipped firmware uses. Unlike `FX` it is accepted while a capture is armed, so `asperitas-rig`'s override sweep
 //! moves the effect mid-capture. Each callback merges the overrides over the patch's default knob
 //! positions (the "pot reading") and calls `ReplayFx::set_knobs`, which acts only when the merged
 //! positions changed; the override therefore enters UPSTREAM of the effect's smoothing, exactly where
 //! `main` applies it. Releasing returns a knob to its default. Bypass ignores both, and a patch
-//! ignores ids 2 to 4. Knob ids of 5 or more get `bad-knob`.
+//! ignores ids 2 and up. Knob ids of 13 or more get `bad-knob`.
 //!
 //! Feature `unsmoothed-params` builds the effect without smoothing (`ReplayFx::new_unsmoothed`): the
 //! parameters step on the next sample. Deliberately click-prone, for proving the discontinuity

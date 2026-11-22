@@ -53,6 +53,29 @@ const DEFAULT_START_SCRIPT: &str = "\
 0.1403 step excitation_preset=3 root_hz=110
 ";
 
+/// As [`SCRIPT`] with modulation and the tracked root on, and every new control moving.
+const MODULATED_SCRIPT: &str = "\
+0 root_hz=196 structure=0.2 damping=0.4 spread=0.5 follower_depth=0.6 walk_depth=0.5 root_source=2
+0.0021 step damping=0.3 walk_rate_hz=2
+0.02 step spread=0.2 follower_attack_ms=5
+0.0427 ramp follower_depth=1.0 walk_depth=0.2
+0.0777 step excitation_preset=2 root_offset_cents=25
+0.1 ramp damping=0.8 structure=0.6 follower_release_ms=300
+0.12 step root_source=1 root_offset_semitones=3
+0.1403 step root_source=2 root_offset_semitones=0 root_hz=110
+";
+
+/// As [`MODULATED_SCRIPT`], with every control at its default at frame 0.
+const MODULATED_DEFAULT_START_SCRIPT: &str = "\
+0.0021 step damping=0.3 walk_rate_hz=2 follower_depth=0.6 walk_depth=0.5 root_source=2
+0.02 step spread=0.2 follower_attack_ms=5
+0.0427 ramp follower_depth=1.0 walk_depth=0.2
+0.0777 step excitation_preset=2 root_offset_cents=25
+0.1 ramp damping=0.8 structure=0.6 follower_release_ms=300
+0.12 step root_source=1 root_offset_semitones=3
+0.1403 step root_source=2 root_offset_semitones=0 root_hz=110
+";
+
 fn clip() -> Vec<Frame> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../audio/instruments/mandolin_chord.wav");
@@ -217,4 +240,104 @@ fn a_late_a_different_or_a_bypassed_stage_differs_from_the_cli() {
     assert!(!bits_equal(&passed, &want), "bypass");
     // Bypass is the default and returns the input bit for bit.
     assert!(bits_equal(&passed, &clip));
+}
+
+#[test]
+fn the_stage_matches_the_cli_with_modulation_and_tracking_under_an_automation_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let clip = clip();
+    let want = cli_render(dir.path(), &clip, vec![], Some(MODULATED_SCRIPT));
+    let got = stage_render(&clip, &automation(MODULATED_SCRIPT), 0);
+    assert!(bits_equal(&got, &want));
+}
+
+#[test]
+fn the_wire_selected_chain_matches_the_cli_with_modulation_and_tracking() {
+    let dir = tempfile::tempdir().unwrap();
+    let clip = clip();
+    let want = cli_render(
+        dir.path(),
+        &clip,
+        vec![],
+        Some(MODULATED_DEFAULT_START_SCRIPT),
+    );
+    let got = chain_render(&clip, &automation(MODULATED_DEFAULT_START_SCRIPT));
+    assert!(bits_equal(&got, &want));
+}
+
+#[test]
+fn the_stage_matches_the_cli_at_fixed_params_with_modulation_and_tracking() {
+    let dir = tempfile::tempdir().unwrap();
+    let clip = clip();
+    let params = [
+        "root_hz=330",
+        "structure=0.4",
+        "damping=0.6",
+        "spread=0.7",
+        "follower_depth=0.8",
+        "walk_depth=0.7",
+        "walk_rate_hz=3",
+        "root_source=2",
+        "root_offset_cents=10",
+    ];
+    let want = cli_render(
+        dir.path(),
+        &clip,
+        params.iter().map(|p| p.to_string()).collect(),
+        None,
+    );
+    let values: Vec<(&str, f32)> = params
+        .iter()
+        .map(|p| {
+            let (k, v) = p.split_once('=').unwrap();
+            (k, v.parse().unwrap())
+        })
+        .collect();
+    let positions = ResonatorControls::from_values(&values).unwrap().positions;
+    let mut fx = ReplayFx::new();
+    fx.select(FxKind::Resonator, positions);
+    let mut got = clip.clone();
+    for chunk in got.chunks_mut(BLOCK) {
+        fx.set_knobs(positions);
+        fx.process(chunk);
+    }
+    assert!(bits_equal(&got, &want));
+}
+
+/// The new keys reach the stage: with the depths and the root source zeroed the stage differs from
+/// the CLI's modulated render, and a stage fed one whole clip in one `process` call (split on the
+/// block grid inside) still matches it.
+#[test]
+fn a_stage_without_the_new_keys_differs_and_one_long_process_call_matches() {
+    let dir = tempfile::tempdir().unwrap();
+    let clip = clip();
+    let want = cli_render(dir.path(), &clip, vec![], Some(MODULATED_SCRIPT));
+    let a = automation(MODULATED_SCRIPT);
+    let mut fx = ReplayFx::new();
+    let mut start = a.controls_at(0).positions;
+    start[5..].copy_from_slice(&ResonatorControls::default().positions[5..]);
+    fx.select(FxKind::Resonator, start);
+    let mut got = clip.clone();
+    for (block, chunk) in got.chunks_mut(BLOCK).enumerate() {
+        let mut positions = a.controls_at((block * BLOCK) as u64).positions;
+        positions[5..].copy_from_slice(&ResonatorControls::default().positions[5..]);
+        fx.set_knobs(positions);
+        fx.process(chunk);
+    }
+    assert!(!bits_equal(&got, &want), "new keys zeroed");
+
+    let positions =
+        ResonatorControls::from_values(&[("follower_depth", 0.5), ("root_source", 2.0)])
+            .unwrap()
+            .positions;
+    let mut blocks = ReplayFx::new();
+    let mut whole = ReplayFx::new();
+    blocks.select(FxKind::Resonator, positions);
+    whole.select(FxKind::Resonator, positions);
+    let (mut x, mut y) = (clip.clone(), clip.clone());
+    for chunk in x.chunks_mut(BLOCK) {
+        blocks.process(chunk);
+    }
+    whole.process(&mut y);
+    assert!(bits_equal(&x, &y));
 }

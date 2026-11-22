@@ -82,6 +82,36 @@ impl TrackedResonator {
         self.root_follow.set_params(&self.follow);
     }
 
+    /// Set the sample rate of every part and keep the current controls in force. The tracker's
+    /// windows are kept, so call [`reset`](Self::reset) after a change of rate on a running
+    /// stream. A non-positive rate is ignored.
+    pub fn set_sample_rate(&mut self, hz: f32) {
+        if hz > 0.0 && hz.is_finite() {
+            self.tracker.set_sample_rate(hz);
+            self.root_follow.set_sample_rate(hz);
+            self.stage.set_sample_rate(hz);
+        }
+    }
+
+    /// Forget all signal history (tracker, root glide, follower, walk, ring) and start from the
+    /// controls in force with no smoothing ramp, as [`new`](Self::new) does.
+    pub fn reset(&mut self) {
+        self.tracker.reset();
+        self.root_follow.reset();
+        self.stage.set_params(&self.modulation);
+        self.stage.reset();
+        self.applied = self.modulation.clone();
+    }
+
+    /// Put the controls in force now and jump the bank's smoothed parameters to them, keeping
+    /// the signal state. Click-prone by design; the tracked root is not applied until the next
+    /// block.
+    pub fn snap_params(&mut self) {
+        self.stage.set_params(&self.modulation);
+        self.applied = self.modulation.clone();
+        self.stage.snap_params();
+    }
+
     /// Process a chunk of at most [`BLOCK_FRAMES`] frames in place.
     pub fn process_block(&mut self, block: &mut [Frame]) {
         assert!(

@@ -1409,6 +1409,28 @@ mod tests {
     }
 
     #[test]
+    fn resonator_automation_with_the_modulation_keys_overrides_all_thirteen_before_arming() {
+        let t = resonator_plan(
+            "0 follower_depth=0.6 walk_depth=0.5 root_source=2 root_offset_cents=25\n\
+             0.05 ramp follower_depth=1\n",
+        )
+        .timeline()
+        .unwrap();
+        assert_eq!(t.knobs, (0..13).collect::<Vec<u8>>());
+        assert_eq!(t.pre.len(), 13);
+        assert_eq!(t.pre[5], wire_of_resonator("follower_depth", 0.6));
+        assert_eq!(t.pre[6], wire_of_resonator("walk_depth", 0.5));
+        assert_eq!(t.pre[10], wire_of_resonator("root_source", 2.0));
+        assert_eq!(t.pre[12], wire_of_resonator("root_offset_cents", 25.0));
+        // Untouched new knobs start from their table default.
+        assert_eq!(t.pre[9], wire_of_resonator("walk_rate_hz", 0.5));
+        assert_eq!(
+            t.timed.last().unwrap().2,
+            wire_of_resonator("follower_depth", 1.0).1
+        );
+    }
+
+    #[test]
     fn resonator_automation_refuses_a_patch_key_a_bad_value_and_a_ramped_preset() {
         for text in [
             "0 cutoff_hz=1000\n",

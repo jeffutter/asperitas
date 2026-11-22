@@ -214,14 +214,14 @@ Every `rig` build runs an effect stage after its stimulus generator: the sine (t
 `stim-ess`, `stim-pulse` and the `stim-excerpt` replay all carry the same stage,
 `asperitas_stimulus::fx_chain::FxChain`. Generator first, effect second, then the encoder; the capture is of the
 codec input, as before. The stage is bypass, the `asperitas_dsp::Asperitas` patch (the same
-low-pass-then-gain chain `main` runs) or the `asperitas_dsp::Resonator` bank, so the rig measures what
+low-pass-then-gain chain `main` runs) or the resonator with modulation and a tracked root (`asperitas_dsp::tracked_resonator::TrackedResonator`), so the rig measures what
 ships and no knob mapping lives outside `asperitas-dsp`. Wire form: `CTL FX f=<2 hex> v=<4 hex>`, answered `CTLR OK FX`.
 
 | `f` | effect | `v` |
 |-----|--------|-----|
 | `00` | bypass (default) | ignored |
 | `01` | `Asperitas` patch at its default knob positions (filter open at 20 kHz, 0 dB) | ignored; kept in the frame so the wire shape stays stable |
-| `02` | resonator bank at its default control positions | ignored |
+| `02` | resonator (modulation and tracked root off) at its default control positions | ignored |
 
 An `f` other than these is refused and changes nothing.
 
@@ -238,12 +238,28 @@ Move the resonator the same way. Its knob ids are the order of `RESONATOR_CONTRO
 | `02` | `damping` | ring decay |
 | `03` | `spread` | stereo spread |
 | `04` | `excitation_preset` | discrete: 1-based preset index |
+| `05` | `follower_depth` | envelope follower depth (damping), 0 to 1 |
+| `06` | `walk_depth` | random walk depth (spread), 0 to 1 |
+| `07` | `follower_attack_ms` | follower attack, 0.1 to 500 ms |
+| `08` | `follower_release_ms` | follower release, 1 to 5000 ms |
+| `09` | `walk_rate_hz` | random walk rate, 0.01 to 20 Hz |
+| `0A` | `root_source` | discrete: 1 manual root, 2 root tracked from the input pitch |
+| `0B` | `root_offset_semitones` | discrete: -48 to 48 semitones on the root |
+| `0C` | `root_offset_cents` | -100 to 100 cents on the root |
+
+Ids `00` to `04` are the original five and behave as before: at the default positions of ids `05` to
+`0C` (both depths 0, manual root) the stage is bit-identical to the plain resonator bank, so an
+earlier capture decodes the same. The stage runs the same `TrackedResonator` as `asperitas-cli process`,
+in chunks of 32 frames, and the host test `equivalence_resonator_stage` (asperitas-live) pins it bit for
+bit against the CLI with modulation and tracking on. `ReplayFx` is 3824 bytes by value with the
+tracker and modulation. `asperitas-measure compare` still refuses a resonator reference (its
+`FxSetting` holds the patch's knobs only).
 
 The wire carries the normalised position, 16 bits. The host turns a real-unit value into that position
 with the dsp tables (`ControlSurface::from_real_values`, the translation `asperitas-cli process --params` and
 an automation file use), so a position is off the offline render's by at most one wire step. The preset is
 discrete: it rounds to the nearest preset, so the step is invisible there. A patch ignores ids `02`
-to `04`; `bypass` ignores all of them.
+and up; `bypass` ignores all of them.
 
 - **Sine and the other periodic generators.** They run from the first callback, so `FX` is accepted
   any time before the capture arms and the effect is in place for the whole capture; `SET`/`REL` move it
@@ -267,13 +283,13 @@ to `04`; `bypass` ignores all of them.
 - **Applied at the next block** after the reply; the processor starts from a clean state with no
   smoothing ramp, so a given selection always produces the same output.
 - **Live override.** `CTL SET k=<2 hex> v=<4 hex>` and `CTL REL k=<2 hex>` override a knob of the
-  selected stage (patch `00` cutoff and `01` gain; resonator `00` to `04` above), and unlike `FX` they are
-  accepted while a capture is armed, so an override sweep moves the effect mid-capture. Knob ids of 5
+  selected stage (patch `00` cutoff and `01` gain; resonator `00` to `0C` above), and unlike `FX` they are
+  accepted while a capture is armed, so an override sweep moves the effect mid-capture. Knob ids of 13
   or more get `bad-knob`. Each block merges the overrides over the stage's default knob positions
-  through the shipped `KnobOverride<5>`, upstream of the effect's smoothing, as `main` does; bypass
+  through the shipped `KnobOverride<13>`, upstream of the effect's smoothing, as `main` does; bypass
   ignores them. A `REL` returns that knob to its default. Cost: a critical section and a compare per
   block, plus one `set_controls` (a `powf`, and an `expf` for the filter) for the patch or one
-  `set_params` for the resonator when a value moved. The resonator's state is held by value in the chain
+  `set_controls` for the resonator when a value moved, plus the pitch tracker and the modulation sources over every 32-frame block. The resonator's state is held by value in the chain
   the rig keeps in a static; the callback allocates nothing and takes no lock beyond that critical section.
 - **`unsmoothed-params` feature.** `--features seed3,unsmoothed-params` (sine) or
   `--features seed3,stim-excerpt,unsmoothed-params` (excerpt) builds the effect without smoothing, so an override steps the parameter on the next sample. It exists only

@@ -208,6 +208,12 @@ impl ModulatedResonator {
         }
     }
 
+    /// Jump the bank's smoothed parameters to their targets now, keeping the ring and signal
+    /// state. For an unsmoothed build that must step on every change.
+    pub fn snap_params(&mut self) {
+        self.bank.snap_params();
+    }
+
     /// The envelope follower's current level, for inspection.
     pub fn follower_value(&self) -> f32 {
         self.follower.value()

@@ -1,21 +1,21 @@
 //! The rig's selectable effect stage: bypass, the [`Asperitas`] patch `main` runs, or the
-//! [`Resonator`] bank.
+//! resonator with modulation and a tracked root ([`TrackedResonator`]).
 //!
 //! Bypass touches no sample, so the output stays bit-exact with the bare generator or replay.
 //! Patch is the same filter-then-gain chain, driven by the same two normalised knobs
 //! ([`Controls`]), so the rig measures what `main` ships and no knob mapping lives outside
-//! `asperitas-dsp`. The resonator is driven by [`ResonatorControls`]' normalised positions
-//! through its own `params()` translation (the modulation keys are not read yet), with `set_params` before each block, as the offline
-//! render does.
+//! `asperitas-dsp`. The resonator is driven by all of [`ResonatorControls`]' normalised
+//! positions, modulation depths, rates and root source included, through `set_controls` before
+//! each block, and processes in chunks of [`BLOCK_FRAMES`], as the offline render does.
 //!
 //! Knobs travel as one array of [`MAX_KNOBS`] positions indexed by knob id; a stage reads the
 //! first [`FxKind::knob_count`] of them. State is held by value, so selecting a stage allocates
 //! nothing.
 
-use asperitas_dsp::asperitas::{Asperitas, Controls, KNOB_COUNT};
+use asperitas_dsp::asperitas::{Asperitas, Controls, BLOCK_FRAMES, KNOB_COUNT};
 use asperitas_dsp::processor::{Frame, Processor};
-use asperitas_dsp::resonator_bank::Resonator;
 use asperitas_dsp::resonator_controls::{ResonatorControls, RESONATOR_KNOB_COUNT};
+use asperitas_dsp::tracked_resonator::TrackedResonator;
 
 /// Knob ids any stage accepts: the widest control surface, the resonator's.
 pub const MAX_KNOBS: usize = RESONATOR_KNOB_COUNT;
@@ -84,7 +84,7 @@ impl FxKind {
 pub struct ReplayFx {
     kind: FxKind,
     patch: Asperitas,
-    resonator: Resonator,
+    resonator: TrackedResonator,
     smoothing: bool,
     /// The knob positions the stage was last parameterised from.
     knobs: [f32; MAX_KNOBS],
@@ -102,7 +102,7 @@ impl ReplayFx {
         Self {
             kind: FxKind::Bypass,
             patch: Asperitas::default(),
-            resonator: Resonator::default(),
+            resonator: TrackedResonator::new(48_000.0, &ResonatorControls::default()),
             smoothing: true,
             knobs: FxKind::Patch.default_knobs(),
         }
@@ -174,7 +174,7 @@ impl ReplayFx {
                 let controls = ResonatorControls {
                     positions: self.knobs,
                 };
-                self.resonator.set_params(&controls.params());
+                self.resonator.set_controls(&controls);
                 if !self.smoothing {
                     self.resonator.snap_params();
                 }
@@ -192,7 +192,11 @@ impl ReplayFx {
         match self.kind {
             FxKind::Bypass => {}
             FxKind::Patch => self.patch.process_block(frames),
-            FxKind::Resonator => self.resonator.process_block(frames),
+            FxKind::Resonator => {
+                for chunk in frames.chunks_mut(BLOCK_FRAMES) {
+                    self.resonator.process_block(chunk);
+                }
+            }
         }
     }
 }
@@ -201,6 +205,7 @@ impl ReplayFx {
 mod tests {
     extern crate std;
     use super::*;
+    use asperitas_dsp::resonator_bank::Resonator;
     use std::vec::Vec;
 
     const DEFAULTS: [f32; KNOB_COUNT] = [0.0; KNOB_COUNT];
@@ -374,6 +379,47 @@ mod tests {
         fx.set_knobs([0.4, 0.9]);
         let after = run_block(&mut fx);
         assert_ne!(bits(&before), bits(&after));
+    }
+
+    #[test]
+    fn a_modulation_knob_changes_the_resonator_output() {
+        let mut off = ReplayFx::new();
+        let mut on = ReplayFx::new();
+        let mut knobs = FxKind::Resonator.default_knobs();
+        knobs[5] = 0.0;
+        knobs[6] = 0.0;
+        off.select(FxKind::Resonator, knobs);
+        knobs[5] = 1.0;
+        knobs[6] = 1.0;
+        on.select(FxKind::Resonator, knobs);
+        let mut moved = false;
+        for _ in 0..400 {
+            moved |= bits(&run_block(&mut off)) != bits(&run_block(&mut on));
+        }
+        assert!(moved, "follower and walk depth had no effect");
+    }
+
+    #[test]
+    fn resonator_knobs_equal_to_applied_do_nothing_and_unsmoothed_steps() {
+        let mut a = ReplayFx::new();
+        let mut b = ReplayFx::new();
+        let k = FxKind::Resonator.default_knobs();
+        a.select(FxKind::Resonator, k);
+        b.select(FxKind::Resonator, k);
+        b.set_knobs(k);
+        assert_eq!(bits(&run_block(&mut a)), bits(&run_block(&mut b)));
+        let mut smooth = ReplayFx::new();
+        let mut step = ReplayFx::new_unsmoothed();
+        let mut moved = k;
+        moved[0] = 0.9;
+        for fx in [&mut smooth, &mut step] {
+            fx.select(FxKind::Resonator, k);
+            for _ in 0..50 {
+                run_block(fx);
+            }
+            fx.set_knobs(moved);
+        }
+        assert_ne!(bits(&run_block(&mut smooth)), bits(&run_block(&mut step)));
     }
 
     #[test]

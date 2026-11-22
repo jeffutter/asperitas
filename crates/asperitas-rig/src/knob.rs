@@ -142,6 +142,33 @@ mod tests {
     }
 
     #[test]
+    fn the_modulation_and_tracking_keys_resolve_and_map_on_the_resonator() {
+        let names = [
+            "follower_depth",
+            "walk_depth",
+            "follower_attack_ms",
+            "follower_release_ms",
+            "walk_rate_hz",
+            "root_source",
+            "root_offset_semitones",
+            "root_offset_cents",
+        ];
+        for (i, name) in names.iter().enumerate() {
+            assert_eq!(
+                resolve_knob(name, Some(FX_RESONATOR)).unwrap(),
+                5 + i as u8,
+                "{name}"
+            );
+        }
+        assert_eq!(resolve_knob("12", Some(FX_RESONATOR)).unwrap(), 12);
+        let (id, level) = real_to_level("follower_depth", 0.5).unwrap();
+        assert_eq!(id, 5);
+        assert!((level - 0.5).abs() < 1e-6, "{level}");
+        assert_eq!(real_to_level("root_source", 2.0).unwrap().0, 10);
+        assert!(resolve_knob("follower_depth", Some(FX_PATCH)).is_err());
+    }
+
+    #[test]
     fn real_values_map_through_the_dsp_tables() {
         let (id, level) = real_to_level("damping", 0.5).unwrap();
         let want = ResonatorControls::from_values(&[("damping", 0.5)])

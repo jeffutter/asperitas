@@ -2,7 +2,7 @@
 //!
 //! The rig plays one generator per build and runs the same stage after whichever it is: sine,
 //! sweep, pulse or the excerpt replay. The stage is bypass, the [`Asperitas`](asperitas_dsp::Asperitas)
-//! patch `main` runs, or the [`Resonator`](asperitas_dsp::Resonator) bank. This is that pairing as a plain host-testable unit, so the bypass-identity
+//! patch `main` runs, or the resonator with modulation and a tracked root. This is that pairing as a plain host-testable unit, so the bypass-identity
 //! guarantee and the knob behaviour are pinned without a board. Order is fixed: generator first,
 //! stage second, and the capture (the codec input) never enters here.
 //!
@@ -13,7 +13,7 @@
 //!
 //! Bypass adds one enum compare per block. With the patch or the resonator selected the added work
 //! is one `set_knobs` compare plus the stage over 32 frames per block; while a resonator knob moves,
-//! one `set_params` per block retunes the bank. No allocation, no await, no lock held across
+//! one `set_controls` per block retunes it, and the pitch tracker and modulation sources run over every 32-frame block. No allocation, no await, no lock held across
 //! anything.
 
 use crate::replay_fx::{FxKind, ReplayFx, MAX_KNOBS};
