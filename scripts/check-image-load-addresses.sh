@@ -21,12 +21,13 @@
 #       got dropped, which is what lets the old `--only-section` keep-list stay dead. It is also the
 #       assertion that says `.defmt*` survived into the image without grepping the Makefile for a flag.
 #
-#   R4  A bootloaded image (see "Two layouts" below) is stored in QSPI from QSPI_APP_OFFSET, and the
-#       excerpt slots start at EXCERPT_AREA_START. The region the linker may fill and the image that
-#       came out must both end at or below that address. Both numbers are parsed, never restated:
-#       QSPI_APP_OFFSET from the `QSPI_APP_OFFSET = ` marker in firmware/memory-bootloaded.x, and
-#       EXCERPT_AREA_START from crates/asperitas-wire/src/excerpt.rs, which is where the slot layout
-#       is defined.
+#   R4  A bootloaded image (see "Two layouts" below) is stored in QSPI from QSPI_APP_OFFSET, the
+#       control presets start at PRESET_AREA_START and the excerpt slots at EXCERPT_AREA_START. The
+#       region the linker may fill and the image that came out must both end at or below each. The
+#       bootloader's DFU erases 64 KiB blocks, so for the presets both ends are rounded up to one.
+#       All numbers are parsed, never restated: QSPI_APP_OFFSET from the `QSPI_APP_OFFSET = ` marker
+#       in firmware/memory-bootloaded.x, and the two starts from crates/asperitas-wire/src/preset.rs
+#       and excerpt.rs, which is where those layouts are defined.
 #
 #   R6  A bootloaded image leaves at least MIN_SPARE bytes of its FLASH region unused. The region is
 #       the bootloader's copy budget, and an image that fills it to the byte is one dependency bump from
@@ -106,6 +107,7 @@ CARGO_CONFIG=$ROOT/firmware/.cargo/config.toml
 MEMORY_INTERNAL=$ROOT/firmware/memory-internal.x
 MEMORY_BOOTLOADED=$ROOT/firmware/memory-bootloaded.x
 EXCERPT_RS=$ROOT/crates/asperitas-wire/src/excerpt.rs
+PRESET_RS=$ROOT/crates/asperitas-wire/src/preset.rs
 
 # Smallest slack a bootloaded image may leave in its FLASH region (R6).
 MIN_SPARE=2048
@@ -181,9 +183,20 @@ parse_region() {
   REGION_LEN=$len
 }
 
-# Both layouts' regions, the two QSPI numbers R4 needs, and the default layout (internal) selected so
+# Sets the variable named $1 to the value of `pub const $1: u32 = 0x...;` in the Rust file $2.
+parse_rust_u32() {
+  local name=$1 file=$2 line
+  [ -f "$file" ] || die "no ${file#"$ROOT"/} - $name, which R4 keeps clear of the image, is defined there"
+  line=$(grep -m1 -E "pub const $name:[[:space:]]*u32[[:space:]]*=" "$file") ||
+    die "no 'pub const $name: u32 = ...' in ${file#"$ROOT"/}"
+  line=$(printf '%s' "$line" | sed -nE 's/.*=[[:space:]]*(0[xX][0-9a-fA-F_]+)[[:space:]]*;.*/\1/p')
+  [ -n "$line" ] || die "cannot parse a hex value out of $name in ${file#"$ROOT"/}"
+  printf -v "$name" '%s' "$(( ${line//_/} ))"
+}
+
+# Both layouts' regions, the three QSPI numbers R4 needs, and the default layout (internal) selected so
 # callers that never pick one behave as before. Sets INT_*, BOOT_*, D2_*, QSPI_APP_OFFSET,
-# EXCERPT_AREA_START, and through select_layout the FLASH_* the rules read.
+# PRESET_AREA_START, EXCERPT_AREA_START, and through select_layout the FLASH_* the rules read.
 parse_flash_region() {
   local line
 
@@ -198,12 +211,8 @@ parse_flash_region() {
     die "no 'QSPI_APP_OFFSET = 0x...' marker in ${MEMORY_BOOTLOADED#"$ROOT"/}"
   QSPI_APP_OFFSET=$(( $(printf '%s' "$line" | sed -nE 's/.*QSPI_APP_OFFSET[[:space:]]*=[[:space:]]*(0[xX][0-9a-fA-F]+).*/\1/p') ))
 
-  [ -f "$EXCERPT_RS" ] || die "no ${EXCERPT_RS#"$ROOT"/} - the excerpt area R4 keeps clear of the image is defined there"
-  line=$(grep -m1 -E 'pub const EXCERPT_AREA_START:[[:space:]]*u32[[:space:]]*=' "$EXCERPT_RS") ||
-    die "no 'pub const EXCERPT_AREA_START: u32 = ...' in ${EXCERPT_RS#"$ROOT"/}"
-  line=$(printf '%s' "$line" | sed -nE 's/.*=[[:space:]]*(0[xX][0-9a-fA-F_]+)[[:space:]]*;.*/\1/p')
-  [ -n "$line" ] || die "cannot parse a hex value out of EXCERPT_AREA_START in ${EXCERPT_RS#"$ROOT"/}"
-  EXCERPT_AREA_START=$(( ${line//_/} ))
+  parse_rust_u32 PRESET_AREA_START "$PRESET_RS"
+  parse_rust_u32 EXCERPT_AREA_START "$EXCERPT_RS"
 
   select_layout internal
 }
@@ -487,6 +496,14 @@ evaluate_sections() { # <display-name>
 
   # R4 and R5 only mean something for the layout that is stored in QSPI and runs from AXI SRAM.
   if [ "$LAYOUT_SEL" = bootloaded ]; then
+    # A DFU erases whole 64 KiB blocks, so the last block an image touches is lost in full.
+    local block=$(( 0x10000 ))
+    if (( (QSPI_APP_OFFSET + FLASH_LEN + block - 1) / block * block > PRESET_AREA_START )); then
+      VIOLATIONS+=("${name}: the bootloaded FLASH region ($(( FLASH_LEN / 1024 ))K) stored at QSPI offset $(hex8 "$QSPI_APP_OFFSET") reaches the preset area at $(hex8 "$PRESET_AREA_START") - shrink FLASH LENGTH in firmware/memory-bootloaded.x")
+    fi
+    if [ -n "$HIGH" ] && (( (QSPI_APP_OFFSET + HIGH - FLASH_ORIGIN + block - 1) / block * block > PRESET_AREA_START )); then
+      VIOLATIONS+=("${name}: the image stored at QSPI offset $(hex8 "$QSPI_APP_OFFSET") ends at $(hex8 $(( QSPI_APP_OFFSET + HIGH - FLASH_ORIGIN ))), and flashing it would erase into the preset area at $(hex8 "$PRESET_AREA_START")")
+    fi
     if (( QSPI_APP_OFFSET + FLASH_LEN > EXCERPT_AREA_START )); then
       VIOLATIONS+=("${name}: the bootloaded FLASH region ($(( FLASH_LEN / 1024 ))K) stored at QSPI offset $(hex8 "$QSPI_APP_OFFSET") would end at $(hex8 $(( QSPI_APP_OFFSET + FLASH_LEN ))), past the excerpt area at $(hex8 "$EXCERPT_AREA_START") - shrink FLASH LENGTH in firmware/memory-bootloaded.x")
     fi
@@ -1159,6 +1176,22 @@ case_bootloaded_image_must_end_below_excerpt_area() {
   expect_has "image-level refusal" 'installing excerpts would overwrite the app' "$out"
 }
 
+# R4, the preset area. The boundary is moved into the last 64 KiB block the image touches, past the
+# image's own end, which only the block rounding refuses.
+case_bootloaded_image_must_not_share_an_erase_block_with_presets() {
+  local out
+  load_rows "$ROWS_BOOTLOADED"
+  evaluate_sections fixture
+  expect_violations 0
+  expect_eq "presets end where the excerpts start, or below" 1 $(( PRESET_AREA_START + 0x10000 <= EXCERPT_AREA_START ))
+  PRESET_AREA_START=$(( QSPI_APP_OFFSET + 0x1F000 ))
+  evaluate_sections fixture
+  expect_violations 2
+  out=$(violations_text)
+  expect_has "region-level refusal" 'reaches the preset area' "$out"
+  expect_has "image-level refusal" 'flashing it would erase into the preset area' "$out"
+}
+
 case_no_rows_parsed_is_fatal() {
   local out rc
   CURRENT_ELF=$FX_ROWS
@@ -1209,6 +1242,7 @@ run_selftest() {
   run_case bootloaded-sram1-bss-outside-d2 case_bootloaded_sram1_bss_outside_d2
   run_case bootloaded-needs-spare case_bootloaded_needs_spare
   run_case bootloaded-image-ends-below-excerpt-area case_bootloaded_image_must_end_below_excerpt_area
+  run_case bootloaded-image-clear-of-presets case_bootloaded_image_must_not_share_an_erase_block_with_presets
 
   if [ "$ST_FAILED" = 0 ]; then
     printf '%s\n' "$PROG: selftest passed ($ST_TOTAL cases)" >&2
@@ -1267,10 +1301,10 @@ main() {
   TMP=$(mktemp -d) || die "mktemp -d failed, so R3 has nowhere to write its test images"
   trap 'if [ -n "${TMP:-}" ]; then rm -rf "$TMP"; fi' EXIT
 
-  printf 'checking %d ELF(s) against FLASH internal %s..%s (%dK) or bootloaded %s..%s (%dK), QSPI app offset %s, excerpts from %s\n' \
+  printf 'checking %d ELF(s) against FLASH internal %s..%s (%dK) or bootloaded %s..%s (%dK), QSPI app offset %s, presets from %s, excerpts from %s\n' \
     "${#ELF_PATHS[@]}" "$(hex8 "$INT_ORIGIN")" "$(hex8 $(( INT_ORIGIN + INT_LEN )))" "$(( INT_LEN / 1024 ))" \
     "$(hex8 "$BOOT_ORIGIN")" "$(hex8 $(( BOOT_ORIGIN + BOOT_LEN )))" "$(( BOOT_LEN / 1024 ))" \
-    "$(hex8 "$QSPI_APP_OFFSET")" "$(hex8 "$EXCERPT_AREA_START")"
+    "$(hex8 "$QSPI_APP_OFFSET")" "$(hex8 "$PRESET_AREA_START")" "$(hex8 "$EXCERPT_AREA_START")"
 
   for (( i = 0; i < ${#ELF_PATHS[@]}; i++ )); do
     require_elf "${ELF_PATHS[$i]}" "${ELF_NAMES[$i]}"

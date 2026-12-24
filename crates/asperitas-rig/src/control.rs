@@ -19,8 +19,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use asperitas_dsp::resonator_controls::RESONATOR_CONTROL_PARAMS;
 use asperitas_wire::console::is_boot;
-use asperitas_wire::control::{parse_reply, BodyBuf, Command, ErrorCode, Reply, Verb};
+use asperitas_wire::control::{
+    parse_reply, BodyBuf, Command, ErrorCode, PresetReport, Reply, Verb,
+};
 use asperitas_wire::frame::{encode, Decoder, MAX_FRAME};
 use asperitas_wire::Level;
 
@@ -129,8 +132,8 @@ impl<P: Read + Write> Link<P> {
         self.saw_boot
     }
 
-    /// Send `cmd` and wait for its reply: the value reply for `VER`/`RSN`, `OK <verb>`
-    /// for the rest. Log records and unrelated replies in between are skipped.
+    /// Send `cmd` and wait for its reply: the value reply for `VER`/`RSN`/`PSAVE`/`PSHOW`,
+    /// `OK <verb>` for the rest. Log records and unrelated replies in between are skipped.
     pub fn request(&mut self, cmd: Command) -> Result<Reply, ControlError> {
         let mut frame = [0u8; MAX_FRAME];
         let n = frame_command(cmd, self.seq, &mut frame);
@@ -142,6 +145,9 @@ impl<P: Read + Write> Link<P> {
             Ok(r @ Reply::Version(_)) if want == Verb::Version => Some(r),
             Ok(r @ Reply::ResetReason(_)) if want == Verb::ResetReason => Some(r),
             Ok(r @ Reply::Ok(v)) if v == want => Some(r),
+            Ok(r @ Reply::Preset(_)) if matches!(want, Verb::PresetSave | Verb::PresetShow) => {
+                Some(r)
+            }
             Ok(r @ Reply::Error(_)) => Some(r),
             _ => None,
         })?;
@@ -163,6 +169,42 @@ impl<P: Read + Write> Link<P> {
     pub fn reset_reason(&mut self) -> Result<String, ControlError> {
         match self.request(Command::GetResetReason)? {
             Reply::ResetReason(t) => Ok(String::from_utf8_lossy(t.as_bytes()).into_owned()),
+            _ => unreachable!("request filters replies by verb"),
+        }
+    }
+
+    /// Preset slot `slot` as the device reads it from flash.
+    pub fn preset_show(&mut self, slot: u8) -> Result<PresetReport, ControlError> {
+        match self.request(Command::PresetShow { slot })? {
+            Reply::Preset(p) => Ok(p),
+            _ => unreachable!("request filters replies by verb"),
+        }
+    }
+
+    /// Override each `(knob, wire value)`, save the resulting resonator controls in `slot`, and
+    /// release the knobs again, whether or not the save went through. Returns the record read back.
+    pub fn preset_save(
+        &mut self,
+        slot: u8,
+        sets: &[(u8, u16)],
+    ) -> Result<PresetReport, ControlError> {
+        let saved = self.set_and_save(slot, sets);
+        let mut released = Ok(());
+        for &(knob, _) in sets {
+            let r = self.request(Command::OverrideRelease { knob }).map(drop);
+            released = released.and(r);
+        }
+        let report = saved?;
+        released?;
+        Ok(report)
+    }
+
+    fn set_and_save(&mut self, slot: u8, sets: &[(u8, u16)]) -> Result<PresetReport, ControlError> {
+        for &(knob, value) in sets {
+            self.request(Command::OverrideSet { knob, value })?;
+        }
+        match self.request(Command::PresetSave { slot })? {
+            Reply::Preset(p) => Ok(p),
             _ => unreachable!("request filters replies by verb"),
         }
     }
@@ -243,6 +285,20 @@ pub fn query<P: Read + Write>(link: &mut Link<P>) -> Result<Identity, ControlErr
         fw: link.version()?,
         reset_reason: link.reset_reason()?,
     })
+}
+
+/// A preset report as `preset save` and `preset show` print it: the slot and sequence number, then
+/// one line per value with its name and the bit pattern flash holds.
+pub fn format_preset(p: &PresetReport) -> String {
+    let mut out = format!("preset slot={} seq={}", p.slot, p.seq);
+    for (i, &bits) in p.bits().iter().enumerate() {
+        let name = RESONATOR_CONTROL_PARAMS.get(i).map_or("?", |s| s.name);
+        out.push_str(&format!(
+            "\n{name}={} bits={bits:08x}",
+            f32::from_bits(bits)
+        ));
+    }
+    out
 }
 
 /// Timing for [`restart`]. Counted in polls so tests need no clock.
@@ -910,5 +966,85 @@ mod tests {
             },
         );
         assert!(matches!(r, Err(ControlError::Rejected(_))));
+    }
+
+    /// A device that records what it is told and answers each command, refusing `PSAVE` when asked.
+    struct PresetRig {
+        written: Vec<Command>,
+        refuse_save: bool,
+        queue: VecDeque<u8>,
+    }
+
+    impl Read for PresetRig {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.queue.is_empty() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let n = self.queue.len().min(buf.len());
+            for b in &mut buf[..n] {
+                *b = self.queue.pop_front().unwrap_or_default();
+            }
+            Ok(n)
+        }
+    }
+
+    impl Write for PresetRig {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            let mut d = Decoder::new();
+            d.push(b);
+            while let Some(r) = d.next_record() {
+                let cmd = asperitas_wire::control::parse_command(r.body).expect("valid command");
+                self.written.push(cmd);
+                let reply = match cmd {
+                    Command::PresetSave { .. } if self.refuse_save => Reply::Error(ErrorCode::Busy),
+                    Command::PresetSave { slot } | Command::PresetShow { slot } => {
+                        Reply::Preset(PresetReport::new(slot, 7, &[220.0]))
+                    }
+                    other => Reply::Ok(other.verb()),
+                };
+                let mut body = [0; asperitas_wire::frame::MAX_BODY];
+                let n = reply.encode(&mut body);
+                let mut frame = [0; MAX_FRAME];
+                let len = encode(Level::Info, 0, 0, &body[..n], &mut frame).len;
+                self.queue.extend(&frame[..len]);
+            }
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn preset_save_sets_saves_and_releases_even_when_refused() {
+        for refuse_save in [false, true] {
+            let mut link = Link::new(
+                PresetRig {
+                    written: Vec::new(),
+                    refuse_save,
+                    queue: VecDeque::new(),
+                },
+                Duration::from_millis(200),
+            );
+            let got = link.preset_save(3, &[(2, 100)]);
+            assert_eq!(got.is_err(), refuse_save);
+            assert_eq!(
+                link.port.written,
+                [
+                    Command::OverrideSet {
+                        knob: 2,
+                        value: 100
+                    },
+                    Command::PresetSave { slot: 3 },
+                    Command::OverrideRelease { knob: 2 },
+                ]
+            );
+            if let Ok(p) = got {
+                assert_eq!(
+                    format_preset(&p),
+                    "preset slot=3 seq=7\nroot_hz=220 bits=435c0000"
+                );
+            }
+        }
     }
 }

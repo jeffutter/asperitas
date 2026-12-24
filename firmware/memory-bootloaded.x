@@ -18,11 +18,13 @@
  *     memory.x one with `> RAM_D2`; its rationale (NOLOAD, no AT>, INSERT AFTER .bss) is in memory-internal.x.
  *
  * QSPI budget. The image is stored from QSPI offset 0x40000 (the bootloader occupies the first
- * 0x40000 bytes of the part). Excerpt slots start at QSPI offset 0x100000
- * (`asperitas_wire::excerpt::EXCERPT_AREA_START`), so the image must end below
- * it. FLASH LENGTH is what bounds the image, and `scripts/check-image-load-addresses.sh` fails if
- * QSPI_APP_OFFSET + LENGTH reaches that constant. It parses both from this file and the Rust source;
- * the offset is stated once, on the marker line below.
+ * 0x40000 bytes of the part). Control presets start at QSPI offset 0xF0000
+ * (`asperitas_wire::preset::PRESET_AREA_START`) and excerpt slots at 0x100000
+ * (`asperitas_wire::excerpt::EXCERPT_AREA_START`), so the image must end below the presets.
+ * FLASH LENGTH is what bounds the image, and `scripts/check-image-load-addresses.sh` fails if
+ * QSPI_APP_OFFSET + LENGTH, rounded up to the 64 KiB block a DFU erases, passes that constant. It
+ * parses the numbers from this file and the Rust sources; the offset is stated once, on the marker
+ * line below.
  */
 /* QSPI_APP_OFFSET = 0x40000 */
 MEMORY

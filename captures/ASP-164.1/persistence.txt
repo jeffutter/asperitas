@@ -1,0 +1,105 @@
+$ asperitas-rig query
+fw=0.1.0+7fe254f-dirty reset_reason=software
+[exit 0]
+$ asperitas-rig preset show --slot 7
+asperitas-rig: device rejected the command: Empty
+[exit 1]
+$ asperitas-rig preset show --slot 0
+asperitas-rig: device rejected the command: Empty
+[exit 1]
+$ asperitas-rig preset show --slot 8
+asperitas-rig: device rejected the command: BadValue
+[exit 1]
+$ asperitas-rig preset save --slot 0 --set root_hz=196 --set structure=0.8 --set damping=0.15 --set spread=0.65 --set excitation_preset=3 --set follower_depth=0.4 --set walk_depth=0.25 --set follower_attack_ms=12 --set follower_release_ms=750 --set walk_rate_hz=1.7 --set root_source=2 --set root_offset_semitones=-7 --set root_offset_cents=31
+preset slot=0 seq=1
+root_hz=196 bits=43440000
+structure=0.8 bits=3f4ccccd
+damping=0.14999619 bits=3e19989a
+spread=0.6500038 bits=3f2666a6
+excitation_preset=3 bits=40400000
+follower_depth=0.4 bits=3ecccccd
+walk_depth=0.2500038 bits=3e800080
+follower_attack_ms=11.999923 bits=413fffaf
+follower_release_ms=750.02625 bits=443b81ae
+walk_rate_hz=1.7000262 bits=3fd99a75
+root_source=2 bits=40000000
+root_offset_semitones=-7 bits=c0e00000
+root_offset_cents=30.998703 bits=41f7fd58
+[exit 0]
+$ asperitas-rig preset show --slot 0
+preset slot=0 seq=1
+root_hz=196 bits=43440000
+structure=0.8 bits=3f4ccccd
+damping=0.14999619 bits=3e19989a
+spread=0.6500038 bits=3f2666a6
+excitation_preset=3 bits=40400000
+follower_depth=0.4 bits=3ecccccd
+walk_depth=0.2500038 bits=3e800080
+follower_attack_ms=11.999923 bits=413fffaf
+follower_release_ms=750.02625 bits=443b81ae
+walk_rate_hz=1.7000262 bits=3fd99a75
+root_source=2 bits=40000000
+root_offset_semitones=-7 bits=c0e00000
+root_offset_cents=30.998703 bits=41f7fd58
+[exit 0]
+$ asperitas-rig restart
+restarted device=/dev/cu.usbmodem101 fw=0.1.0+7fe254f-dirty reset_reason=software boot_record=false
+[exit 0]
+$ asperitas-rig preset show --slot 0
+preset slot=0 seq=1
+root_hz=196 bits=43440000
+structure=0.8 bits=3f4ccccd
+damping=0.14999619 bits=3e19989a
+spread=0.6500038 bits=3f2666a6
+excitation_preset=3 bits=40400000
+follower_depth=0.4 bits=3ecccccd
+walk_depth=0.2500038 bits=3e800080
+follower_attack_ms=11.999923 bits=413fffaf
+follower_release_ms=750.02625 bits=443b81ae
+walk_rate_hz=1.7000262 bits=3fd99a75
+root_source=2 bits=40000000
+root_offset_semitones=-7 bits=c0e00000
+root_offset_cents=30.998703 bits=41f7fd58
+[exit 0]
+$ probe-rs reset --connect-under-reset
+[exit 0]
+$ asperitas-rig query
+fw=0.1.0+7fe254f-dirty reset_reason=software
+[exit 0]
+$ asperitas-rig preset show --slot 0
+preset slot=0 seq=1
+root_hz=196 bits=43440000
+structure=0.8 bits=3f4ccccd
+damping=0.14999619 bits=3e19989a
+spread=0.6500038 bits=3f2666a6
+excitation_preset=3 bits=40400000
+follower_depth=0.4 bits=3ecccccd
+walk_depth=0.2500038 bits=3e800080
+follower_attack_ms=11.999923 bits=413fffaf
+follower_release_ms=750.02625 bits=443b81ae
+walk_rate_hz=1.7000262 bits=3fd99a75
+root_source=2 bits=40000000
+root_offset_semitones=-7 bits=c0e00000
+root_offset_cents=30.998703 bits=41f7fd58
+[exit 0]
+$ dfu-util: reflash rig-bootloaded.bin at 0x90040000
+File downloaded successfully
+$ asperitas-rig preset show --slot 0
+preset slot=0 seq=1
+root_hz=196 bits=43440000
+structure=0.8 bits=3f4ccccd
+damping=0.14999619 bits=3e19989a
+spread=0.6500038 bits=3f2666a6
+excitation_preset=3 bits=40400000
+follower_depth=0.4 bits=3ecccccd
+walk_depth=0.2500038 bits=3e800080
+follower_attack_ms=11.999923 bits=413fffaf
+follower_release_ms=750.02625 bits=443b81ae
+walk_rate_hz=1.7000262 bits=3fd99a75
+root_source=2 bits=40000000
+root_offset_semitones=-7 bits=c0e00000
+root_offset_cents=30.998703 bits=41f7fd58
+[exit 0]
+$ asperitas-rig preset show --slot 1
+asperitas-rig: device rejected the command: Empty
+[exit 1]

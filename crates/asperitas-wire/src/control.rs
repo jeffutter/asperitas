@@ -23,6 +23,8 @@
 //! CTL SET k=<2 hex> v=<4 hex>  override knob k with value v (0x0000..=0xFFFF spans 0.0..=1.0)
 //! CTL REL k=<2 hex>            release the override on knob k
 //! CTL FX f=<2 hex> v=<4 hex>   rig effect stage f (00 bypass, 01 Asperitas patch, 02 resonator); v is reserved
+//! CTL PSAVE s=<2 hex>          save the resonator controls (defaults plus overrides) in preset slot s (rig)
+//! CTL PSHOW s=<2 hex>          report preset slot s (rig)
 //! ```
 //!
 //! Device to host:
@@ -31,7 +33,11 @@
 //! CTLR VER <text>              1..=32 printable ASCII characters, no space
 //! CTLR RSN <token>             1..=16 characters from [a-z0-9_-]
 //! CTLR OK <VER|RSN|RST|SET|REL|FX>   the verb was accepted
+//! CTLR PRESET s=<2 hex> q=<8 hex> v=<8 hex per value>
+//!                              PSAVE and PSHOW: slot s as read from flash, its sequence number q and
+//!                              up to 20 values as IEEE 754 f32 bit patterns, in control-table order
 //! CTLR ERR <code>              unknown-verb | malformed | bad-knob | bad-value | busy
+//!                              | empty | corrupt | version
 //! ```
 //!
 //! Hex is fixed width and lowercase, like the rest of the wire formats. Parsing is strict:
@@ -101,15 +107,24 @@ pub enum ErrorCode {
     /// The device cannot take this command right now (the rig refuses an effect change while a
     /// capture is armed or dumping).
     Busy,
+    /// The preset slot was never saved.
+    Empty,
+    /// The preset slot holds no intact record.
+    Corrupt,
+    /// The preset slot's records are of a format version this build does not read.
+    Version,
 }
 
 impl ErrorCode {
-    const ALL: [ErrorCode; 5] = [
+    const ALL: [ErrorCode; 8] = [
         ErrorCode::UnknownVerb,
         ErrorCode::Malformed,
         ErrorCode::BadKnob,
         ErrorCode::BadValue,
         ErrorCode::Busy,
+        ErrorCode::Empty,
+        ErrorCode::Corrupt,
+        ErrorCode::Version,
     ];
 
     fn token(self) -> &'static [u8] {
@@ -119,6 +134,9 @@ impl ErrorCode {
             ErrorCode::BadKnob => b"bad-knob",
             ErrorCode::BadValue => b"bad-value",
             ErrorCode::Busy => b"busy",
+            ErrorCode::Empty => b"empty",
+            ErrorCode::Corrupt => b"corrupt",
+            ErrorCode::Version => b"version",
         }
     }
 }
@@ -146,6 +164,14 @@ pub enum Command {
         fx: u8,
         value: u16,
     },
+    /// Save the resonator controls in preset slot `slot`.
+    PresetSave {
+        slot: u8,
+    },
+    /// Report preset slot `slot`.
+    PresetShow {
+        slot: u8,
+    },
 }
 
 /// The verb of a [`Command`], also what `CTLR OK` echoes.
@@ -157,16 +183,20 @@ pub enum Verb {
     Set,
     Release,
     Fx,
+    PresetSave,
+    PresetShow,
 }
 
 impl Verb {
-    const ALL: [Verb; 6] = [
+    const ALL: [Verb; 8] = [
         Verb::Version,
         Verb::ResetReason,
         Verb::Restart,
         Verb::Set,
         Verb::Release,
         Verb::Fx,
+        Verb::PresetSave,
+        Verb::PresetShow,
     ];
 
     fn token(self) -> &'static [u8] {
@@ -177,6 +207,8 @@ impl Verb {
             Verb::Set => b"SET",
             Verb::Release => b"REL",
             Verb::Fx => b"FX",
+            Verb::PresetSave => b"PSAVE",
+            Verb::PresetShow => b"PSHOW",
         }
     }
 }
@@ -191,6 +223,8 @@ impl Command {
             Command::OverrideSet { .. } => Verb::Set,
             Command::OverrideRelease { .. } => Verb::Release,
             Command::ReplayFx { .. } => Verb::Fx,
+            Command::PresetSave { .. } => Verb::PresetSave,
+            Command::PresetShow { .. } => Verb::PresetShow,
         }
     }
 
@@ -215,6 +249,10 @@ impl Command {
                 w.hex(u32::from(fx), 2);
                 w.put(b" v=");
                 w.hex(u32::from(value), 4);
+            }
+            Command::PresetSave { slot } | Command::PresetShow { slot } => {
+                w.put(b" s=");
+                w.hex(u32::from(slot), 2);
             }
             _ => {}
         }
@@ -258,6 +296,12 @@ pub fn parse_command(body: &[u8]) -> Result<Command, ControlError> {
             let value = field(&mut r, b" v=", 4)? as u16;
             Command::ReplayFx { fx, value }
         }
+        Verb::PresetSave => Command::PresetSave {
+            slot: field(&mut r, b" s=", 2)? as u8,
+        },
+        Verb::PresetShow => Command::PresetShow {
+            slot: field(&mut r, b" s=", 2)? as u8,
+        },
     };
     if !r.is_empty() {
         return Err(ControlError::Malformed { at: args_at + r.at });
@@ -326,12 +370,68 @@ impl ReasonText {
     }
 }
 
+/// Most values a `CTLR PRESET` reply carries.
+pub const PRESET_REPLY_VALUES: usize = 20;
+// `CTLR PRESET s=00 q=00000000 v=` and eight hex digits per value.
+const _: () = assert!(30 + 8 * PRESET_REPLY_VALUES <= MAX_BODY);
+
+/// A preset slot as `CTLR PRESET` reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PresetReport {
+    pub slot: u8,
+    pub seq: u32,
+    count: u8,
+    bits: [u32; PRESET_REPLY_VALUES],
+}
+
+impl PresetReport {
+    /// Report `values`, dropping any past [`PRESET_REPLY_VALUES`].
+    pub fn new(slot: u8, seq: u32, values: &[f32]) -> Self {
+        let mut bits = [0; PRESET_REPLY_VALUES];
+        let count = values.len().min(PRESET_REPLY_VALUES);
+        for (b, v) in bits.iter_mut().zip(values) {
+            *b = v.to_bits();
+        }
+        Self {
+            slot,
+            seq,
+            count: count as u8,
+            bits,
+        }
+    }
+
+    /// The values' bit patterns.
+    pub fn bits(&self) -> &[u32] {
+        &self.bits[..usize::from(self.count)]
+    }
+
+    fn parse(arg: &[u8]) -> Option<Self> {
+        let mut r = BodyReader::new(arg);
+        let slot = r.labelled_hex(b"s=", 2)? as u8;
+        let seq = r.labelled_hex(b" q=", 8)?;
+        r.literal(b" v=")?;
+        let mut bits = [0; PRESET_REPLY_VALUES];
+        let mut count = 0;
+        while !r.is_empty() {
+            *bits.get_mut(count)? = r.hex(8)?;
+            count += 1;
+        }
+        Some(Self {
+            slot,
+            seq,
+            count: count as u8,
+            bits,
+        })
+    }
+}
+
 /// A device-to-host reply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reply {
     Version(VersionText),
     ResetReason(ReasonText),
     Ok(Verb),
+    Preset(PresetReport),
     Error(ErrorCode),
 }
 
@@ -352,6 +452,16 @@ impl Reply {
             Reply::Ok(v) => {
                 w.put(b"OK ");
                 w.put(v.token());
+            }
+            Reply::Preset(p) => {
+                w.put(b"PRESET s=");
+                w.hex(u32::from(p.slot), 2);
+                w.put(b" q=");
+                w.hex(p.seq, 8);
+                w.put(b" v=");
+                for &b in p.bits() {
+                    w.hex(b, 8);
+                }
             }
             Reply::Error(c) => {
                 w.put(b"ERR ");
@@ -386,6 +496,7 @@ pub fn parse_reply(body: &[u8]) -> Result<Reply, ControlError> {
             .find(|v| v.token() == arg)
             .map(Reply::Ok)
             .ok_or(bad(at)),
+        b"PRESET" => PresetReport::parse(arg).map(Reply::Preset).ok_or(bad(at)),
         b"ERR" => ErrorCode::ALL
             .into_iter()
             .find(|c| c.token() == arg)
@@ -597,6 +708,8 @@ mod tests {
                 .prop_map(|(knob, value)| Command::OverrideSet { knob, value }),
             any::<u8>().prop_map(|knob| Command::OverrideRelease { knob }),
             (any::<u8>(), any::<u16>()).prop_map(|(fx, value)| Command::ReplayFx { fx, value }),
+            any::<u8>().prop_map(|slot| Command::PresetSave { slot }),
+            any::<u8>().prop_map(|slot| Command::PresetShow { slot }),
         ]
     }
 
@@ -611,6 +724,15 @@ mod tests {
             .prop_map(|v| Reply::ResetReason(ReasonText::reason(&v).unwrap())),
             proptest::sample::select(Verb::ALL.to_vec()).prop_map(Reply::Ok),
             proptest::sample::select(ErrorCode::ALL.to_vec()).prop_map(Reply::Error),
+            (
+                any::<u8>(),
+                any::<u32>(),
+                proptest::collection::vec(
+                    any::<u32>().prop_map(f32::from_bits),
+                    0..=PRESET_REPLY_VALUES
+                )
+            )
+                .prop_map(|(slot, seq, v)| Reply::Preset(PresetReport::new(slot, seq, &v))),
         ]
     }
 
@@ -715,6 +837,11 @@ mod tests {
             b"CTL FX k=01 v=ffff",
             b"CTL FX f=01 v=ffff ",
             b"CTL REL",
+            b"CTL PSAVE",
+            b"CTL PSAVE s=0",
+            b"CTL PSAVE s=000",
+            b"CTL PSHOW s=0A",
+            b"CTL PSHOW s=00 ",
             b"CTL REL k=zz",
             b"CTL REL k=01 v=0000",
             b"ctl VER",
@@ -748,6 +875,9 @@ mod tests {
             b"CTLR OK VER ",
             b"CTLR ERR nope",
             b"CTLR ERR",
+            b"CTLR PRESET s=00 q=00000000",
+            b"CTLR PRESET s=00 q=00000000 v=0000000",
+            b"CTLR PRESET s=00 q=00000000 v=00000000 ",
             b"CTLR WHAT x",
             "CTLR VER v\u{e9}".as_bytes(),
         ];

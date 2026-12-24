@@ -190,6 +190,29 @@ impl ResonatorControls {
         Ok(controls)
     }
 
+    /// Controls from stored real-unit values in table order, as [`Self::stored_values`] gives them.
+    /// An entry that is missing, non-finite or out of range takes its table default, and a discrete
+    /// entry rounds. Entries past the table are ignored.
+    pub fn from_stored(values: &[f32]) -> Self {
+        let mut controls = Self::default();
+        for (i, spec) in RESONATOR_CONTROL_PARAMS.iter().enumerate() {
+            match values.get(i) {
+                Some(&v) if v >= spec.min && v <= spec.max => {
+                    let v = if is_discrete(i) { roundf(v) } else { v };
+                    controls.positions[i] = spec.to_normalised(v);
+                }
+                _ => {}
+            }
+        }
+        controls
+    }
+
+    /// The real-unit values to store: [`Self::values`], except that a control at its default
+    /// position stores the table default exactly, so loading it gives the default position back.
+    pub fn stored_values(&self) -> [f32; RESONATOR_KNOB_COUNT] {
+        self.stage_values()
+    }
+
     /// The real-unit value of every control, in table order, for display. The discrete controls
     /// are whole numbers.
     pub fn values(&self) -> [f32; RESONATOR_KNOB_COUNT] {

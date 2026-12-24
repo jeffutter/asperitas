@@ -47,7 +47,7 @@
 //!   with the RESET button.
 //! - **Rig.** The rig owns its inbound channel (one consumer shared with the excerpt installer), so
 //!   it calls [`handle_control`] from its install loop instead of [`spawn`], passing a hook for
-//!   `FX`. Overrides, `VER`, `RSN` and `RST` are the same code as in `main`.
+//!   `FX`, and answers `PSAVE`/`PSHOW` itself. Overrides, `VER`, `RSN` and `RST` are the same code as in `main`.
 
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -117,11 +117,11 @@ mod console {
     /// separate task and a USB bulk packet goes out within a millisecond or two.
     const RESTART_FLUSH_MS: u64 = 20;
 
-    fn send(reply: Reply) {
+    /// Send one reply. Best effort by design; see the module docs.
+    pub fn send_reply(reply: Reply) {
         let mut body = [0u8; asperitas_wire::frame::MAX_BODY];
         let n = reply.encode(&mut body);
         let now_ms = embassy_time::Instant::now().as_millis() as u32;
-        // Best effort by design; see the module docs.
         let _ = asperitas_logging::emit_record(asperitas_logging::Level::Info, now_ms, &body[..n]);
     }
 
@@ -145,12 +145,12 @@ mod console {
             },
         );
         if restart {
-            send(Reply::Ok(Verb::Restart));
+            send_reply(Reply::Ok(Verb::Restart));
             embassy_time::Timer::after_millis(RESTART_FLUSH_MS).await;
             cortex_m::peripheral::SCB::sys_reset();
         }
         if let Some(r) = reply.or(rejected) {
-            send(r);
+            send_reply(r);
         }
     }
 
@@ -184,6 +184,10 @@ mod console {
             Command::ReplayFx { fx, value } => replay_fx(fx, value),
             // Handled by `handle_control`: it never returns.
             Command::Restart => Reply::Error(ErrorCode::UnknownVerb),
+            // Presets need the flash, which only the rig holds; it answers these itself.
+            Command::PresetSave { .. } | Command::PresetShow { .. } => {
+                Reply::Error(ErrorCode::UnknownVerb)
+            }
         }
     }
 
@@ -205,7 +209,7 @@ mod console {
 }
 
 #[cfg(feature = "log-usb")]
-pub use console::{handle_control, spawn};
+pub use console::{handle_control, send_reply, spawn};
 
 /// No console, no control channel.
 #[cfg(not(feature = "log-usb"))]

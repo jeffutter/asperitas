@@ -9,7 +9,9 @@
 
 pub mod audio;
 pub mod caches;
+pub mod flash;
 pub mod host_control;
+pub mod preset;
 
 /// Hand every panic to the shared handler, which latches the LED and flushes what it can over
 /// the console.

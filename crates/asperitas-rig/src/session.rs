@@ -89,6 +89,8 @@ pub struct SessionPlan {
     /// Knob id driven by a sweep, soak or hold; `None` for an automation, which names its knobs.
     pub knob: Option<u8>,
     pub motion: Motion,
+    /// Send `PSAVE` for this slot this long after the capture arms. Only a hold may carry it.
+    pub preset_save: Option<(u8, Duration)>,
 }
 
 /// The `SET`s and the release a [`SessionPlan`] expands to.
@@ -107,6 +109,11 @@ pub struct Timeline {
 impl SessionPlan {
     /// Expand the plan. A level outside `0..=1` is refused here, before any port is touched.
     pub fn timeline(&self) -> Result<Timeline, ControlError> {
+        if self.preset_save.is_some() && !matches!(self.motion, Motion::Hold { .. }) {
+            return Err(ControlError::Usage(
+                "--preset-save goes with a hold only".into(),
+            ));
+        }
         if let Motion::Automation { text } = &self.motion {
             if self.knob.is_some() {
                 return Err(ControlError::Usage(
@@ -335,6 +342,8 @@ pub struct Observed {
     pub first_set_t_ms: Option<u32>,
     /// `DUMPEND` was read.
     pub dump_end: bool,
+    /// `CTLR PRESET` replies.
+    pub preset_acks: usize,
 }
 
 impl Observed {
@@ -363,6 +372,7 @@ impl Observed {
                     self.first_set_t_ms.get_or_insert(r.t_ms);
                 }
                 Ok(Reply::Ok(Verb::Release)) => self.rel_acks += 1,
+                Ok(Reply::Preset(_)) => self.preset_acks += 1,
                 Ok(Reply::Error(code)) => {
                     self.errors += 1;
                     self.last_error = Some(code);
@@ -418,13 +428,16 @@ pub struct SessionRun {
     /// `SET` commands the plan schedules, pre-arm and timed. A dump that ends before the timed
     /// schedule completes leaves `sets_sent` short of this.
     pub sets_planned: usize,
+    /// The plan asked for a preset save.
+    pub preset_planned: bool,
     /// Why the session stopped early, if it did.
     pub error: Option<ControlError>,
 }
 
 impl SessionRun {
     /// Pass only when the session ran to `DUMPEND` and the device acknowledged the `FX`, every
-    /// `SET` and the `REL`, and rejected nothing. A schedule cut short by an early `DUMPEND` fails.
+    /// `SET` and the `REL`, answered any planned `PSAVE`, and rejected nothing. A schedule cut short
+    /// by an early `DUMPEND` fails.
     pub fn outcome(&self) -> Outcome {
         let o = &self.observed;
         let clean = self.error.is_none()
@@ -433,6 +446,7 @@ impl SessionRun {
             && self.sets_sent == self.sets_planned
             && o.set_acks == self.sets_sent
             && o.rel_acks >= 1
+            && (!self.preset_planned || o.preset_acks >= 1)
             && o.errors == 0;
         if clean {
             Outcome::Pass
@@ -452,7 +466,7 @@ impl SessionRun {
         let o = &self.observed;
         format!(
             "session bytes={} fx_acked={} sets_sent={} set_acks={} rel_acks={} device_errors={} \
-             armed={} dump_end={}",
+             armed={} dump_end={} preset_acks={}",
             self.raw.len(),
             o.fx_acked,
             self.sets_sent,
@@ -461,6 +475,7 @@ impl SessionRun {
             o.errors,
             o.armed,
             o.dump_end,
+            o.preset_acks,
         )
     }
 }
@@ -592,8 +607,13 @@ impl<P: Read + Write> Runner<P> {
 
         let mut next = 0;
         let mut dump_seen_at: Option<Instant> = None;
+        let mut save = plan.preset_save;
         loop {
             let elapsed = armed_at.elapsed();
+            if let Some((slot, _)) = save.filter(|&(_, at)| !self.released && at <= elapsed) {
+                self.send(Command::PresetSave { slot })?;
+                save = None;
+            }
             // A SET after the release would re-engage the device override with nothing left to
             // release it, so a released session never sends again.
             while !self.released && next < timeline.timed.len() && timeline.timed[next].0 <= elapsed
@@ -636,6 +656,7 @@ pub fn run_session<P: Read + Write>(port: P, plan: &SessionPlan, opts: &SessionO
                 observed: Observed::default(),
                 sets_sent: 0,
                 sets_planned: 0,
+                preset_planned: plan.preset_save.is_some(),
                 error: Some(e),
             }
         }
@@ -664,6 +685,7 @@ pub fn run_session<P: Read + Write>(port: P, plan: &SessionPlan, opts: &SessionO
         observed: r.observed,
         sets_sent: r.sets_sent,
         sets_planned,
+        preset_planned: plan.preset_save.is_some(),
         error,
     }
 }
@@ -826,7 +848,15 @@ mod tests {
             while let Some(r) = d.next_record() {
                 let cmd = parse_command(r.body).expect("valid command");
                 self.written.lock().unwrap().push(cmd);
-                let reply = reply_frame(self.seq, Reply::Ok(cmd.verb()));
+                let reply = reply_frame(
+                    self.seq,
+                    match cmd {
+                        Command::PresetSave { slot } => {
+                            Reply::Preset(asperitas_wire::control::PresetReport::new(slot, 1, &[]))
+                        }
+                        _ => Reply::Ok(cmd.verb()),
+                    },
+                );
                 self.seq += 1;
                 self.queue.push_back(reply);
                 match cmd {
@@ -884,6 +914,7 @@ mod tests {
                 duration: Duration::from_millis(200),
                 start_after_arm: Duration::from_millis(20),
             },
+            preset_save: None,
         }
     }
 
@@ -952,6 +983,7 @@ mod tests {
             observed: Observed::default(),
             sets_sent: 0,
             sets_planned: 0,
+            preset_planned: false,
             error: Some(ControlError::Timeout),
         };
         let d = tempfile::tempdir().unwrap();
@@ -1525,5 +1557,63 @@ mod tests {
         assert_eq!(Sidecar::parse(&side.render()), Ok(side));
         // The other motions keep their sidecars free of any automation.
         assert_eq!(sweep_plan().sidecar(None, None).automation, None);
+    }
+
+    #[test]
+    fn hold_saves_a_preset_after_arming_and_needs_the_reply() {
+        let (mut rig, written) = Rig::new();
+        rig.dump_after_sets = None;
+        let plan = SessionPlan {
+            fx_f: FX_RESONATOR,
+            fx_v: 0,
+            knob: Some(2),
+            motion: Motion::Hold { level: 0.25 },
+            preset_save: Some((5, Duration::ZERO)),
+        };
+        let run = run_session(PresetDump(rig), &plan, &opts(2000));
+        assert_eq!(run.outcome(), Outcome::Pass, "{}", run.summary());
+        assert!(cmds(&written).contains(&Command::PresetSave { slot: 5 }));
+
+        let sweep = SessionPlan {
+            preset_save: Some((0, Duration::ZERO)),
+            ..sweep_plan()
+        };
+        assert!(matches!(sweep.timeline(), Err(ControlError::Usage(_))));
+        let unanswered = SessionRun {
+            preset_planned: true,
+            observed: Observed {
+                preset_acks: 0,
+                ..run.observed
+            },
+            ..run
+        };
+        assert_eq!(unanswered.outcome(), Outcome::Fail);
+    }
+
+    /// Ends the dump once a preset save has been written, since a hold releases only after it.
+    struct PresetDump(Rig);
+
+    impl Read for PresetDump {
+        fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+            self.0.read(b)
+        }
+    }
+
+    impl Write for PresetDump {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            let n = self.0.write(b)?;
+            let mut d = Decoder::new();
+            d.push(b);
+            while let Some(r) = d.next_record() {
+                if matches!(parse_command(r.body), Ok(Command::PresetSave { .. })) {
+                    let f = self.0.next_frame(DUMPEND);
+                    self.0.queue.push_back(f);
+                }
+            }
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
     }
 }

@@ -1,0 +1,12 @@
+== baseline: asperitas-rig session --fx-f 2 --knob damping  hold --level 0.5
+probe reset done
+session bytes=1738807 fx_acked=true sets_sent=1 set_acks=1 rel_acks=1 device_errors=0 armed=true dump_end=true preset_acks=0
+[exit 0]
+== save-blank-sector: asperitas-rig session --fx-f 2 --knob damping --preset-save 0@7 hold --level 0.5
+probe reset done
+session bytes=1739094 fx_acked=true sets_sent=1 set_acks=1 rel_acks=1 device_errors=0 armed=true dump_end=true preset_acks=1
+[exit 0]
+== save-programmed-sector: asperitas-rig session --fx-f 2 --knob damping --preset-save 0@7 hold --level 0.5
+probe reset done
+session bytes=1739094 fx_acked=true sets_sent=1 set_acks=1 rel_acks=1 device_errors=0 armed=true dump_end=true preset_acks=1
+[exit 0]

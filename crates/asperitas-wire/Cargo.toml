@@ -19,6 +19,8 @@ base64 = { version = "0.23", default-features = false }
 [dev-dependencies]
 proptest = "1"
 embassy-sync = "0.6"
+# The preset tests round-trip the real control table through a record.
+asperitas-dsp = { path = "../asperitas-dsp" }
 
 [lints]
 workspace = true

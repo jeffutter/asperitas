@@ -7,6 +7,7 @@
 //! - [`dump`] - the audio-dump grammar and its strict base64 codec
 //! - [`capture`] - the capture-ring geometry the dump and the rig price themselves against
 //! - [`excerpt`] - the excerpt slot layout, install grammar and the device-side installer
+//! - [`preset`] - the control preset record and its place in QSPI flash
 //! - [`control`] - the host-to-device `CTL` command and `CTLR` reply grammar
 //! - [`inbound`] - the owned record a validated host-to-device frame becomes
 //!
@@ -33,3 +34,4 @@ pub mod dump;
 pub mod excerpt;
 pub mod frame;
 pub mod inbound;
+pub mod preset;

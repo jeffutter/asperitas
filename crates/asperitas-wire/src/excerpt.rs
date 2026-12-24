@@ -19,7 +19,8 @@
 //! | region | range | why |
 //! |---|---|---|
 //! | DaisyBootloader | `0x000000..0x040000` | Untouched, so installing the bootloader later never moves an excerpt. |
-//! | unused | `0x040000..0x100000` | Headroom between the bootloader and the excerpt area. |
+//! | app image | `0x040000..0x0F0000` | Where the bootloader keeps the app, at most 480K of it. |
+//! | control presets | `0x0F0000..0x100000` | [`crate::preset`]. |
 //! | slot `n` (0..14) | `0x100000 + n * 0x80000`, [`SLOT_SPAN`] bytes | First sector holds the [`SlotHeader`], PCM starts one sector in. |
 //! | slot guard | the last sector of every stride | Never written. In slot 13 it *is* the reserved top sector. |
 //! | reserved | `0x7FF000..0x800000` | `daisy_embassy::flash` bounds every access by `address + len <= 0x7FFFFF`, so byte `0x7FFFFF` is unreachable and its whole sector is left alone. |

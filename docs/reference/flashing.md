@@ -252,5 +252,6 @@ instead of 128 KB. Facts and measurements: [bootloaded-layout.md](../investigati
   board into the bootloader. RTT logging from a bootloaded app is not available through those
   targets.
 - **Image budget:** `scripts/check-image-load-addresses.sh` fails if the region or an image reaches
-  the excerpt slots at QSPI `0x100000`, if `.sram1_bss` is outside D2, or if less than 2 KB of the
-  480K is spare. `scripts/firmware-variants.sh` builds and grades the matrix.
+  the control presets at QSPI `0x0F0000` (counting the whole 64 KiB block a DFU erases) or the
+  excerpt slots at `0x100000`, if `.sram1_bss` is outside D2, or if less than 2 KB of the 480K is
+  spare. Reflashing an app leaves both areas as they were. `scripts/firmware-variants.sh` builds and grades the matrix.

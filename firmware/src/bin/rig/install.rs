@@ -19,7 +19,7 @@
 //! wait is bounded by `with_timeout(..).expect(..)` - 600 ms per sector erase, 1.6 ms per 256-byte page
 //! program, twice the datasheet maxima - so a chip that misses one panics, and the panic handler turns
 //! that into a `PANIC` record and a red LED. That is the chosen failure: loud and attributable, rather
-//! than a silent hang. The `flash` module's `AsyncFlash` offers no blocking method, so
+//! than a silent hang. The library's `flash::AsyncFlash` offers no blocking method, so
 //! none can be called. The one blocking wait left in the image is the driver's own
 //! `reset()` inside `build_async`, run once at boot before audio starts.
 //!
@@ -65,7 +65,7 @@ use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 use embassy_sync::mutex::Mutex;
 
 /// The board's QSPI flash, async-only (see above).
-pub(crate) use crate::flash::AsyncFlash as RigFlash;
+pub(crate) use asperitas_firmware::flash::AsyncFlash as RigFlash;
 
 /// The one flash handle, built once in `main` before audio starts.
 ///
@@ -162,10 +162,20 @@ fn emit_exc_fail(failure: &asperitas_wire::excerpt::Failure) {
 /// `host_control`). The rig adds `FX`, refused with `busy` while a capture is armed because changing
 /// the effect mid-capture would make the recording unrepeatable. `SET` and `REL` are allowed
 /// mid-capture: the effect kind and base value stay fixed while the override moves the parameter,
-/// which is what a sweep is.
+/// which is what a sweep is. `PSAVE` and `PSHOW` are answered here (see [`preset_reply`]).
 #[cfg(feature = "log-usb")]
 async fn handle_control(record: &asperitas_logging::inbound::InboundRecord) {
-    use asperitas_wire::control::{ErrorCode, Reply, Verb};
+    use asperitas_wire::control::{dispatch, Routed};
+    use asperitas_wire::control::{Command, ErrorCode, Reply, Verb};
+    match dispatch(record) {
+        Routed::Control(Ok(Command::PresetSave { slot })) => {
+            return asperitas_firmware::host_control::send_reply(preset_reply(slot, true).await);
+        }
+        Routed::Control(Ok(Command::PresetShow { slot })) => {
+            return asperitas_firmware::host_control::send_reply(preset_reply(slot, false).await);
+        }
+        _ => {}
+    }
     asperitas_firmware::host_control::handle_control(record, |fx, value| {
         if CAPTURE_ACTIVE.load(Ordering::Acquire) {
             Reply::Error(ErrorCode::Busy)
@@ -176,6 +186,45 @@ async fn handle_control(record: &asperitas_logging::inbound::InboundRecord) {
         }
     })
     .await;
+}
+
+/// Save the resonator controls (the defaults with any override merged in) into `slot`, or only
+/// read it, and report what flash holds.
+///
+/// Allowed mid-capture: the audio callback is above everything here. Refused with `busy` while a
+/// replay pass is open, because an erase would starve the excerpt refill, which reads the same chip.
+#[cfg(feature = "log-usb")]
+async fn preset_reply(slot: u8, save: bool) -> asperitas_wire::control::Reply {
+    use asperitas_dsp::resonator_controls::ResonatorControls;
+    use asperitas_firmware::{host_control, preset};
+    use asperitas_wire::control::{ErrorCode, PresetReport, Reply};
+    use asperitas_wire::preset::{LoadError, SLOT_COUNT};
+
+    if slot >= SLOT_COUNT {
+        return Reply::Error(ErrorCode::BadValue);
+    }
+    if replay_pass_open() {
+        return Reply::Error(ErrorCode::Busy);
+    }
+    let mut guard = FLASH.lock().await;
+    let flash = flash_of(&mut guard);
+    if save {
+        let controls = ResonatorControls {
+            positions: host_control::merge(ResonatorControls::default().positions),
+        };
+        if preset::save(flash, slot, &controls).await.is_err() {
+            drop(guard);
+            error!("rig: preset slot {slot} did not read back as written");
+            return Reply::Error(ErrorCode::Corrupt);
+        }
+    }
+    match preset::read(flash, slot).await {
+        Ok(record) => Reply::Preset(PresetReport::new(slot, record.seq, record.values())),
+        Err(LoadError::Slot) => Reply::Error(ErrorCode::BadValue),
+        Err(LoadError::Empty) => Reply::Error(ErrorCode::Empty),
+        Err(LoadError::Corrupt) => Reply::Error(ErrorCode::Corrupt),
+        Err(LoadError::Version(_)) => Reply::Error(ErrorCode::Version),
+    }
 }
 
 /// Consume install records forever: the one consumer of `usb::inbound()`.

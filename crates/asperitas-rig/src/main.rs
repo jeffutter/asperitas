@@ -12,9 +12,10 @@ use std::time::{Duration, Instant};
 
 use asperitas_rig::cli::{list_candidates, pick_device, run, Deadline, Outcome};
 use asperitas_rig::control::{
-    query, restart, run_override, schedule, ControlError, Link, OverridePlan, RestartOpts,
+    format_preset, level_to_wire, query, restart, run_override, schedule, ControlError, Link,
+    OverridePlan, RestartOpts,
 };
-use asperitas_rig::knob::{check_knob_for_stage, real_to_level, resolve_knob};
+use asperitas_rig::knob::{check_knob_for_stage, real_to_level, resolve_knob, FX_RESONATOR};
 use asperitas_rig::session::{
     probe_reset, run_session, session_error, write_session, Motion, SessionOpts, SessionPlan,
     DEFAULT_SNAPS, DEFAULT_SNAP_LEVEL,
@@ -92,6 +93,11 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         max_drops: u64,
     },
+    /// Save or show a resonator preset in the rig's flash.
+    Preset {
+        #[command(subcommand)]
+        action: PresetArg,
+    },
     /// Run one bench session: select the effect on a fresh boot, drive a knob once the capture
     /// arms, release it, and keep the raw stream (zstd) plus a `<out>.session` sidecar.
     Session {
@@ -122,8 +128,34 @@ enum Command {
         /// Chip description for `--probe-reset`.
         #[arg(long, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/../../firmware/asperitas-h750.yaml"))]
         chip_description: PathBuf,
+        /// `SLOT@SECONDS`: save a preset in SLOT that long after the capture arms (hold only).
+        #[arg(long)]
+        preset_save: Option<String>,
         #[command(subcommand)]
         motion: MotionArg,
+    },
+}
+
+#[derive(Subcommand)]
+enum PresetArg {
+    /// Save the resonator defaults, with each `--set` applied, in a slot and print what flash holds.
+    Save {
+        #[command(flatten)]
+        device: DeviceArg,
+        /// Preset slot, from 0.
+        #[arg(long)]
+        slot: u8,
+        /// `name=value` in real units, for example `damping=0.2`; repeatable.
+        #[arg(long = "set")]
+        set: Vec<String>,
+    },
+    /// Print a slot as the device reads it from flash.
+    Show {
+        #[command(flatten)]
+        device: DeviceArg,
+        /// Preset slot, from 0.
+        #[arg(long)]
+        slot: u8,
     },
 }
 
@@ -239,6 +271,26 @@ fn attach(
             Err(_) => std::thread::sleep(Duration::from_millis(10)),
         }
     }
+}
+
+/// `name=value` of a resonator parameter as the `(knob, wire value)` that sets it.
+fn parse_set(s: &str) -> Result<(u8, u16), ControlError> {
+    let bad = || ControlError::Usage(format!("--set wants name=value, got {s:?}"));
+    let (name, value) = s.split_once('=').ok_or_else(bad)?;
+    let value: f64 = value.parse().map_err(|_| bad())?;
+    resolve_knob(name, Some(FX_RESONATOR))?;
+    let (id, level) = real_to_level(name, value)?;
+    Ok((id, level_to_wire(level)?))
+}
+
+fn parse_preset_save(s: &str) -> Result<(u8, Duration), ControlError> {
+    let bad = || ControlError::Usage(format!("--preset-save wants SLOT@SECONDS, got {s:?}"));
+    let (slot, at) = s.split_once('@').ok_or_else(bad)?;
+    let at: f64 = at.parse().map_err(|_| bad())?;
+    Ok((
+        slot.parse().map_err(|_| bad())?,
+        seconds("--preset-save", at)?,
+    ))
 }
 
 fn session_motion(m: MotionArg) -> Result<Motion, ControlError> {
@@ -372,6 +424,24 @@ fn go(command: Command) -> Result<Outcome, ControlError> {
             };
             run_override(port, writer, &plan, &policy, &out, &mut std::io::stdout())
         }
+        Command::Preset { action } => {
+            // Both replies wait on flash: an erase is tens of milliseconds, well inside this.
+            let report = match action {
+                PresetArg::Save { device, slot, set } => {
+                    let sets = set
+                        .iter()
+                        .map(|s| parse_set(s))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let mut link = Link::new(open(&pick(&device)?)?, REPLY_TIMEOUT);
+                    link.preset_save(slot, &sets)?
+                }
+                PresetArg::Show { device, slot } => {
+                    Link::new(open(&pick(&device)?)?, REPLY_TIMEOUT).preset_show(slot)?
+                }
+            };
+            println!("{}", format_preset(&report));
+            Ok(Outcome::Pass)
+        }
         Command::Session {
             device,
             out,
@@ -381,6 +451,7 @@ fn go(command: Command) -> Result<Outcome, ControlError> {
             max_seconds,
             probe_reset: reset,
             chip_description,
+            preset_save,
             motion,
         } => {
             let knob = knob.map(|k| resolve_knob(&k, Some(fx_f))).transpose()?;
@@ -392,6 +463,7 @@ fn go(command: Command) -> Result<Outcome, ControlError> {
                 fx_v,
                 knob,
                 motion: session_motion(motion)?,
+                preset_save: preset_save.as_deref().map(parse_preset_save).transpose()?,
             };
             // Reject bad levels and lengths before touching the board.
             plan.timeline()?;

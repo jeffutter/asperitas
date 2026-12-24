@@ -7,7 +7,7 @@ whenever a ticket's evidence comes from the console.
 
 ## Usage
 
-Subcommands: `capture` (below), `query`, `restart` and `override` (see [Control](#control)).
+Subcommands: `capture` (below), `query`, `restart`, `override` and `preset` (see [Control](#control)).
 The flags below belong to `capture`; `--device` is shared by all of them.
 
 ```
@@ -83,7 +83,7 @@ since boot (modulo 1e8), and `body` is the ASCII-sanitised message.
 
 `query`, `restart` and `override` send host control commands on the same serial device the
 rig captures from. The grammar and codec are in `crates/asperitas-wire/src/control.rs`
-(`CTL VER|RSN|RST|SET|REL|FX` out, `CTLR ...` replies back in the ordinary record stream); the
+(`CTL VER|RSN|RST|SET|REL|FX|PSAVE|PSHOW` out, `CTLR ...` replies back in the ordinary record stream); the
 rig uses that codec directly, so host and device cannot drift.
 
 ```
@@ -92,6 +92,8 @@ asperitas-rig restart [--device P] [--reenumerate-timeout 15]
 asperitas-rig override --knob 2 --value 0.5   --duration 10 --out o.txt [--device P] [--max-drops N]
 asperitas-rig override --knob 2 --sweep 0:1   --duration 10 --out o.txt
 asperitas-rig override --knob damping --real 0.5 --duration 10 --out o.txt
+asperitas-rig preset save --slot 0 [--set damping=0.2 --set root_hz=196] [--device P]
+asperitas-rig preset show --slot 0 [--device P]
 ```
 
 - `query` prints `fw=<version> reset_reason=<token>`.
@@ -107,6 +109,21 @@ asperitas-rig override --knob damping --real 0.5 --duration 10 --out o.txt
   outside `0..=1` is a usage error (exit 2), never clamped. `--real V` holds the knob at a real-unit
   value (Hz, dB, a preset number) instead; `--knob` must then be a name, and a value outside the
   parameter's range is a usage error that names it.
+
+- `preset save` overrides each `--set name=value` (a resonator parameter in real units), sends
+  `PSAVE`, releases the overrides, and prints what the rig read back from flash: the slot, its
+  sequence number and one `name=value bits=<f32 bit pattern>` line per control. The saved controls
+  are the resonator defaults with the overrides merged in. `preset show` prints a slot the same way.
+  Slots are `0..=7`. An unused slot answers `CTLR ERR empty`, a damaged one `corrupt`. Only `rig`
+  serves these verbs, and it answers `busy` while a `stim-excerpt` replay pass is open. The storage
+  layout and record are in the `asperitas_wire::preset` module docs.
+
+**Saving while audio runs.** A save does not mute or overrun. Measured on the Seed3 with `rig`
+running the resonator from a bootloaded image (not `main`, which also runs the pitch tracker), three
+10 s captures: no save, a save into an erased sector and a save over a programmed one all ended with
+`overrun=0 max_block_us=410 worst_gap_us=675 audio_exit=0`. `CTLR PRESET` arrived 75 ms (erased) and
+79 ms (programmed) after the `PSAVE` was scheduled, covering both reads of the slot, the erase, the
+program and the readback. Evidence: `captures/ASP-164.1/`.
 
 **Release guarantee.** `override` always sends `REL` for its knob after the last `SET`: after
 a finished sweep, after the capture dies mid-run, and after a failed write. The capture
@@ -130,7 +147,8 @@ timed schedule, release it, and record every byte until `DUMPEND` plus 2 s.
 
 ```
 asperitas-rig session --out run.console.zst --fx-f 1 --knob 0 --max-seconds 330 [--probe-reset] \
-    [--device P] [--fx-v N] [--chip-description firmware/asperitas-h750.yaml] <MOTION>
+    [--device P] [--fx-v N] [--chip-description firmware/asperitas-h750.yaml] \
+    [--preset-save SLOT@SECONDS] <MOTION>
   sweep --from 0 --to 1 --duration 30 [--start-after-arm 5]
   soak  [--no-snaps] [--snap-level 0.25]
   hold  --level 0.5
@@ -145,6 +163,8 @@ asperitas-rig session --out run.console.zst --fx-f 1 --knob 0 --max-seconds 330 
   is a usage error naming it (exit 2) before the port is opened.
   Device selection is the same as the other subcommands (`--device` or the single
   `/dev/cu.usbmodem*` / `/dev/ttyACM*`).
+- `--preset-save SLOT@SECONDS` (`hold` only) sends `PSAVE` that long after the capture arms. The run
+  fails unless the rig answers `CTLR PRESET`.
 - `sweep` sends the `--from` level once before the capture arms (so the gain is settled when the
   sweep starts, not still at the device default), then steps linearly at 20 `SET`s per second from
   `--start-after-arm` seconds after the capture arms, then releases 0.1 s after the last step. `soak` is a 250 s triangle ramp

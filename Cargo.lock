@@ -246,6 +246,7 @@ dependencies = [
 name = "asperitas-wire"
 version = "0.1.0"
 dependencies = [
+ "asperitas-dsp",
  "base64",
  "embassy-sync 0.6.2",
  "log",
