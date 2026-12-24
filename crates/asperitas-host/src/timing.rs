@@ -83,7 +83,8 @@ fn set_t_ms<R: Read>(input: R) -> io::Result<Vec<u32>> {
     Ok(times)
 }
 
-/// [`set_t_ms`] of a zstd-compressed console capture on disk.
+/// Device `t_ms` of every `CTLR OK SET` reply in a zstd-compressed console capture on disk, in
+/// stream order, which is the order the host sent them. Values are modulo `1e8`, as transmitted.
 pub fn set_t_ms_zst(path: impl AsRef<Path>) -> io::Result<Vec<u32>> {
     let file = BufReader::new(File::open(path)?);
     set_t_ms(ruzstd::decoding::StreamingDecoder::new(file).map_err(io::Error::other)?)
