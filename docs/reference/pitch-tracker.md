@@ -107,6 +107,12 @@ it, because the low band reads its own fundamental.
 
 ## Cost
 
+The low band costs about eight times the high band, so its analysis is split into four slices, one
+per 32 samples of the hop: a low-band result is published 96 samples (2 ms) after the hop's window
+closes, a high-band one at once. No 32-sample block carries more than one slice. The host table
+below was measured before the split, when one block in four carried the whole analysis; the board
+figures are in [daisy-pod.md](daisy-pod.md#audio-callback-cost).
+
 `cargo run --release -p asperitas-dsp --features pitch --example pitch_cost` (host, not a Cortex-M7), against the
 667 us block (32 frames at 48 kHz). One block in four runs an analysis; the others only filter and
 decimate.

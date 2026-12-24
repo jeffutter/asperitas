@@ -1,0 +1,14 @@
+{
+  "attach_prefix_bytes": 110,
+  "automation": "0 root_hz=440 damping=0 structure=0\n3 ramp damping=1 structure=1\n",
+  "capture": "captures/ASP-151.14/2026-12-24-rig-fixed.console.zst",
+  "excerpt": "audio/instruments/mandolin_single_note_soft.wav",
+  "failures": [
+    "comparison: alignment failed: alignment slip at window 1: delay 79.061 vs 80.514 samples"
+  ],
+  "fx": {
+    "code": 2,
+    "knobs": []
+  },
+  "pass": false
+}

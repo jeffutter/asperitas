@@ -1,0 +1,2 @@
+0 root_hz=440 damping=0 structure=0
+3 ramp damping=1 structure=1

@@ -220,6 +220,22 @@ the larger of the follower level and the walk's magnitude:
 
 The LED colours and thresholds are host-tested as tables and have not been looked at on a board.
 
+### Audio callback cost
+
+Measured on the board (Seed3, bootloaded `rig`, resonator with follower depth 0.6, walk depth 0.5
+and tracked root, 480 MHz), 32-frame block of 667 us:
+
+| Figure | Time |
+|---|---|
+| First block after selection | 188 us |
+| Mean block | 421 us |
+| Worst block, synthetic bench | 583 us |
+| Worst block, `max_block_us` over excerpt captures | 564 to 599 us |
+
+It meets the deadline and is far over the 165 us budget of decision-001. It depends on both CPU
+caches (`firmware/src/caches.rs`): with both off the first block took 860 us and audio stopped.
+The paper estimate below was made before the measurement and was wrong by about ten times.
+
 ### Audio callback cost on paper
 
 Per 32-frame block the callback latches the thirteen positions, merges host overrides, and runs the

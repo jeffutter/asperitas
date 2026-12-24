@@ -311,6 +311,9 @@ async fn main(_spawner: Spawner) {
             boot_halt();
         }
     };
+    // Code runs from AXI SRAM, and without the instruction cache the resonator's block misses
+    // the callback deadline. Instruction fetches only, so no DMA buffer is affected.
+    cp.SCB.enable_icache();
 
     let time_base = match measure_time_base(&mut cp, declared_hz).await {
         Some(base) => base,
@@ -323,6 +326,8 @@ async fn main(_spawner: Spawner) {
     // but because nothing else may ever touch that controller again.
     let mut sdram = board.sdram.build(&mut cp.MPU, &mut cp.SCB);
     let ring = Ring::new(sdram.init(&mut embassy_time::Delay).cast::<u8>());
+    // After the SDRAM builder, which rewrites the MPU.
+    asperitas_firmware::caches::enable(&mut cp.MPU, &mut cp.SCB, &mut cp.CPUID);
 
     // The QSPI flash, async-only, then its two vectors below the audio executor: see the `install` module
     // for both choices. Before audio starts, because `build_async` resets the chip with the driver's

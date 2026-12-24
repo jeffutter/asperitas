@@ -287,6 +287,10 @@ async fn main(spawner: embassy_executor::Spawner) {
 
     let config = daisy_embassy::default_rcc();
     let p = hal::init(config);
+    // `None` only if something in `hal::init` had claimed them, and then the caches stay off.
+    if let Some(mut cp) = cortex_m::Peripherals::take() {
+        asperitas_firmware::caches::enable(&mut cp.MPU, &mut cp.SCB, &mut cp.CPUID);
+    }
     let board: DaisyBoard<'_> = new_daisy_board!(p);
 
     // Discard USB peripherals — `asperitas_logging::init` steals them directly via Peri::steal().

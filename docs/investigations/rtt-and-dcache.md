@@ -75,6 +75,9 @@ fresh attach test.
 
 ## The D-cache is the other way to lose the control block
 
+`firmware/src/caches.rs` now enables the D-cache, but not in a `log-defmt` image, so this hazard is
+still avoided rather than solved. The analysis below was written when no cache was enabled.
+
 Latent, not present: nothing enables I- or D-cache anywhere in this stack (no cache or MPU call in
 embassy-stm32's `src/`, in daisy-embassy's boot path or in cortex-m-rt's startup, and no cache symbol
 in the linked image). daisy-embassy's SDRAM builder enables the MPU with a cacheable region at

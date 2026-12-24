@@ -101,6 +101,10 @@ live knob path are not covered by that run.
 
 ## External SDRAM: address, MPU and caches (measured)
 
+`main` and `rig` now turn the caches on (`firmware/src/caches.rs`): the instruction cache always, the
+data cache only for a bootloaded image without `log-defmt`, with D2 SRAM (the SAI DMA buffers) made
+non-cacheable by MPU region 7. The register readings below describe the state before that.
+
 Read off the running board through the probe on 2026-10-08, after `rig` had brought the SDRAM up with
 daisy-embassy `ca9bcc9`'s `SdRamBuilder::build` + `init`:
 

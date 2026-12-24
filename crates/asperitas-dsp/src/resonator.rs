@@ -141,6 +141,7 @@ impl Processor for ResonatorVoice {
             // The coefficients depend on the sample rate even when the smoothed values do not
             // move, and the pitch ceiling moves with it.
             self.cached_ln_pitch = f32::NAN;
+            self.cached_ln_decay = f32::NAN;
             self.recompute();
         }
     }
@@ -190,18 +191,19 @@ impl ResonatorVoice {
     pub fn tick_mono(&mut self, input: f32) -> f32 {
         let lp = self.ln_pitch.advance();
         let ld = self.ln_decay.advance();
-        if lp.to_bits() != self.cached_ln_pitch.to_bits()
-            || ld.to_bits() != self.cached_ln_decay.to_bits()
-        {
+        // Each half is recomputed only when its own input moved: modulation and tracking usually
+        // move one of the two, and these are the costliest operations of a voice.
+        if lp.to_bits() != self.cached_ln_pitch.to_bits() {
             let pitch = exp(lp);
-            let decay = exp(ld);
-            let r = exp(-LN_1000 / (decay * self.sample_rate_hz));
-            // Strictly below one even if the exponent underflows against 1.0.
-            self.cached_r = r.min(1.0 - f32::EPSILON / 2.0);
             let (s, c) = sincosf(2.0 * core::f32::consts::PI * pitch / self.sample_rate_hz);
             self.cached_sin = s;
             self.cached_cos = c;
             self.cached_ln_pitch = lp;
+        }
+        if ld.to_bits() != self.cached_ln_decay.to_bits() {
+            let decay = exp(ld);
+            let r = exp(-LN_1000 / (decay * self.sample_rate_hz));
+            self.cached_r = r.min(1.0 - f32::EPSILON / 2.0);
             self.cached_ln_decay = ld;
         }
         let r = self.cached_r;

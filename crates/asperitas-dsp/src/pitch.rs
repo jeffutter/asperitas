@@ -109,6 +109,15 @@ const CUT_FRACTION: f32 = 0.01;
 /// Key maxima kept per analysis; more than this in a window means noise.
 const MAX_PEAKS: usize = 24;
 
+/// Samples between the slices of one hop's analysis: the device's block, so no block carries
+/// more than one slice.
+const SLICE: usize = PITCH_HOP / 4;
+
+/// Low-band lags computed by each slice, as boundaries. The first also carries the high band, so
+/// it takes fewer; the rest share the remaining multiply-accumulates about equally (a longer lag
+/// has a shorter sum).
+const LOW_SLICES: [usize; PITCH_HOP / SLICE + 1] = [0, 20, 60, 106, LOW_MAX_LAG + 2];
+
 const LOW_DECIM: usize = 8;
 const LOW_WINDOW: usize = 384;
 const LOW_MAX_LAG: usize = 160;
@@ -173,6 +182,26 @@ struct Candidate {
 
 /// One analysis band: a fourth-order Butterworth low-pass, a decimator, a ring of the most recent
 /// `W` decimated samples and the NSDF peak search over `N = max_lag + 2` lags.
+/// Dot product of two equal-length slices. Four independent sums, so the FPU's multiply-accumulate
+/// pipeline is not stalled on one running total: this is the tracker's inner loop.
+#[inline]
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let mut sum = [0.0f32; 4];
+    let (head_a, head_b) = (a.chunks_exact(4), b.chunks_exact(4));
+    let tail: f32 = head_a
+        .remainder()
+        .iter()
+        .zip(head_b.remainder())
+        .map(|(x, y)| x * y)
+        .sum();
+    for (x, y) in head_a.zip(head_b) {
+        for k in 0..4 {
+            sum[k] += x[k] * y[k];
+        }
+    }
+    (sum[0] + sum[1]) + (sum[2] + sum[3]) + tail
+}
+
 #[derive(Clone, Debug)]
 struct Band<const W: usize, const N: usize> {
     decim: usize,
@@ -182,6 +211,11 @@ struct Band<const W: usize, const N: usize> {
     phase: usize,
     ring: [f32; W],
     head: usize,
+    /// The window under analysis, oldest first, and its normalised square difference so far.
+    x: [f32; W],
+    nsdf: [f32; N],
+    /// Energy of the two overlapping segments at the next lag.
+    energy: (f32, f32),
 }
 
 impl<const W: usize, const N: usize> Band<W, N> {
@@ -197,6 +231,9 @@ impl<const W: usize, const N: usize> Band<W, N> {
             phase: 0,
             ring: [0.0; W],
             head: 0,
+            x: [0.0; W],
+            nsdf: [0.0; N],
+            energy: (0.0, 0.0),
         };
         b.set_sample_rate(rate);
         b
@@ -234,39 +271,41 @@ impl<const W: usize, const N: usize> Band<W, N> {
 
     /// The strongest pitch candidate in the current window at input rate `rate`, or `None` for
     /// silence or when no key maximum exists.
-    fn analyse(&self, rate: f32) -> Option<Candidate> {
-        // Linearise the ring, oldest sample first.
-        let mut x = [0.0f32; W];
-        for (i, v) in x.iter_mut().enumerate() {
+    /// Freeze the current window for analysis. `false` when it is too quiet to analyse.
+    fn begin(&mut self) -> bool {
+        for (i, v) in self.x.iter_mut().enumerate() {
             *v = self.ring[(self.head + i) % W];
         }
-        let total: f32 = x.iter().map(|v| v * v).sum();
+        let total: f32 = self.x.iter().map(|v| v * v).sum();
+        self.energy = (total, total);
         let mean_square = total / W as f32;
-        if mean_square.is_nan() || mean_square < ENERGY_FLOOR {
-            return None;
-        }
+        !(mean_square.is_nan() || mean_square < ENERGY_FLOOR)
+    }
 
-        // NSDF over lags 0..N. `a` is the energy of x[0..W-t] and `b` of x[t..W].
-        let mut nsdf = [0.0f32; N];
-        let (mut a, mut b) = (total, total);
-        for (t, out) in nsdf.iter_mut().enumerate() {
+    /// Compute the frozen window's difference function at `lags`, which must follow on from the
+    /// previous call since [`begin`](Self::begin), starting at 0.
+    fn lags(&mut self, lags: core::ops::Range<usize>) {
+        let x = &self.x;
+        let (mut a, mut b) = self.energy;
+        for t in lags {
             if t > 0 {
                 a -= x[W - t] * x[W - t];
                 b -= x[t - 1] * x[t - 1];
             }
-            let mut r = 0.0f32;
-            for j in 0..W - t {
-                r += x[j] * x[j + t];
-            }
+            let r = dot(&x[..W - t], &x[t..]);
             let m = a + b;
-            *out = if m > ENERGY_FLOOR * 1e-3 {
+            self.nsdf[t] = if m > ENERGY_FLOOR * 1e-3 {
                 (2.0 * r / m).clamp(-1.0, 1.0)
             } else {
                 0.0
             };
         }
+        self.energy = (a, b);
+    }
 
-        // Key maxima: the highest point of each positive lobe after the first zero crossing.
+    /// The period estimate, once every lag has been computed.
+    fn pick(&self, rate: f32) -> Option<Candidate> {
+        let nsdf = &self.nsdf;
         let mut peaks = [(0usize, 0.0f32); MAX_PEAKS];
         let mut count = 0;
         let mut i = 1;
@@ -331,6 +370,8 @@ pub struct PitchTracker {
     low: Band<LOW_WINDOW, { LOW_MAX_LAG + 2 }>,
     high: Band<HIGH_WINDOW, { HIGH_MAX_LAG + 2 }>,
     since_analysis: usize,
+    /// The low band's window is frozen and its analysis not yet finished.
+    low_pending: bool,
     /// Energy of the raw input in the hop being filled, and in the last `LEVEL_HOPS` hops.
     hop_energy: f32,
     hop_history: [f32; LEVEL_HOPS],
@@ -360,6 +401,7 @@ impl PitchTracker {
             low: Band::new(LOW_DECIM, LOW_MIN_LAG, LOW_CUTOFF_HZ, rate),
             high: Band::new(HIGH_DECIM, HIGH_MIN_LAG, HIGH_CUTOFF_HZ, rate),
             since_analysis: 0,
+            low_pending: false,
             hop_energy: 0.0,
             hop_history: [0.0; LEVEL_HOPS],
             hop_head: 0,
@@ -401,6 +443,8 @@ impl PitchTracker {
         if self.since_analysis >= PITCH_HOP {
             self.since_analysis = 0;
             self.analyse();
+        } else if self.since_analysis.is_multiple_of(SLICE) {
+            self.advance_low(self.since_analysis / SLICE);
         }
     }
 
@@ -423,20 +467,50 @@ impl PitchTracker {
         newest <= CUT_FRACTION * mean
     }
 
+    /// Start a hop's analysis. A high-band result is published at once; otherwise the low band,
+    /// which costs about eight times as much, is spread over the hop.
     fn analyse(&mut self) {
-        let rate = self.sample_rate_hz;
-        let high = self
-            .high
-            .analyse(rate)
-            .filter(|c| c.hz >= HIGH_MIN_HZ && c.clarity >= HIGH_CLARITY);
+        self.low_pending = false;
         // The low band's window outlives the signal by tens of milliseconds, and it cannot see a
         // fundamental above about 750 Hz, so a note cut there reads as the octave below with high
         // clarity. A signal that has just ended gets no estimate; the held one is kept.
-        let pick = if self.just_cut() {
-            None
+        if self.just_cut() {
+            self.publish(None);
+            return;
+        }
+        let rate = self.sample_rate_hz;
+        let high = if self.high.begin() {
+            self.high.lags(0..HIGH_MAX_LAG + 2);
+            self.high
+                .pick(rate)
+                .filter(|c| c.hz >= HIGH_MIN_HZ && c.clarity >= HIGH_CLARITY)
         } else {
-            high.or_else(|| self.low.analyse(rate))
+            None
         };
+        if high.is_some() {
+            self.publish(high);
+        } else if self.low.begin() {
+            self.low_pending = true;
+            self.advance_low(0);
+        } else {
+            self.publish(None);
+        }
+    }
+
+    /// Do slice `slice` of the low band's analysis, publishing after the last one.
+    fn advance_low(&mut self, slice: usize) {
+        if !self.low_pending {
+            return;
+        }
+        self.low.lags(LOW_SLICES[slice]..LOW_SLICES[slice + 1]);
+        if slice + 2 == LOW_SLICES.len() {
+            self.low_pending = false;
+            let low = self.low.pick(self.sample_rate_hz);
+            self.publish(low);
+        }
+    }
+
+    fn publish(&mut self, pick: Option<Candidate>) {
         match pick {
             Some(c) if c.hz.is_finite() && c.hz > 0.0 => {
                 self.confidence = c.clarity;
@@ -466,6 +540,7 @@ impl PitchTracker {
         self.low.reset();
         self.high.reset();
         self.since_analysis = 0;
+        self.low_pending = false;
         self.hop_energy = 0.0;
         self.hop_history = [0.0; LEVEL_HOPS];
         self.hop_head = 0;

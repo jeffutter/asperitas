@@ -1,0 +1,26 @@
+{
+  "attach_prefix_bytes": 110,
+  "automation": "0 root_source=2 root_hz=110 follower_depth=0.6 walk_depth=0.5 walk_rate_hz=2\n",
+  "capture": "captures/ASP-151.14/2026-12-24-rig-tracked.console.zst",
+  "comparison": {
+    "dc_lsb": -0.5128839901379736,
+    "delay_samples": 81,
+    "gain_deviation_db": -0.012419381051927136,
+    "loop_gain_db": -0.4224193810519271,
+    "reference_peak_lsb": 1933.243597392716,
+    "reference_rms_lsb": 293.5624162462349,
+    "residual_peak_at": 14927,
+    "residual_peak_db": -34.44920111506914,
+    "residual_peak_lsb": 36.62912335206888,
+    "residual_rms_db": -33.195618140503,
+    "residual_rms_lsb": 6.425686699268098,
+    "samples": 144000
+  },
+  "excerpt": "audio/instruments/mandolin_single_note_soft.wav",
+  "failures": [],
+  "fx": {
+    "code": 2,
+    "knobs": []
+  },
+  "pass": true
+}
