@@ -109,12 +109,18 @@ unsmoothed-params = []
 # across levels, or across commits that added code, and it is wrong. Clean-build wall time is
 # unaffected: one fresh-target-dir release build each, 20 s at `false` against 21 s here.
 #
-# Deliberately no `strip`, `panic` or `lto`: the custom #[panic_handler] assumes the default
+# Deliberately no `strip` or `panic`: the custom #[panic_handler] assumes the default
 # unwinding strategy, and changing it is a call to make after someone has seen a real backtrace
 # (open question). Whether `2` decodes a panic backtrace further than line tables did is also
 # still to be measured; the notes carry why probe-rs #896/#2274/#3309 make a truncated trace
 # normal at any level.
+#
+# `lto` and one codegen unit are for the audio callback: without them the resonator's worst block
+# in `costbench` was 22 us longer (584 against 562 us). They leave the panic strategy alone.
+# The sizes in the table above predate them.
 debug = 2
+lto = "fat"
+codegen-units = 1
 
 [dependencies]
 asperitas-dsp = { path = "../crates/asperitas-dsp" }

@@ -51,6 +51,7 @@
 //! resonance, and 2 puts the centre of the stereo field (which loses 3 dB to equal power) back
 //! near the level of the input.
 
+use crate::asperitas::BLOCK_FRAMES;
 use crate::excitation::{Excitation, ExcitationParams};
 use crate::param::{ParamSpec, Taper};
 use crate::processor::{Frame, Processor};
@@ -281,14 +282,44 @@ impl Resonator {
         }
     }
 
-    /// Recompute the per-voice pan gains from a smoothed spread.
-    fn update_pan_gains(&mut self, spread: f32) {
-        for i in 0..VOICE_COUNT {
-            let (l, r) = pan_gains(base_pan(i) * spread);
-            self.left[i] = l;
-            self.right[i] = r;
+    /// Render at most [`BLOCK_FRAMES`] frames in place: the one signal path behind both `tick`
+    /// and `process_block`.
+    ///
+    /// The voices are the outer loop and the frames the inner one, so a voice's state stays at
+    /// hand for the whole chunk, which is measurably cheaper on the device. Every voice adds into
+    /// each frame in voice order, so the sums round the same whatever the chunk length.
+    fn render(&mut self, block: &mut [Frame]) {
+        let n = block.len();
+        let mut excited = [0.0f32; BLOCK_FRAMES];
+        let mut spread = [0.0f32; BLOCK_FRAMES];
+        for ((frame, excited), spread) in block.iter_mut().zip(&mut excited).zip(&mut spread) {
+            let mono = 0.5 * (sanitize(frame[0]) + sanitize(frame[1]));
+            *excited = self.excitation.tick([mono, mono])[0];
+            *spread = self.spread.advance();
+            *frame = [0.0, 0.0];
         }
-        self.cached_spread = spread;
+
+        let mut cached = self.cached_spread;
+        for i in 0..VOICE_COUNT {
+            cached = self.cached_spread;
+            let (mut left, mut right) = (self.left[i], self.right[i]);
+            for ((frame, &excited), &spread) in block.iter_mut().zip(&excited[..n]).zip(&spread) {
+                if spread.to_bits() != cached.to_bits() {
+                    (left, right) = pan_gains(base_pan(i) * spread);
+                    cached = spread;
+                }
+                let v = BANK_GAIN * self.mute[i].advance() * self.voices[i].tick_mono(excited);
+                frame[0] += v * left;
+                frame[1] += v * right;
+            }
+            self.left[i] = left;
+            self.right[i] = right;
+        }
+        self.cached_spread = cached;
+
+        for frame in block.iter_mut() {
+            *frame = [sanitize(frame[0]), sanitize(frame[1])];
+        }
     }
 }
 
@@ -321,21 +352,15 @@ impl Processor for Resonator {
     }
 
     fn tick(&mut self, input: Frame) -> Frame {
-        let mono = 0.5 * (sanitize(input[0]) + sanitize(input[1]));
-        let excited = self.excitation.tick([mono, mono])[0];
+        let mut one = [input];
+        self.render(&mut one);
+        one[0]
+    }
 
-        let spread = self.spread.advance();
-        if spread.to_bits() != self.cached_spread.to_bits() {
-            self.update_pan_gains(spread);
+    fn process_block(&mut self, block: &mut [Frame]) {
+        for chunk in block.chunks_mut(BLOCK_FRAMES) {
+            self.render(chunk);
         }
-
-        let (mut l, mut r) = (0.0, 0.0);
-        for i in 0..VOICE_COUNT {
-            let v = BANK_GAIN * self.mute[i].advance() * self.voices[i].tick_mono(excited);
-            l += v * self.left[i];
-            r += v * self.right[i];
-        }
-        [sanitize(l), sanitize(r)]
     }
 
     fn reset(&mut self) {

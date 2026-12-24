@@ -15,7 +15,7 @@
 //! | `tracker` | `PitchTracker::process_block` on the mono input |
 //! | `modulation` | follower and walk ticks, without the route arithmetic |
 //! | `retune` | `Resonator::set_params` with damping and spread moving every block |
-//! | `resonator` | 32 `Resonator::tick`, excitation included |
+//! | `resonator` | `Resonator::process_block`, excitation included |
 //! | `excitation` | 32 `Excitation::tick` |
 //! | `bank` | `resonator` minus `excitation`, block by block: the voices and panning |
 //! | `controls` | `TrackedResonator::set_controls`, which the callback does before processing |
@@ -190,11 +190,11 @@ fn measure(controls: &ResonatorControls) -> Option<[Stats; 9]> {
         retune_stats.add(timed(&mut counting, || {
             resonator.set_params(black_box(&params));
         }));
+        let mut frames: [Frame; BLOCK_LENGTH] = mono.map(|x| [x, x]);
         let whole = timed(&mut counting, || {
-            for &x in black_box(&mono) {
-                black_box(resonator.tick([x, x]));
-            }
+            resonator.process_block(black_box(&mut frames));
         });
+        black_box(&frames);
         let stage = timed(&mut counting, || {
             for &x in black_box(&mono) {
                 black_box(excitation.tick([x, x]));

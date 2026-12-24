@@ -294,16 +294,30 @@ impl Processor for ModulatedResonator {
     }
 
     fn tick(&mut self, input: Frame) -> Frame {
-        let mono = 0.5 * (sanitize(input[0]) + sanitize(input[1]));
-        self.follower.tick(mono);
-        self.walk.tick();
-        let out = self.bank.tick(input);
-        self.frames += 1;
-        if self.frames == BLOCK_FRAMES {
-            self.frames = 0;
-            self.apply_effective();
+        let mut one = [input];
+        self.process_block(&mut one);
+        one[0]
+    }
+
+    fn process_block(&mut self, block: &mut [Frame]) {
+        let mut rest = block;
+        while !rest.is_empty() {
+            // Up to the next boundary at which the bank is retuned.
+            let n = (BLOCK_FRAMES - self.frames).min(rest.len());
+            let (chunk, tail) = rest.split_at_mut(n);
+            for frame in chunk.iter() {
+                self.follower
+                    .tick(0.5 * (sanitize(frame[0]) + sanitize(frame[1])));
+                self.walk.tick();
+            }
+            self.bank.process_block(chunk);
+            self.frames += n;
+            if self.frames == BLOCK_FRAMES {
+                self.frames = 0;
+                self.apply_effective();
+            }
+            rest = tail;
         }
-        out
     }
 
     fn reset(&mut self) {

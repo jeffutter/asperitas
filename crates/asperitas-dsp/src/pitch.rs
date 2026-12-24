@@ -116,7 +116,7 @@ const SLICE: usize = PITCH_HOP / 4;
 /// Low-band lags computed by each slice, as boundaries. The first also carries the high band, so
 /// it takes fewer; the rest share the remaining multiply-accumulates about equally (a longer lag
 /// has a shorter sum).
-const LOW_SLICES: [usize; PITCH_HOP / SLICE + 1] = [0, 20, 60, 106, LOW_MAX_LAG + 2];
+const LOW_SLICES: [usize; PITCH_HOP / SLICE + 1] = [0, 15, 58, 106, LOW_MAX_LAG + 2];
 
 const LOW_DECIM: usize = 8;
 const LOW_WINDOW: usize = 384;

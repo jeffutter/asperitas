@@ -188,6 +188,7 @@ impl ResonatorVoice {
 
     /// Process one mono sample. [`Processor::tick`] is this with the channels averaged in and
     /// the result written to both.
+    #[inline(always)]
     pub fn tick_mono(&mut self, input: f32) -> f32 {
         let lp = self.ln_pitch.advance();
         let ld = self.ln_decay.advance();

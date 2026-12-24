@@ -32,7 +32,11 @@ const FLUSH_THRESHOLD: f32 = 1e-30;
 /// feedback path and decaying tails never linger in the subnormal range.
 #[inline]
 pub(crate) fn sanitize(x: f32) -> f32 {
-    if x.is_finite() && x.abs() >= FLUSH_THRESHOLD {
+    // One integer range check on the magnitude bits covers both conditions: from the threshold
+    // up to, not including, infinity.
+    let magnitude = x.to_bits() & 0x7fff_ffff;
+    let (low, inf) = (FLUSH_THRESHOLD.to_bits(), f32::INFINITY.to_bits());
+    if magnitude.wrapping_sub(low) < inf - low {
         x
     } else {
         0.0
@@ -99,5 +103,29 @@ impl Smoother {
     pub fn update_sample_rate(&mut self, time_ms: f32, sample_rate_hz: f32) {
         let time_constant_samples = time_ms * sample_rate_hz / 1000.0;
         self.alpha = 1.0 - exp(-1.0 / time_constant_samples);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_keeps_finite_values_at_or_above_the_threshold() {
+        let edges = [
+            0.0,
+            f32::from_bits(1),
+            f32::from_bits(FLUSH_THRESHOLD.to_bits() - 1),
+            FLUSH_THRESHOLD,
+            1.0,
+            f32::MAX,
+            f32::INFINITY,
+            f32::NAN,
+        ];
+        for x in edges.into_iter().flat_map(|x| [x, -x]) {
+            let keep = x.is_finite() && x.abs() >= FLUSH_THRESHOLD;
+            let want = if keep { x } else { 0.0 };
+            assert_eq!(sanitize(x).to_bits(), want.to_bits(), "{x}");
+        }
     }
 }

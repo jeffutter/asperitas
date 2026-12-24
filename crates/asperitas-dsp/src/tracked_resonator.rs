@@ -50,6 +50,8 @@ pub struct TrackedResonator {
     tracker: PitchTracker,
     root_follow: RootFollow,
     stage: ModulatedResonator,
+    /// The controls the two parameter sets below came from.
+    controls: ResonatorControls,
     modulation: ModulationParams,
     follow: RootFollowParams,
     /// What was last handed to the stage, to skip a redundant `set_params`.
@@ -68,6 +70,7 @@ impl TrackedResonator {
             tracker: PitchTracker::new(sample_rate_hz, &PitchParams::default()),
             root_follow,
             stage: ModulatedResonator::new(sample_rate_hz, &modulation),
+            controls: controls.clone(),
             follow,
             applied: modulation.clone(),
             modulation,
@@ -75,8 +78,13 @@ impl TrackedResonator {
         }
     }
 
-    /// Put `controls` in force from the next block.
+    /// Put `controls` in force from the next block. Unchanged controls cost a comparison, so a
+    /// caller may hand them over every block.
     pub fn set_controls(&mut self, controls: &ResonatorControls) {
+        if *controls == self.controls {
+            return;
+        }
+        self.controls = controls.clone();
         self.modulation = controls.modulation_params();
         self.follow = controls.root_follow_params();
         self.root_follow.set_params(&self.follow);
