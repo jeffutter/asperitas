@@ -283,8 +283,8 @@ glide. It is a bound, not a level.
 ### Cost
 
 `cargo run --release -p asperitas-dsp --example bank_cost` times `process_block` over 32 frames.
-Host measurement (not the Cortex-M7; the device check is the budget check on the rig, with the
-decision record's target of at most 25 % of the 667 us block, about 165 us):
+Host measurement (not the Cortex-M7; the device check is the budget check on the rig, against the
+decision record's worst block of at most 600 us):
 
 | case | per 32-frame block | share of 667 us |
 |------|--------------------|-----------------|

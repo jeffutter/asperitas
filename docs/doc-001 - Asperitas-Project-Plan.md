@@ -157,7 +157,8 @@ here (see decision-001). Routing, Pod mapping and tracked-root behaviour are in
 [decision-002](../backlog/decisions/decision-002%20-%20M6-modulation-routing-pod-mapping-and-tracked-root.md).
 - **Outcome (M5 and M6):** the rig captures on the Seed3 match the offline render (fixed settings,
   a damping and structure sweep, and tracked root with modulation; `captures/ASP-151.14/`). The worst
-  block is under the 667 us deadline but over the 165 us budget of decision-001 (ASP-161). `main`
+  block, 599 us, is within the 600 us budget of decision-001, which leaves no room for added load
+  without cutting cost first. `main`
   with the resonator has not been run on the board: Pod controls, LEDs and tracking a live
   instrument are ASP-162.
 

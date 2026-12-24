@@ -232,7 +232,7 @@ and tracked root, 480 MHz), 32-frame block of 667 us:
 | Worst block, synthetic bench | 583 us |
 | Worst block, `max_block_us` over excerpt captures | 564 to 599 us |
 
-It meets the deadline and is far over the 165 us budget of decision-001. It depends on both CPU
+It is within the 600 us worst-block budget of decision-001, with 1 us to spare. It depends on both CPU
 caches (`firmware/src/caches.rs`): with both off the first block took 860 us and audio stopped.
 The paper estimate below was made before the measurement and was wrong by about ten times.
 
@@ -244,7 +244,7 @@ input peak, the follower and walk values and the effective root in relaxed atomi
 tracker runs whether or not the root is tracked, so the root-source button does not change the cost.
 It allocates nothing and holds no lock across the block.
 
-The budget is at most 25 % of the 667 us block, about 165 us (decision-001). Host figures, all on an
+The estimate was made against the original budget of 165 us per block. Host figures, all on an
 Apple M1 Pro and not the Cortex-M7:
 
 | Part | Host figure | Source |

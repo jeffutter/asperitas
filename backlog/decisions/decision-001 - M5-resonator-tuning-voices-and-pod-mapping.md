@@ -29,14 +29,20 @@ Alternatives considered:
 
 ## 2. Voice budget
 
-**Chosen: 8 voices, at most 25% of the 667 us block budget (about 165 us per block).**
+**Chosen: 8 voices. The budget is a worst block of at most 600 us of the 667 us block period,
+measured on the board. Any feature that adds load to the callback starts by cutting cost to make
+room for itself.**
+
+Revised 2026-12-24, decided live with the owner (ASP-161). The original budget, set before anything
+had been measured, was 25% of the block (about 165 us). With modulation and tracking the board takes
+421 us on average and 599 us at worst, and the owner accepts that for the sound as it is.
 
 Enough for a root plus a rich partial series and stereo spread, with headroom left for the
 excitation stage and later the tracker and M6 modulation. The target is checked on the rig in
-ASP-151.13; there is no measured CPU number yet, and the CPU-cost harness is M7.
+ASP-151.13; the CPU-cost harness is M7.
 
-Alternatives: 4 voices at 15% (thin; limits Structure), 16 voices at 40% (leaves too little room
-for the tracker and modulation).
+Alternatives considered for the original budget: 4 voices at 15% (thin; limits Structure), 16 voices
+at 40% (leaves too little room for the tracker and modulation).
 
 ## 3. Pod control mapping
 
