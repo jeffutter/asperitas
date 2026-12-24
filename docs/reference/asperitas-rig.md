@@ -271,8 +271,8 @@ Ids `00` to `04` are the original five and behave as before: at the default posi
 `0C` (both depths 0, manual root) the stage is bit-identical to the plain resonator bank, so an
 earlier capture decodes the same. The stage runs the same `TrackedResonator` as `asperitas-cli process`,
 in chunks of 32 frames, and the host test `equivalence_resonator_stage` (asperitas-live) pins it bit for
-bit against the CLI with modulation and tracking on. `ReplayFx` is 3824 bytes by value with the
-tracker and modulation.
+bit against the CLI with modulation and tracking on. `ReplayFx` is about 7 KB by value with the
+tracker and modulation (6944 bytes on the host).
 
 #### Judging a resonator capture
 

@@ -223,49 +223,62 @@ The LED colours and thresholds are host-tested as tables and have not been looke
 ### Audio callback cost
 
 Measured on the board (Seed3, bootloaded `rig`, resonator with follower depth 0.6, walk depth 0.5
-and tracked root, 480 MHz), 32-frame block of 667 us:
+and tracked root, 480 MHz), 32-frame block of 667 us. `max_block_us` over one 10 s excerpt capture
+each, played with `captures/ASP-151.14/tracked.txt`:
 
-| Figure | Time |
+| Excerpt | Worst block |
+|---|---:|
+| `mandolin_single_note_soft` | 492 us |
+| `mandolin_fast_run` | 571 us |
+| `octave_mandolin_fast_run` | 571 us |
+
+Captures and reports: `captures/ASP-163.2/`. All three are within the 600 us worst-block budget of
+decision-001; the fast runs are above the 500 us aimed for, and D-4 (`scree show ASP-163.2`) lists what
+would close that gap, each at the price of a changed output. The `octave_mandolin_fast_run` report
+fails its comparison with the offline render (residual -22.6 dB against a -25 dB limit), with and
+without the cost cuts below (ASP-166).
+
+Before those cuts the fast runs took 678 and 679 us, over the block period, and audio stopped
+(`audio_exit=3`); the soft pluck took 594 us.
+
+What keeps the cost down, none of which changes an output sample on the host:
+
+| Cut | `total` worst block in `costbench`, before and after |
 |---|---|
-| First block after selection | 188 us |
-| Mean block | 421 us |
-| Worst block, synthetic bench | 583 us |
-| Worst block, `max_block_us` over excerpt captures | 564 to 599 us |
+| Fat LTO and one codegen unit (`firmware/Cargo.toml`), and `tick_mono` forced inline | 674 to 648 us |
+| `sanitize` as one integer range check | 648 to 614 us |
+| Low-band lags rebalanced, so the slice that also runs the high band takes fewer | 614 to 597 us |
+| The bank renders voice by voice over the block | 597 to 561 us |
 
-It is within the 600 us worst-block budget of decision-001, with 1 us to spare. It depends on both CPU
-caches (`firmware/src/caches.rs`): with both off the first block took 860 us and audio stopped.
-The first block and the excerpt captures above were measured on `rig`; the parts below were measured
-apart from it.
+`set_controls` also returns early on unchanged controls, which saves `main` about 10 us a block
+(`main` hands them over every block; `rig` only when they change, and `costbench`'s `total` excludes
+it). The callback depends on both CPU caches (`firmware/src/caches.rs`): with both off the first
+block took 860 us and audio stopped.
 
 ### Audio callback cost by part
 
 `bash scripts/cost-bench.sh` (nix dev shell, board with the Daisy bootloader and a probe) flashes
 `costbench` and prints these. The binary's module docs
 ([`costbench.rs`](../../firmware/src/bin/costbench.rs)) define each part and the synthetic signal.
-Capture: `captures/ASP-163.1/2026-12-24-costbench.console.zst`, 6000 blocks per part, interrupts
-masked around each timed section. A repeat run agreed within 0.1 %.
+Capture: `captures/ASP-163.2/2026-12-24-costbench.console.zst`, 6000 blocks per part, interrupts
+masked around each timed section.
 
 | Part | Mean per block | Worst block |
 |---|---:|---:|
-| `tracker` (pitch tracker) | 110 us | 180 us |
-| `modulation` (follower and walk) | 6.9 us | 7.0 us |
-| `excitation` | 24 us | 25 us |
-| `bank` (the eight voices and panning) | 318 us | 442 us |
-| `resonator` (`bank` plus `excitation`) | 342 us | 466 us |
-| `retune` (`Resonator::set_params`) | 7.8 us | 7.9 us |
-| `controls` (`set_controls`) | 11 us | 11 us |
-| `total` (`TrackedResonator::process_block`) | 471 us | 674 us |
+| `tracker` (pitch tracker) | 110 us | 165 us |
+| `modulation` (follower and walk) | 6.3 us | 6.4 us |
+| `excitation` | 19 us | 19 us |
+| `bank` (the eight voices and panning) | 253 us | 363 us |
+| `resonator` (`bank` plus `excitation`) | 272 us | 382 us |
+| `retune` (`Resonator::set_params`) | 7.7 us | 8.1 us |
+| `controls` (`set_controls`, unchanged controls) | 0.3 us | 0.4 us |
+| `total` (`TrackedResonator::process_block`) | 391 us | 561 us |
 
-The voices are the largest part, about two thirds of the mean, then the tracker. The worst `total` is
-close to the sum of the worst `resonator`, `tracker` and the small parts, so those worst cases fall on
-the same block or nearly so (inferred from the sum, not observed per block).
+The voices are the largest part, about two thirds of the mean, then the tracker.
 
-**This signal breaks the 600 us worst-block budget of decision-001, and the 667 us block period, where
-the excerpt captures did not.** It changes note every 0.25 s, by up to several octaves. With every
-note at 110 Hz instead (a one-off edit of `NOTES`, no capture kept), `total` was 412 us mean and
-501 us worst, and `resonator` 307 us worst. So note changes, which move the tracked root and make every
-voice recompute its pitch, are what set the worst case (inferred from that comparison). The bench does
-not run the SAI, so whether such playing overruns the audio callback has not been observed.
+The signal changes note every 0.25 s, by up to several octaves. Note changes move the tracked root and
+make every voice recompute its pitch, which is what sets the worst case (inferred from a run before the
+cuts above with every note at 110 Hz, where `total` fell from 674 to 501 us worst; no capture kept).
 
 The parts are timed with warmer caches than inside the chain, and without the codec conversion or
 interrupts, so they do not add up exactly to the callback's figures.

@@ -111,7 +111,7 @@ The low band costs about eight times the high band, so its analysis is split int
 per 32 samples of the hop: a low-band result is published 96 samples (2 ms) after the hop's window
 closes, a high-band one at once. No 32-sample block carries more than one slice. The host table
 below was measured before the split, when one block in four carried the whole analysis. On the
-Seed3, with the split, the tracker takes 110 us mean and 180 us worst per block
+Seed3, with the split, the tracker takes 110 us mean and 165 us worst per block
 ([daisy-pod.md](daisy-pod.md#audio-callback-cost-by-part)).
 
 `cargo run --release -p asperitas-dsp --features pitch --example pitch_cost` (host, not a Cortex-M7), against the

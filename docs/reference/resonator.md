@@ -291,8 +291,8 @@ decision record's worst block of at most 600 us):
 | settled params, default voicing | 2.14 us | 0.3 % |
 | params moved every block (every voice recomputes `exp`, `sin`, `cos` every sample) | 8.92 us | 1.3 % |
 
-On the Seed3 the bank and excitation take far longer than the host figures suggest: 342 us mean and
-466 us worst per block with modulation and a tracked root
+On the Seed3 the bank and excitation take far longer than the host figures suggest: 272 us mean and
+382 us worst per block with modulation and a tracked root
 ([daisy-pod.md](daisy-pod.md#audio-callback-cost-by-part)).
 
 ### Tests
