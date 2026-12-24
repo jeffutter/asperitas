@@ -268,6 +268,25 @@ fn automated_session_runs_its_script_through_the_reference() {
 }
 
 #[test]
+fn reference_script_replaces_the_sidecar_settings_for_a_negative_control() {
+    let cap = with_sidecar("neg", REPLAY, &automated("0 gain_db=0\n"));
+    let good = run(&["analyze", &cap, "--excerpt", &root(CLIP)]);
+    assert_eq!(good.status.code(), Some(0));
+    let other = std::path::PathBuf::from(&cap).with_extension("other.txt");
+    std::fs::write(&other, "0 gain_db=-24\n").unwrap();
+    let o = run(&[
+        "analyze",
+        &cap,
+        "--excerpt",
+        &root(CLIP),
+        "--reference-script",
+        other.to_str().unwrap(),
+    ]);
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(json(&o)["automation"], "0 gain_db=-24\n");
+}
+
+#[test]
 fn automated_session_is_refused_without_excerpt_or_when_it_cannot_be_reproduced() {
     let script = "0 gain_db=-24\n";
     let cap = with_sidecar("auto-bare", REPLAY, &automated(script));

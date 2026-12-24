@@ -2,9 +2,15 @@
 //!
 //! The rig replays an installed QSPI excerpt through the DAC; the loopback returns it through the
 //! ADC. The reference is the same excerpt PCM run through the processor the capture was taken
-//! with ([`FxSetting`], the `CTL FX` selection and any `CTL SET` knob overrides: bypass, or the
-//! `Asperitas` patch), using the code and the int16-to-float convention `asperitas-cli process`
-//! uses. Bypass (the default, and what the device does unless told otherwise) is identity.
+//! with ([`FxSetting`], the `CTL FX` selection and any `CTL SET` knob overrides: bypass, the
+//! `Asperitas` patch, or the resonator with modulation and a tracked root), using the code and the
+//! int16-to-float convention `asperitas-cli process` uses. Bypass (the default, and what the device
+//! does unless told otherwise) is identity.
+//!
+//! The resonator reference also reproduces two things the device does that move its output
+//! audibly: the stage starts at its default knobs on the first sample of the excerpt and smooths
+//! towards the overrides, and every override arrives as a 16-bit wire level. A long ring turns a
+//! one-step pitch difference into a large phase difference.
 //!
 //! Because the reference already contains the commanded processing, the fitted loop gain stays
 //! comparable to [`thresholds::LOOP_GAIN_DB`] at every setting: a capture processed with a
@@ -18,12 +24,14 @@
 
 use std::fmt;
 
-use asperitas_dsp::automation::Automation;
-use asperitas_dsp::{Controls, KNOB_COUNT};
+use asperitas_dsp::asperitas::BLOCK_FRAMES;
+use asperitas_dsp::automation::{Automation, ControlSurface};
+use asperitas_dsp::resonator_controls::ResonatorControls;
 use asperitas_host::excerpt::{parse_wav, WavError};
-use asperitas_stimulus::replay_fx::{FxKind, ReplayFx};
+use asperitas_stimulus::replay_fx::{FxKind, ReplayFx, MAX_KNOBS};
+use asperitas_wire::control::{level_to_wire, wire_to_level};
 use asperitas_wire::frame::crc16_ccitt;
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 use crate::align::{align, assert_stable, AlignError};
 use crate::capture::{Capture, FULL_SCALE};
@@ -32,31 +40,41 @@ use crate::thresholds;
 /// The effect stage of the replay, as `CTL FX f=<code>` and any `CTL SET` overrides carry it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct FxSetting {
-    /// Wire code: 0 bypass, 1 patch ([`FxKind::from_code`]).
+    /// Wire code: 0 bypass, 1 patch, 2 resonator ([`FxKind::from_code`]).
     pub code: u8,
     /// Wire values (`0..=0xFFFF` spanning the normalised knob `0.0..=1.0`) of the knobs the host
-    /// overrode, indexed by knob id (0 cutoff, 1 gain); `None` leaves the knob at its default.
-    pub knobs: [Option<u16>; KNOB_COUNT],
+    /// overrode, indexed by knob id of the selected stage; `None` leaves the knob at its default.
+    #[serde(serialize_with = "overridden")]
+    pub knobs: [Option<u16>; MAX_KNOBS],
+}
+
+/// Report only up to the last overridden knob.
+fn overridden<S: Serializer>(k: &[Option<u16>; MAX_KNOBS], s: S) -> Result<S::Ok, S::Error> {
+    let n = k.iter().rposition(Option::is_some).map_or(0, |i| i + 1);
+    k[..n].serialize(s)
 }
 
 impl FxSetting {
     pub const BYPASS: FxSetting = FxSetting {
         code: 0,
-        knobs: [None; KNOB_COUNT],
+        knobs: [None; MAX_KNOBS],
     };
 
     /// The effect with wire code `code` and no knob overridden.
     pub fn from_code(code: u8) -> FxSetting {
         FxSetting {
             code,
-            knobs: [None; KNOB_COUNT],
+            knobs: [None; MAX_KNOBS],
         }
     }
 
     /// This setting with knob `knob` overridden to wire value `value`; `None` for a knob the
-    /// patch does not have.
+    /// selected effect does not have.
     pub fn with_knob(mut self, knob: usize, value: u16) -> Option<FxSetting> {
-        *self.knobs.get_mut(knob)? = Some(value);
+        if knob >= self.kind()?.knob_count() {
+            return None;
+        }
+        self.knobs[knob] = Some(value);
         Some(self)
     }
 
@@ -64,16 +82,62 @@ impl FxSetting {
         FxKind::from_code(self.code)
     }
 
-    /// The knob positions the firmware derives: defaults, overridden by `value / u16::MAX`.
-    pub fn knob_positions(self) -> [f32; KNOB_COUNT] {
-        let mut k = Controls::default().knobs;
+    /// The knob positions the firmware derives: the stage's defaults, overridden by
+    /// `value / u16::MAX`.
+    pub fn knob_positions(self) -> [f32; MAX_KNOBS] {
+        let mut k = self.kind().map_or([0.0; MAX_KNOBS], FxKind::default_knobs);
         for (slot, over) in k.iter_mut().zip(self.knobs) {
             if let Some(v) = over {
-                *slot = asperitas_wire::control::wire_to_level(v);
+                *slot = wire_to_level(v);
             }
         }
         k
     }
+}
+
+/// A parsed automation script for one effect.
+#[derive(Clone, Debug)]
+pub enum Script {
+    Patch(Automation),
+    Resonator(Automation<ResonatorControls>),
+}
+
+impl Script {
+    /// Parse `text` with the keys of the effect with wire code `code`.
+    pub fn parse(code: u8, text: &str, sample_rate: u32) -> Result<Script, String> {
+        match FxKind::from_code(code) {
+            Some(FxKind::Patch) => Automation::parse(text, sample_rate).map(Script::Patch),
+            Some(FxKind::Resonator) => {
+                Automation::parse_for(text, sample_rate).map(Script::Resonator)
+            }
+            _ => Err(format!("effect code {code} has no knobs to script")),
+        }
+    }
+
+    fn kind(&self) -> FxKind {
+        match self {
+            Script::Patch(_) => FxKind::Patch,
+            Script::Resonator(_) => FxKind::Resonator,
+        }
+    }
+
+    fn knobs_at(&self, frame: u64) -> [f32; MAX_KNOBS] {
+        fn fill<C: ControlSurface>(c: C, kind: FxKind) -> [f32; MAX_KNOBS] {
+            let mut out = kind.default_knobs();
+            out[..c.positions().len()].copy_from_slice(c.positions());
+            out
+        }
+        match self {
+            Script::Patch(a) => fill(a.controls_at(frame), self.kind()),
+            Script::Resonator(a) => fill(a.controls_at(frame), self.kind()),
+        }
+    }
+}
+
+/// `knobs` as the device receives them: each through the 16-bit wire level. Positions outside
+/// `0..=1` cannot be sent and are left as they are.
+fn over_the_wire(knobs: [f32; MAX_KNOBS]) -> [f32; MAX_KNOBS] {
+    knobs.map(|p| level_to_wire(f64::from(p)).map_or(p, wire_to_level))
 }
 
 /// The reference side: the excerpt as `asperitas-cli process` renders its left lane at the same
@@ -97,36 +161,29 @@ impl Reference {
         Self::build(raw, fx, None)
     }
 
-    /// As [`Reference::from_excerpt_wav_fx`], with every knob following `automation` from the
-    /// start of the excerpt, which is when the capture arms and the session's script starts. The
-    /// knobs change on the block grid of [`Automation::for_each_block`], the same one
-    /// `asperitas-cli process --automation` renders with. `fx` gives the effect selection; its
-    /// knob overrides are superseded by the script.
+    /// As [`Reference::from_excerpt_wav_fx`], with every knob following `script` from the start
+    /// of the excerpt, which is when the capture arms and the session's script starts. The knobs
+    /// change on the block grid of [`Automation::for_each_block`], the same one
+    /// `asperitas-cli process --automation` renders with. `fx` gives the effect selection, which
+    /// must be the script's; its knob overrides are superseded by the script.
     pub fn from_excerpt_wav_automated(
         raw: &[u8],
         fx: FxSetting,
-        automation: &Automation,
+        script: &Script,
     ) -> Result<Reference, CompareError> {
-        Self::build(raw, fx, Some(automation))
+        Self::build(raw, fx, Some(script))
     }
 
     fn build(
         raw: &[u8],
         fx: FxSetting,
-        automation: Option<&Automation>,
+        script: Option<&Script>,
     ) -> Result<Reference, CompareError> {
         let pcm = parse_wav(raw).map_err(CompareError::Wav)?;
         let kind = fx.kind().ok_or(CompareError::UnknownFx(fx.code))?;
-        // The reference is built from the patch's two knobs; a resonator reference would need its
-        // five, and giving it the patch's would compare against the wrong render.
-        if kind == FxKind::Resonator {
-            return Err(CompareError::UnsupportedFx(fx.code));
+        if script.is_some_and(|s| s.kind() != kind) {
+            return Err(CompareError::UnknownFx(fx.code));
         }
-        let mut replay = ReplayFx::new();
-        replay.select(
-            kind,
-            automation.map_or_else(|| fx.knob_positions(), |a| a.controls_at(0).knobs),
-        );
         // `asperitas-cli` widens int16 with `asperitas_dsp::pcm::i16_to_f32` and feeds the same value to both lanes.
         let mut frames: Vec<[f32; 2]> = pcm
             .chunks_exact(2)
@@ -135,12 +192,22 @@ impl Reference {
                 [v, v]
             })
             .collect();
-        match automation {
-            Some(a) => a.for_each_block(&mut frames, |controls, block| {
-                replay.set_knobs(controls.knobs);
-                replay.process(block);
-            }),
-            None => replay.process(&mut frames),
+        let knobs_at =
+            |frame: u64| script.map_or_else(|| fx.knob_positions(), |s| s.knobs_at(frame));
+        let mut replay = ReplayFx::new();
+        if kind == FxKind::Resonator {
+            // As the rig callback: selected at the defaults, overridden block by block.
+            replay.select(kind, kind.default_knobs());
+            for (block, chunk) in frames.chunks_mut(BLOCK_FRAMES).enumerate() {
+                replay.set_knobs(over_the_wire(knobs_at((block * BLOCK_FRAMES) as u64)));
+                replay.process(chunk);
+            }
+        } else {
+            replay.select(kind, knobs_at(0));
+            for (block, chunk) in frames.chunks_mut(BLOCK_FRAMES).enumerate() {
+                replay.set_knobs(knobs_at((block * BLOCK_FRAMES) as u64));
+                replay.process(chunk);
+            }
         }
         let samples = frames.iter().map(|f| f[0]).collect();
         Ok(Reference {
@@ -155,8 +222,6 @@ pub enum CompareError {
     Wav(WavError),
     /// The `CTL FX` code names no effect.
     UnknownFx(u8),
-    /// The effect exists on the rig but this comparison cannot yet build its reference.
-    UnsupportedFx(u8),
     /// The reference is shorter than one alignment window.
     ReferenceTooShort {
         have: usize,
@@ -177,11 +242,6 @@ impl fmt::Display for CompareError {
         match self {
             CompareError::Wav(e) => write!(f, "excerpt WAV rejected: {e:?}"),
             CompareError::UnknownFx(c) => write!(f, "unknown effect code {c}"),
-            CompareError::UnsupportedFx(c) => write!(
-                f,
-                "effect code {c} (resonator) cannot be compared by analyze yet; \
-                 only bypass and the patch have a reference here"
-            ),
             CompareError::ReferenceTooShort { have, need } => {
                 write!(f, "reference has {have} samples, need at least {need}")
             }
@@ -332,6 +392,7 @@ pub fn compare(capture: &Capture, reference: &Reference) -> Result<Comparison, C
 #[cfg(test)]
 mod tests {
     use super::*;
+    use asperitas_dsp::{Controls, KNOB_COUNT};
 
     fn root(p: &str) -> String {
         format!("{}/../../{p}", env!("CARGO_MANIFEST_DIR"))
@@ -452,10 +513,9 @@ mod tests {
 
     /// The patch with cutoff and gain overridden; `None` leaves the knob at its default.
     fn patch(cutoff: Option<u16>, gain: Option<u16>) -> FxSetting {
-        FxSetting {
-            code: 1,
-            knobs: [cutoff, gain],
-        }
+        let mut s = FxSetting::from_code(1);
+        (s.knobs[0], s.knobs[1]) = (cutoff, gain);
+        s
     }
 
     // Gain knob v/65535: 0.6667 = -12 dB, 0.8333 = 0 dB, 0.9167 = +6 dB. Cutoff knob: log taper.
@@ -525,7 +585,8 @@ mod tests {
         let a = Automation::parse(SCRIPT, 48_000).unwrap();
         let taken = synth_automated(&a);
         let fx = FxSetting::from_code(1);
-        let reference = Reference::from_excerpt_wav_automated(&raw, fx, &a).unwrap();
+        let reference =
+            Reference::from_excerpt_wav_automated(&raw, fx, &Script::Patch(a.clone())).unwrap();
         let c = compare(&taken, &reference).unwrap();
         eprintln!("{}", c.to_json());
         c.check().unwrap();
@@ -538,7 +599,7 @@ mod tests {
         )
         .unwrap();
         for other in [still, shifted] {
-            let r = Reference::from_excerpt_wav_automated(&raw, fx, &other).unwrap();
+            let r = Reference::from_excerpt_wav_automated(&raw, fx, &Script::Patch(other)).unwrap();
             assert!(compare(&taken, &r).and_then(|c| c.check()).is_err());
         }
     }
@@ -567,20 +628,89 @@ mod tests {
     #[test]
     fn knob_overrides_land_on_the_right_knob() {
         let s = FxSetting::from_code(1);
-        assert_eq!(s.knob_positions(), Controls::default().knobs);
+        assert_eq!(s.knob_positions()[..KNOB_COUNT], Controls::default().knobs);
         let k = s.with_knob(1, u16::MAX).unwrap().knob_positions();
         assert_eq!(k[0], Controls::default().knobs[0]);
         assert_eq!(k[1], 1.0);
         assert!(s.with_knob(KNOB_COUNT, 0).is_none());
     }
 
-    #[test]
-    fn resonator_reference_is_refused_not_built_from_patch_knobs() {
+    /// What the board returns for a resonator session: the replay capture's loop gain applied to
+    /// the stage as the rig callback drives it, scripted knobs arriving on the device schedule.
+    fn synth_resonator(text: &str) -> Capture {
+        let a = Automation::<ResonatorControls>::parse_for(text, 48_000).unwrap();
         let raw = std::fs::read(root(&format!("audio/instruments/{MAND_SOFT}.wav"))).unwrap();
-        assert!(matches!(
-            Reference::from_excerpt_wav_fx(&raw, FxSetting::from_code(2)),
-            Err(CompareError::UnsupportedFx(2))
-        ));
+        let mut frames: Vec<[f32; 2]> = parse_wav(&raw)
+            .unwrap()
+            .chunks_exact(2)
+            .map(|b| {
+                let v = asperitas_dsp::pcm::i16_to_f32(i16::from_le_bytes([b[0], b[1]]));
+                [v, v]
+            })
+            .collect();
+        let mut knobs = over_the_wire(a.controls_at(0).positions);
+        let schedule = a.device_schedule();
+        let mut next = 0;
+        let mut stage = ReplayFx::new();
+        stage.select(FxKind::Resonator, FxKind::Resonator.default_knobs());
+        for (block, chunk) in frames.chunks_mut(BLOCK_FRAMES).enumerate() {
+            let frame = (block * BLOCK_FRAMES) as u64;
+            while next < schedule.len() && schedule[next].0 <= frame {
+                knobs[schedule[next].1] =
+                    wire_to_level(level_to_wire(f64::from(schedule[next].2)).unwrap());
+                next += 1;
+            }
+            stage.set_knobs(knobs);
+            stage.process(chunk);
+        }
+        let gain = 10f64.powf(thresholds::LOOP_GAIN_DB / 20.0);
+        let mut c = replay();
+        let delay = 81;
+        c.samples.fill(0);
+        for (s, f) in c.samples[delay..].iter_mut().zip(&frames) {
+            *s = (f64::from(f[0]) * gain * FULL_SCALE)
+                .round()
+                .clamp(-FULL_SCALE, FULL_SCALE - 1.0) as i16;
+        }
+        c
+    }
+
+    const FIXED: &str = "0 root_hz=440 damping=0.3 structure=0.2\n";
+    const TRACKED: &str =
+        "0 root_source=2 follower_depth=0.6 walk_depth=0.5 walk_rate_hz=2 root_hz=110\n";
+
+    fn verdict(taken: &Capture, script: &str) -> Result<(), CompareError> {
+        let raw = std::fs::read(root(&format!("audio/instruments/{MAND_SOFT}.wav"))).unwrap();
+        let s = Script::parse(2, script, 48_000).unwrap();
+        let r = Reference::from_excerpt_wav_automated(&raw, FxSetting::from_code(2), &s)?;
+        compare(taken, &r).and_then(|c| c.check())
+    }
+
+    #[test]
+    fn resonator_captures_match_their_own_script_and_no_other() {
+        let sweep = "0 root_hz=440 damping=0 structure=0\n3 ramp damping=1\n";
+        for script in [FIXED, TRACKED, sweep] {
+            let taken = synth_resonator(script);
+            verdict(&taken, script).unwrap_or_else(|e| panic!("{script:?}: {e}"));
+            let other = "0 root_hz=330 damping=0.8\n";
+            assert!(
+                verdict(&taken, other).is_err(),
+                "{script:?} passed as {other:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn resonator_hold_reference_takes_the_overridden_knob() {
+        let wire = level_to_wire(0.8).unwrap();
+        let held = FxSetting::from_code(2).with_knob(2, wire).unwrap();
+        let taken = synth_resonator(&format!("0 damping={}\n", {
+            let p = asperitas_dsp::resonator_controls::RESONATOR_CONTROL_PARAMS[2];
+            p.from_normalised(wire_to_level(wire))
+        }));
+        compare(&taken, &clip_fx(held)).unwrap().check().unwrap();
+        let plain = clip_fx(FxSetting::from_code(2));
+        assert!(compare(&taken, &plain).and_then(|c| c.check()).is_err());
     }
 
     #[test]
@@ -588,7 +718,7 @@ mod tests {
         let raw = std::fs::read(root(&format!("audio/instruments/{MAND_SOFT}.wav"))).unwrap();
         let bad = FxSetting {
             code: 9,
-            knobs: [None; KNOB_COUNT],
+            knobs: [None; MAX_KNOBS],
         };
         assert!(matches!(
             Reference::from_excerpt_wav_fx(&raw, bad),

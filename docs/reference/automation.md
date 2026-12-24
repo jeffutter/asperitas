@@ -67,5 +67,5 @@ sampled at block starts. `asperitas-live` latches the same way.
 
 `asperitas-rig session ... automation FILE` plays the same file on the board over `CTL SET` (see
 [asperitas-rig.md](asperitas-rig.md)), and `asperitas-measure analyze --excerpt` judges that session
-against this render (for the patch; `analyze` has no resonator reference yet). The device schedule is `Automation::device_schedule`: a step is one update at the
+against this render. The device schedule is `Automation::device_schedule`: a step is one update at the
 block it lands in, a ramp one update every 480 frames (10 ms) rather than every block.

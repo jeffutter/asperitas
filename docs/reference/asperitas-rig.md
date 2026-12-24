@@ -167,8 +167,8 @@ asperitas-rig session --out run.console.zst --fx-f 1 --knob 0 --max-seconds 330 
   key under `--fx-f 2` included) or a value out of range is a usage error naming it (exit 2) before the
   port is opened. Example:
   `asperitas-rig session --out run.console.zst --fx-f 1 --max-seconds 60 automation knobs.txt`, or with
-  `--fx-f 2` and a resonator script. `asperitas-measure analyze` has no resonator reference yet: it
-  refuses an `--fx-f 2` capture with a named error rather than judging it against the patch.
+  `--fx-f 2` and a resonator script. `asperitas-measure analyze --excerpt` judges it like a patch
+  session (see *Judging a resonator capture*).
   No firmware change is involved; the device sees only `CTL SET`/`REL`.
 - `--probe-reset` runs `probe-rs reset` with the chip description, waits for the console node to
   vanish, then retries attaching for up to 15 s. The chip description path defaults to the repo's
@@ -252,8 +252,19 @@ Ids `00` to `04` are the original five and behave as before: at the default posi
 earlier capture decodes the same. The stage runs the same `TrackedResonator` as `asperitas-cli process`,
 in chunks of 32 frames, and the host test `equivalence_resonator_stage` (asperitas-live) pins it bit for
 bit against the CLI with modulation and tracking on. `ReplayFx` is 3824 bytes by value with the
-tracker and modulation. `asperitas-measure compare` still refuses a resonator reference (its
-`FxSetting` holds the patch's knobs only).
+tracker and modulation.
+
+#### Judging a resonator capture
+
+`analyze --excerpt` takes a hold or automation session recorded with `--fx-f 2`. Its reference is
+`ReplayFx` driven as the rig callback drives it: selected at the default knobs on the excerpt's first
+sample, then overridden block by block with each position rounded to its 16-bit wire level. The
+rounding matters on a long ring, where one wire step of `root_hz` becomes a large phase difference.
+Scripted knobs move on the offline render's block grid, not the board's 10 ms staircase.
+
+`--reference-script FILE` is the negative control: the reference runs that automation script instead
+of the settings in the sidecar, so the same capture is shown to fail against different settings (exit
+1). The report records the script used.
 
 The wire carries the normalised position, 16 bits. The host turns a real-unit value into that position
 with the dsp tables (`ControlSurface::from_real_values`, the translation `asperitas-cli process --params` and

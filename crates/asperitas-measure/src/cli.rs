@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! asperitas-measure analyze <capture.console.zst> [--stimulus sine|sweep|pulse]
-//! asperitas-measure analyze <capture.console.zst> --excerpt <clip.wav>
+//! asperitas-measure analyze <capture.console.zst> --excerpt <clip.wav> [--reference-script <script>]
 //! asperitas-measure analyze <capture.console.zst> [--expect-fail]
 //! ```
 //!
@@ -41,7 +41,6 @@
 use std::io::Write;
 use std::path::Path;
 
-use asperitas_dsp::automation::Automation;
 use asperitas_host::outcome::Outcome;
 use asperitas_host::session::{sidecar_path, Mode as Motion, Sidecar};
 use asperitas_stimulus::stimulus::SineParams;
@@ -52,7 +51,7 @@ use serde_json::{json, Value};
 
 use crate::baseline::{judge_baseline, StimulusKind};
 use crate::capture::Capture;
-use crate::compare::{compare, FxSetting, Reference};
+use crate::compare::{compare, FxSetting, Reference, Script};
 use crate::soak::{judge_soak, SoakSpec};
 use crate::stimulus::Stimulus;
 use crate::sweep::{judge_sweep, SweepKind, SweepSpec};
@@ -83,6 +82,10 @@ struct AnalyzeArgs {
     /// Judge an excerpt replay against the `asperitas-cli` reference of this clip.
     #[arg(long, value_name = "CLIP.WAV", conflicts_with = "expect_fail")]
     excerpt: Option<String>,
+    /// Negative control: build the reference from this automation script instead of the
+    /// settings the session's sidecar records, so a capture can be shown to fail it.
+    #[arg(long, value_name = "SCRIPT", requires = "excerpt")]
+    reference_script: Option<String>,
     /// Invert the verdict for an unsmoothed build: pass only when the step detector fired.
     #[arg(long)]
     expect_fail: bool,
@@ -91,7 +94,7 @@ struct AnalyzeArgs {
 enum Mode {
     Baseline(StimulusKind),
     /// The clip, the effect selection and, for an automated session, its script (text and parse).
-    Excerpt(String, FxSetting, Option<(String, Automation)>),
+    Excerpt(String, FxSetting, Option<(String, Script)>),
     Sweep(SweepArgs),
     Soak(SoakArgs),
 }
@@ -221,6 +224,9 @@ fn resolve(args: &AnalyzeArgs) -> Result<Mode, String> {
         if args.expect_fail {
             return Err("--expect-fail needs a session sidecar beside the capture".into());
         }
+        if args.reference_script.is_some() {
+            return Err("--reference-script needs a session sidecar beside the capture".into());
+        }
         return Ok(match &args.excerpt {
             Some(wav) => Mode::Excerpt(wav.clone(), FxSetting::BYPASS, None),
             None => Mode::Baseline(args.stimulus.unwrap_or(StimulusKind::Sine)),
@@ -228,6 +234,13 @@ fn resolve(args: &AnalyzeArgs) -> Result<Mode, String> {
     };
     if args.stimulus.is_some() {
         return Err("--stimulus does not apply to a capture with a session sidecar".into());
+    }
+    if let (Some(path), Some(wav)) = (&args.reference_script, &args.excerpt) {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+        let script =
+            Script::parse(side.fx_f, &text, SAMPLE_RATE_HZ).map_err(|e| format!("{path}: {e}"))?;
+        let fx = FxSetting::from_code(side.fx_f);
+        return Ok(Mode::Excerpt(wav.clone(), fx, Some((text, script))));
     }
     if side.mode == Motion::Automation {
         let Some(wav) = &args.excerpt else {
@@ -243,7 +256,7 @@ fn resolve(args: &AnalyzeArgs) -> Result<Mode, String> {
             .automation
             .clone()
             .ok_or("automation sidecar has no script")?;
-        let automation = Automation::parse(&text, SAMPLE_RATE_HZ).map_err(|e| {
+        let automation = Script::parse(side.fx_f, &text, SAMPLE_RATE_HZ).map_err(|e| {
             format!("cannot reproduce the session: its automation does not parse: {e}")
         })?;
         let fx = FxSetting::from_code(side.fx_f);
@@ -262,7 +275,7 @@ fn resolve(args: &AnalyzeArgs) -> Result<Mode, String> {
             .ok_or_else(|| format!("sidecar level {} is outside 0..=1", side.from))?;
         fx = fx
             .with_knob(usize::from(knob), wire)
-            .ok_or_else(|| format!("sidecar knob {knob} is not a knob of the patch"))?;
+            .ok_or_else(|| format!("sidecar knob {knob} is not a knob of effect {}", side.fx_f))?;
         return Ok(Mode::Excerpt(wav.clone(), fx, None));
     }
     let start_s = side.motion_start_s();
@@ -306,7 +319,7 @@ fn judge_excerpt(
     capture: &Capture,
     wav: &str,
     fx: FxSetting,
-    script: Option<&(String, Automation)>,
+    script: Option<&(String, Script)>,
 ) -> Result<Judged, String> {
     let raw = std::fs::read(wav).map_err(|e| format!("{wav}: {e}"))?;
     let reference = match script {
