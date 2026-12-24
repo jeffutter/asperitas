@@ -172,6 +172,9 @@ during a capture.
 
 ## Unattended probe runs
 
+`scripts/cost-bench.sh` flashes the bootloaded `costbench` image without a button press (a probe reset
+opens the bootloader's DFU window) and prints the callback's cost by part.
+
 - **No prompts.** Every probe recipe passes `--non-interactive`; without it probe-rs asks which
   probe to use when two are present and waits forever. `probe-rs list` rejects the flag (rc 2).
 - **Exit codes** (probe-rs rc; `make` turns any nonzero into 2):

@@ -110,8 +110,9 @@ it, because the low band reads its own fundamental.
 The low band costs about eight times the high band, so its analysis is split into four slices, one
 per 32 samples of the hop: a low-band result is published 96 samples (2 ms) after the hop's window
 closes, a high-band one at once. No 32-sample block carries more than one slice. The host table
-below was measured before the split, when one block in four carried the whole analysis; the board
-figures are in [daisy-pod.md](daisy-pod.md#audio-callback-cost).
+below was measured before the split, when one block in four carried the whole analysis. On the
+Seed3, with the split, the tracker takes 110 us mean and 180 us worst per block
+([daisy-pod.md](daisy-pod.md#audio-callback-cost-by-part)).
 
 `cargo run --release -p asperitas-dsp --features pitch --example pitch_cost` (host, not a Cortex-M7), against the
 667 us block (32 frames at 48 kHz). One block in four runs an analysis; the others only filter and
@@ -126,5 +127,4 @@ decimate.
 
 The maximum over 100000 blocks ranged from 33 us to several ms between runs; that is host
 scheduling, not the algorithm. An analysis is roughly 55 000 multiply-adds (low band about 48 000,
-high about 7 000), which I infer will cost a few times more on the Cortex-M7; that is not
-measured, and needs the board.
+high about 7 000).

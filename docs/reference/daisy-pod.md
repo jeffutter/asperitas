@@ -234,40 +234,41 @@ and tracked root, 480 MHz), 32-frame block of 667 us:
 
 It is within the 600 us worst-block budget of decision-001, with 1 us to spare. It depends on both CPU
 caches (`firmware/src/caches.rs`): with both off the first block took 860 us and audio stopped.
-The paper estimate below was made before the measurement and was wrong by about ten times.
+The first block and the excerpt captures above were measured on `rig`; the parts below were measured
+apart from it.
 
-### Audio callback cost on paper
+### Audio callback cost by part
 
-Per 32-frame block the callback latches the thirteen positions, merges host overrides, and runs the
-tracker, root follow and modulated resonator (`TrackedResonator`) over the block, then stores the
-input peak, the follower and walk values and the effective root in relaxed atomics for the LEDs. The
-tracker runs whether or not the root is tracked, so the root-source button does not change the cost.
-It allocates nothing and holds no lock across the block.
+`bash scripts/cost-bench.sh` (nix dev shell, board with the Daisy bootloader and a probe) flashes
+`costbench` and prints these. The binary's module docs
+([`costbench.rs`](../../firmware/src/bin/costbench.rs)) define each part and the synthetic signal.
+Capture: `captures/ASP-163.1/2026-12-24-costbench.console.zst`, 6000 blocks per part, interrupts
+masked around each timed section. A repeat run agreed within 0.1 %.
 
-The estimate was made against the original budget of 165 us per block. Host figures, all on an
-Apple M1 Pro and not the Cortex-M7:
+| Part | Mean per block | Worst block |
+|---|---:|---:|
+| `tracker` (pitch tracker) | 110 us | 180 us |
+| `modulation` (follower and walk) | 6.9 us | 7.0 us |
+| `excitation` | 24 us | 25 us |
+| `bank` (the eight voices and panning) | 318 us | 442 us |
+| `resonator` (`bank` plus `excitation`) | 342 us | 466 us |
+| `retune` (`Resonator::set_params`) | 7.8 us | 7.9 us |
+| `controls` (`set_controls`) | 11 us | 11 us |
+| `total` (`TrackedResonator::process_block`) | 471 us | 674 us |
 
-| Part | Host figure | Source |
-|---|---|---|
-| Bank, parameters moved every block (the case once modulation moves the root) | 8.9 us per block | [resonator.md](resonator.md#cost) |
-| Modulation (follower, walk and the routes) | about 23 us per 128-frame callback, so about 5.8 us per block | [asperitas-live.md](asperitas-live.md#cpu-cost), "modulation on" minus "off" |
-| Tracker, ordinary block | 8.7 us average over blocks, so well under 5 us for the three non-analysis blocks | [pitch-tracker.md](pitch-tracker.md#cost) |
-| Tracker, analysis block (one in four) | about 33 us (p90), about 55,000 multiply-adds | pitch-tracker.md |
-| Peak scan and atomics | 32 abs/max operations and four relaxed stores, negligible | not measured separately |
+The voices are the largest part, about two thirds of the mean, then the tracker. The worst `total` is
+close to the sum of the worst `resonator`, `tracker` and the small parts, so those worst cases fall on
+the same block or nearly so (inferred from the sum, not observed per block).
 
-Worst block, an analysis block with modulation: about 8.9 + 5.8 + 33, roughly 48 us on the host,
-29 % of the 165 us budget and 7 % of the block. The cost of tracking over modulation alone is the
-tracker's average, about 8.7 us per block.
+**This signal breaks the 600 us worst-block budget of decision-001, and the 667 us block period, where
+the excerpt captures did not.** It changes note every 0.25 s, by up to several octaves. With every
+note at 110 Hz instead (a one-off edit of `NOTES`, no capture kept), `total` was 412 us mean and
+501 us worst, and `resonator` 307 us worst. So note changes, which move the tracked root and make every
+voice recompute its pitch, are what set the worst case (inferred from that comparison). The bench does
+not run the SAI, so whether such playing overruns the audio callback has not been observed.
 
-The host to Cortex-M7 factor is not known. Inference, not measurement: the M1 is far wider and
-clocks higher than the 480 MHz M7, so the factor is plausibly 3 to 4 or more. The worst block meets
-the 165 us budget at a factor up to about 3.4 and misses it beyond that. A second inference from the
-operation count: 55,000 multiply-adds at one cycle each is 115 us at 480 MHz, and two cycles each
-(loads included) is 230 us, so the analysis block alone could use most of the budget and, at the
-high end, approach the 667 us deadline. The paper estimate therefore does not show the budget is met;
-it shows the analysis block is the part to measure. Pitch-tracker analysis cost is the first thing to
-spread or trim if the board shows an overrun. The board figure (cycle count per block, worst case
-over analysis blocks) belongs to the hardware verification ticket.
+The parts are timed with warmer caches than inside the chain, and without the codec conversion or
+interrupts, so they do not add up exactly to the callback's figures.
 
 ## No Pod support exists in daisy-embassy
 

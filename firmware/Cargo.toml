@@ -160,3 +160,5 @@ embassy-futures = "0.1"
 # asperitas-logging already links, so this adds an edge to the graph and no new crate.
 embassy-sync = "0.6"
 static_cell = "2"
+# Only `costbench` calls it, to synthesise its test signal.
+libm = "0.2"
