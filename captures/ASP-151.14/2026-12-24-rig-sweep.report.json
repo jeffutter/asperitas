@@ -2,13 +2,25 @@
   "attach_prefix_bytes": 110,
   "automation": "0 root_hz=440 damping=0 structure=0\n3 ramp damping=1 structure=1\n",
   "capture": "captures/ASP-151.14/2026-12-24-rig-sweep.console.zst",
+  "comparison": {
+    "dc_lsb": -0.49348603386665923,
+    "delay_samples": 81,
+    "gain_deviation_db": -0.015620373055727,
+    "loop_gain_db": -0.425620373055727,
+    "reference_peak_lsb": 401.40040723711024,
+    "reference_rms_lsb": 80.68978035322678,
+    "residual_peak_at": 16129,
+    "residual_peak_db": -30.945395138765516,
+    "residual_peak_lsb": 11.384345087846903,
+    "residual_rms_db": -30.5734840777794,
+    "residual_rms_lsb": 2.3886049577325266,
+    "samples": 144000
+  },
   "excerpt": "audio/instruments/mandolin_single_note_soft.wav",
-  "failures": [
-    "comparison: alignment failed: alignment slip at window 1: delay 80.735 vs 81.292 samples"
-  ],
+  "failures": [],
   "fx": {
     "code": 2,
     "knobs": []
   },
-  "pass": false
+  "pass": true
 }

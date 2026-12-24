@@ -260,11 +260,16 @@ tracker and modulation.
 `ReplayFx` driven as the rig callback drives it: selected at the default knobs on the excerpt's first
 sample, then overridden block by block with each position rounded to its 16-bit wire level. The
 rounding matters on a long ring, where one wire step of `root_hz` becomes a large phase difference.
-Scripted knobs move on the offline render's block grid, not the board's 10 ms staircase.
+For an automation session the reference applies each scheduled update when the board acknowledged it
+(the `CTLR OK SET` times in the capture against the sidecar's `arm_t_ms`), not when the script asked:
+`SET`s land a few milliseconds late with jitter, and a long ring turns that into an alignment slip.
+The count of replies must match the script's, so a capture that lost one is an error (exit 2). A patch
+session is judged on the offline render's block grid.
 
 `--reference-script FILE` is the negative control: the reference runs that automation script instead
 of the settings in the sidecar, so the same capture is shown to fail against different settings (exit
-1). The report records the script used.
+1). That script runs on its own timeline, so use one whose settings differ, not only its timing. The
+report records the script used.
 
 The wire carries the normalised position, 16 bits. The host turns a real-unit value into that position
 with the dsp tables (`ControlSurface::from_real_values`, the translation `asperitas-cli process --params` and

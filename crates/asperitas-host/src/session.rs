@@ -102,6 +102,13 @@ impl fmt::Display for SidecarError {
 impl std::error::Error for SidecarError {}
 
 impl Sidecar {
+    /// Milliseconds from the capture arming to device time `t_ms`, a time after the arming.
+    /// `None` when the recorder never saw the capture arm.
+    pub fn ms_after_arm(&self, t_ms: u32) -> Option<u64> {
+        let arm = i64::from(self.arm_t_ms?);
+        Some((i64::from(t_ms) - arm).rem_euclid(T_MS_MODULUS) as u64)
+    }
+
     /// Seconds from the capture arming to the first scheduled `SET`. Prefers the device clock
     /// (first `SET` reply minus the arming status record, wrapped as the stream wraps), which
     /// includes real scheduling latency; falls back to the host's planned delay when the recorder

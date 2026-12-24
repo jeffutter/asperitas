@@ -43,6 +43,7 @@ use std::path::Path;
 
 use asperitas_host::outcome::Outcome;
 use asperitas_host::session::{sidecar_path, Mode as Motion, Sidecar};
+use asperitas_host::timing::set_t_ms_zst;
 use asperitas_stimulus::stimulus::SineParams;
 use asperitas_wire::capture::SAMPLE_RATE_HZ;
 use clap::error::ErrorKind;
@@ -260,6 +261,10 @@ fn resolve(args: &AnalyzeArgs) -> Result<Mode, String> {
             format!("cannot reproduce the session: its automation does not parse: {e}")
         })?;
         let fx = FxSetting::from_code(side.fx_f);
+        let set_times = set_t_ms_zst(&args.path).map_err(|e| format!("{}: {e}", args.path))?;
+        let automation = automation
+            .as_received(&side, &set_times)
+            .map_err(|e| format!("cannot reproduce the session: {e}"))?;
         return Ok(Mode::Excerpt(wav.clone(), fx, Some((text, automation))));
     }
     let held = side.mode == Motion::Hold;

@@ -9,7 +9,9 @@
 //! carry the host-side pairing of capture start and device time.
 
 use std::fmt;
-use std::io::{self, Read};
+use std::fs::File;
+use std::io::{self, BufReader, Read};
+use std::path::Path;
 
 use asperitas_wire::control::{parse_reply, Reply, Verb};
 use asperitas_wire::frame::Decoder;
@@ -65,6 +67,26 @@ pub fn first_set_t_ms<R: Read>(input: R) -> io::Result<Option<u32>> {
     })
     .into_result()?;
     Ok(first)
+}
+
+/// Device `t_ms` of every `CTLR OK SET` reply in stream order, which is the order the host sent
+/// them. Values are modulo `1e8`, as transmitted.
+fn set_t_ms<R: Read>(input: R) -> io::Result<Vec<u32>> {
+    let mut decoder = Decoder::new();
+    let mut times = Vec::new();
+    pump(input, &mut decoder, |record| {
+        if parse_reply(record.body) == Ok(Reply::Ok(Verb::Set)) {
+            times.push(record.t_ms);
+        }
+    })
+    .into_result()?;
+    Ok(times)
+}
+
+/// [`set_t_ms`] of a zstd-compressed console capture on disk.
+pub fn set_t_ms_zst(path: impl AsRef<Path>) -> io::Result<Vec<u32>> {
+    let file = BufReader::new(File::open(path)?);
+    set_t_ms(ruzstd::decoding::StreamingDecoder::new(file).map_err(io::Error::other)?)
 }
 
 /// Seconds from capture start to the first `CTLR OK SET`, if the stream could say. It cannot:

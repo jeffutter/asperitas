@@ -28,7 +28,9 @@ use asperitas_dsp::asperitas::BLOCK_FRAMES;
 use asperitas_dsp::automation::{Automation, ControlSurface};
 use asperitas_dsp::resonator_controls::ResonatorControls;
 use asperitas_host::excerpt::{parse_wav, WavError};
+use asperitas_host::session::Sidecar;
 use asperitas_stimulus::replay_fx::{FxKind, ReplayFx, MAX_KNOBS};
+use asperitas_wire::capture::SAMPLE_RATE_HZ;
 use asperitas_wire::control::{level_to_wire, wire_to_level};
 use asperitas_wire::frame::crc16_ccitt;
 use serde::{Serialize, Serializer};
@@ -100,6 +102,12 @@ impl FxSetting {
 pub enum Script {
     Patch(Automation),
     Resonator(Automation<ResonatorControls>),
+    /// A resonator script as one session delivered it: see [`Script::as_received`].
+    Received {
+        start: [f32; MAX_KNOBS],
+        /// `(frame, knob, position)` in frame order.
+        changes: Vec<(u64, usize, f32)>,
+    },
 }
 
 impl Script {
@@ -114,10 +122,45 @@ impl Script {
         }
     }
 
+    /// This script with each update moved to when the board acknowledged it, `set_t_ms` being
+    /// the session's `CTLR OK SET` times in stream order. The host sends one `SET` per knob
+    /// before arming and then [`Automation::device_schedule`], a few milliseconds late and with
+    /// jitter, which a resonator's long ring turns into a failed alignment. A patch script is
+    /// returned unchanged: the patch smooths the difference away.
+    pub fn as_received(self, side: &Sidecar, set_t_ms: &[u32]) -> Result<Script, String> {
+        let Script::Resonator(script) = self else {
+            return Ok(self);
+        };
+        let knob_count = FxKind::Resonator.knob_count();
+        let schedule = script.device_schedule();
+        if set_t_ms.len() != knob_count + schedule.len() {
+            return Err(format!(
+                "the capture holds {} CTLR OK SET replies, the script sends {}",
+                set_t_ms.len(),
+                knob_count + schedule.len()
+            ));
+        }
+        let frames_per_ms = u64::from(SAMPLE_RATE_HZ / 1000);
+        let changes = schedule
+            .iter()
+            .zip(&set_t_ms[knob_count..])
+            .map(|(&(_, knob, position), &t)| {
+                let ms = side
+                    .ms_after_arm(t)
+                    .ok_or("the sidecar has no arm_t_ms to time the SETs against")?;
+                Ok((ms * frames_per_ms, knob, position))
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Script::Received {
+            start: Script::Resonator(script).knobs_at(0),
+            changes,
+        })
+    }
+
     fn kind(&self) -> FxKind {
         match self {
             Script::Patch(_) => FxKind::Patch,
-            Script::Resonator(_) => FxKind::Resonator,
+            Script::Resonator(_) | Script::Received { .. } => FxKind::Resonator,
         }
     }
 
@@ -130,6 +173,13 @@ impl Script {
         match self {
             Script::Patch(a) => fill(a.controls_at(frame), self.kind()),
             Script::Resonator(a) => fill(a.controls_at(frame), self.kind()),
+            Script::Received { start, changes } => {
+                let mut out = *start;
+                for &(_, knob, position) in changes.iter().take_while(|c| c.0 <= frame) {
+                    out[knob] = position;
+                }
+                out
+            }
         }
     }
 }
@@ -638,6 +688,11 @@ mod tests {
     /// What the board returns for a resonator session: the replay capture's loop gain applied to
     /// the stage as the rig callback drives it, scripted knobs arriving on the device schedule.
     fn synth_resonator(text: &str) -> Capture {
+        synth_resonator_late(text, 0)
+    }
+
+    /// As [`synth_resonator`], with every scheduled `SET` landing `late_ms` after its time.
+    fn synth_resonator_late(text: &str, late_ms: u64) -> Capture {
         let a = Automation::<ResonatorControls>::parse_for(text, 48_000).unwrap();
         let raw = std::fs::read(root(&format!("audio/instruments/{MAND_SOFT}.wav"))).unwrap();
         let mut frames: Vec<[f32; 2]> = parse_wav(&raw)
@@ -655,7 +710,7 @@ mod tests {
         stage.select(FxKind::Resonator, FxKind::Resonator.default_knobs());
         for (block, chunk) in frames.chunks_mut(BLOCK_FRAMES).enumerate() {
             let frame = (block * BLOCK_FRAMES) as u64;
-            while next < schedule.len() && schedule[next].0 <= frame {
+            while next < schedule.len() && schedule[next].0 + late_ms * 48 <= frame {
                 knobs[schedule[next].1] =
                     wire_to_level(level_to_wire(f64::from(schedule[next].2)).unwrap());
                 next += 1;
@@ -711,6 +766,29 @@ mod tests {
         compare(&taken, &clip_fx(held)).unwrap().check().unwrap();
         let plain = clip_fx(FxSetting::from_code(2));
         assert!(compare(&taken, &plain).and_then(|c| c.check()).is_err());
+    }
+
+    #[test]
+    fn late_sets_are_judged_at_the_time_the_board_got_them() {
+        let text = "0 root_hz=440 damping=0 structure=0\n3 ramp damping=1 structure=1\n";
+        let taken = synth_resonator_late(text, 7);
+        assert!(verdict(&taken, text).is_err());
+
+        let side = Sidecar::parse(
+            "asperitas-session v1\nfx_f=2\nfx_v=0\nmode=automation\nfrom=0\nto=0\nduration_s=3\n\
+             start_after_arm_s=0\nsnaps=\nsnap_level=0\nautomation=0 root_hz=440\nautomation_crc32=03d657e9\narm_t_ms=1000\n",
+        )
+        .unwrap();
+        let a = Automation::<ResonatorControls>::parse_for(text, 48_000).unwrap();
+        let mut times = vec![900; FxKind::Resonator.knob_count()];
+        times.extend(a.device_schedule().iter().map(|e| 1007 + (e.0 / 48) as u32));
+        let script = Script::parse(2, text, 48_000).unwrap();
+        assert!(script.clone().as_received(&side, &times[1..]).is_err());
+        let received = script.as_received(&side, &times).unwrap();
+        let raw = std::fs::read(root(&format!("audio/instruments/{MAND_SOFT}.wav"))).unwrap();
+        let r = Reference::from_excerpt_wav_automated(&raw, FxSetting::from_code(2), &received)
+            .unwrap();
+        compare(&taken, &r).unwrap().check().unwrap();
     }
 
     #[test]
