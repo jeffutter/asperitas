@@ -157,10 +157,10 @@ any small discrepancy when comparing against C++ reference behaviour.
 
 `main` runs the low-pass and gain patch by default. Building it with `--features resonator`
 runs the resonator, with modulation and the pitch tracker, under the mapping below instead. It does
-not fit the 128 KB internal flash of the console build (the pitch tracker overflows it by about 18 KB),
+not fit the 128 KB internal flash of the console build (the pitch tracker overflows it by about 28 KB),
 so build it with the bootloaded layout:
-`cd firmware && make build BINARY=main FEATURES="seed3 resonator" LAYOUT=bootloaded` (149,541 bytes
-against 491,520), or the RTT-only internal build, which fits at 95,656 bytes. The effect is chosen at build time: the feature is additive, needs no boot-time
+`cd firmware && make build BINARY=main FEATURES="seed3 resonator" LAYOUT=bootloaded` (158,977 bytes
+against 491,520), or the RTT-only internal build, which fits at 106,492 bytes. The effect is chosen at build time: the feature is additive, needs no boot-time
 control, and leaves the patch build untouched. The mapping lives in one pure type,
 `asperitas_pod::resonator_surface::ResonatorSurface`, on top of the shared `ResonatorControls`; the
 firmware only feeds it decoded events and latches the result. It is covered by host tests
@@ -174,7 +174,10 @@ firmware only feeds it decoded events and latches the result. It is covered by h
 | Encoder turn, root tracked | Transposition offset added to the tracked root, whole semitones per detent (one cent while fine-tune is on), cents carry into semitones, clamped to 48 semitones either way; the manual root is kept |
 | Encoder click | Toggles fine-tune |
 | Button 1 | Next excitation preset, wrapping after the last; also recalls that preset's modulation depth and rate |
-| Button 2 | Switches the root between manual and tracked (`root_source` 1 and 2); the manual root and the offset are kept across the switch |
+| Button 2 tap (released within 500 ms, nothing else done) | Switches the root between manual and tracked (`root_source` 1 and 2), on release; the manual root and the offset are kept across the switch |
+| Button 2 held + encoder turn | Selects the preset slot, 1 to 4, wrapping |
+| Button 2 held + encoder click, released before 800 ms | Recalls the selected slot |
+| Button 2 held + encoder click, held 800 ms | Saves the controls to the selected slot |
 
 Modulation depth and rate have no control of their own. Each excitation preset carries a row of
 modulation settings (`PRESET_MODULATION`), written into the control positions when the preset is
@@ -187,6 +190,37 @@ reached for.
 
 Spread is not on the Pod; it stays at its default (wide) unless a host override sets it. Host
 overrides (`CTL SET`) merge over all thirteen positions, as for the rig.
+
+### Presets
+
+Four slots (the first four of the flash preset area, `asperitas_wire::preset`) hold all thirteen
+control positions; `main` saves what is heard, host overrides included. The slots are not the
+excitation presets of button 1. The gesture state is `asperitas_pod::preset_gesture`.
+
+- While button 2 is held the encoder and its click drive only the presets: the root, the offset and
+  fine-tune do not move. The selected slot persists between holds and starts at 1.
+- The save happens once, when the click reaches 800 ms; releasing it then does nothing. Releasing
+  button 2 while the click is still down cancels it. A click pressed before button 2 keeps its
+  fine-tune action.
+- A hold of 500 ms or more with no turn and no click does nothing.
+- After a recall, structure and damping keep the recalled values until their knob moves more than
+  2 % of its travel from where it was at the recall; then the knob takes over. Fine-tune is not
+  part of a preset.
+- Nothing is loaded at power-up.
+
+LED 2 shows the gestures in place of its meter:
+
+| State | LED 2 |
+|---|---|
+| Selecting (button 2 held 300 ms, or after a turn or click) | steady slot colour: 1 red, 2 green, 3 blue, 4 white |
+| Recalled | two blinks in the slot colour, 200 ms dark and 200 ms lit |
+| Saved | fast blinks in the slot colour, 100 ms dark and 100 ms lit, for 1 s |
+| Failed (empty or corrupt slot, or a save that did not read back) | magenta fast blinks for 1 s; controls unchanged |
+
+The controls and LEDs are not polled while a save erases its flash sector (tens of milliseconds).
+The gestures and patterns are host-tested and have not been tried on a board.
+
+### LEDs
 
 LED 1 shows the root's pitch class (nearest semitone, C first), through `ROOT_COLOURS`:
 

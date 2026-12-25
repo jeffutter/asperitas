@@ -470,13 +470,15 @@ order and defaults are those of the original surface; the rest are appended.
 | `follower_attack_ms` | ms | 0.1 to 500 | log | 5 | per preset |
 | `follower_release_ms` | ms | 1 to 5000 | log | 100 | per preset |
 | `walk_rate_hz` | Hz | 0.01 to 20 | log | 0.5 | per preset |
-| `root_source` | | 1 to 2 (1 manual, 2 tracked) | linear | 1 | button 2 |
+| `root_source` | | 1 to 2 (1 manual, 2 tracked) | linear | 1 | button 2 tap |
 | `root_offset_semitones` | st | -48 to 48 | linear | 0 | encoder while tracked |
 | `root_offset_cents` | cents | -100 to 100 | linear | 0 | encoder while tracked, fine-tune |
 
 "Per preset" means button 1 recalls the selected preset's row of modulation settings, and there is no
 control for the value itself ([daisy-pod.md](daisy-pod.md#resonator-mapping-as-built)). Spread has no
-Pod control: on the Pod it stays at its default (widest) and can only be set by key.
+Pod control: on the Pod it stays at its default (widest) and can only be set by key, or recalled
+from a preset that was saved with it set. The Pod saves and recalls all thirteen positions in four
+flash slots ([daisy-pod.md](daisy-pod.md#presets)).
 
 - Positions are normalised in `[0, 1]`. Out-of-range positions clamp; NaN falls back to the
   parameter's default (`values()` and `params()`).

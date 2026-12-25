@@ -7,6 +7,8 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use asperitas_firmware::audio::{self, decode_block, encode_block, AudioProcessor, BLOCK_LENGTH};
 use asperitas_firmware::host_control;
+#[cfg(feature = "resonator")]
+use asperitas_firmware::{flash::AsyncFlash, preset};
 
 #[cfg(not(feature = "resonator"))]
 use asperitas_dsp::asperitas::{Asperitas, Controls};
@@ -22,11 +24,17 @@ use asperitas_pod::knob::Knobs;
 #[cfg(feature = "resonator")]
 use asperitas_pod::led::Led2;
 #[cfg(feature = "resonator")]
+use asperitas_pod::preset_gesture::{PresetOutcome, PresetRequest};
+#[cfg(feature = "resonator")]
 use asperitas_pod::resonator_surface::{
     led2 as led2_colour, led_root_indicator, ResonatorSurface, Rgb,
 };
 use asperitas_pod::ticker_guard::should_reset;
+#[cfg(feature = "resonator")]
+use daisy_embassy::hal::interrupt::{InterruptExt, Priority};
 use daisy_embassy::hal::{bind_interrupts, peripherals, usb};
+#[cfg(feature = "resonator")]
+use daisy_embassy::hal::{dma, interrupt, qspi};
 use daisy_embassy::{hal, new_daisy_board, DaisyBoard};
 use static_cell::StaticCell;
 
@@ -34,6 +42,13 @@ use asperitas_firmware as _;
 
 bind_interrupts!(pub struct UsbIrqs {
     OTG_FS => usb::InterruptHandler<peripherals::USB_OTG_FS>;
+});
+
+// The QSPI flash's two vectors, for the presets.
+#[cfg(feature = "resonator")]
+bind_interrupts!(pub struct FlashIrqs {
+    QUADSPI => qspi::InterruptHandler<peripherals::QUADSPI>;
+    MDMA => dma::InterruptHandler<peripherals::MDMA_CH0>;
 });
 
 /// Shared control values - written by the control-surface task, read by the audio callback.
@@ -210,6 +225,12 @@ const LED_TICKS: u32 = 50;
 /// fine-tune and tracked markers, LED 2 shows modulation activity while the preset modulates and the
 /// input level otherwise.
 ///
+/// It is also the one owner of the flash, and carries out the preset saves and recalls the surface
+/// asks for. Both are awaited in the loop, so the controls and LEDs are not polled for the tens of
+/// milliseconds a sector erase takes; the audio callback is not delayed, and the ticker catch-up
+/// bound below absorbs the missed polls. While a preset gesture has something to show, LED 2 shows
+/// that instead.
+///
 /// Same ticker and catch-up bound as `knob_poll_task`; `ControlSurface::poll` needs the 1 kHz
 /// cadence so it sees at most one quadrature transition per call.
 #[cfg(feature = "resonator")]
@@ -219,6 +240,7 @@ async fn resonator_control_task(
     mut knobs: Knobs,
     mut controls: ControlSurface,
     mut led2: Led2,
+    mut flash: AsyncFlash,
 ) {
     let mut surface = ResonatorSurface::default();
     let mut ticker =
@@ -234,6 +256,11 @@ async fn resonator_control_task(
         let (k1, k2) = knobs.read();
         controls.poll(|event| surface.apply_event(event));
         state.write(surface.positions([k1, k2]));
+        if let Some(request) = surface.tick() {
+            let outcome = run_preset(request, &mut surface, &mut flash, [k1, k2]).await;
+            surface.preset_report(outcome);
+            state.write(surface.positions([k1, k2]));
+        }
 
         // The callback overwrites the peak every 0.67 ms; keep the largest seen over the window.
         let sample = f32::from_bits(INPUT_PEAK.load(Ordering::Relaxed));
@@ -247,7 +274,9 @@ async fn resonator_control_task(
 
             let follower = f32::from_bits(FOLLOWER_LEVEL.load(Ordering::Relaxed));
             let walk = f32::from_bits(WALK_VALUE.load(Ordering::Relaxed));
-            let level = led2_colour(surface.modulating(), peak, follower, walk);
+            let level = surface
+                .preset_led()
+                .unwrap_or_else(|| led2_colour(surface.modulating(), peak, follower, walk));
             peak = 0.0;
             if last_led2 != Some(level) {
                 led2.set_channels(level.r, level.g, level.b);
@@ -280,6 +309,43 @@ async fn resonator_control_task(
     }
 }
 
+/// Carry out one preset request against flash. A save stores what is heard: the surface's positions
+/// with any host override merged in. A failed recall leaves the controls as they are.
+#[cfg(feature = "resonator")]
+async fn run_preset(
+    request: PresetRequest,
+    surface: &mut ResonatorSurface,
+    flash: &mut AsyncFlash,
+    knobs: [f32; 2],
+) -> PresetOutcome {
+    match request {
+        PresetRequest::Recall(slot) => match preset::load(flash, slot).await {
+            Ok(controls) => {
+                surface.recall(&controls);
+                info!("Preset slot {} recalled", slot + 1);
+                PresetOutcome::Recalled
+            }
+            Err(_) => {
+                info!("Preset slot {} recall failed", slot + 1);
+                PresetOutcome::Failed
+            }
+        },
+        PresetRequest::Save(slot) => {
+            let positions = host_control::merge(surface.positions(knobs));
+            match preset::save(flash, slot, &ResonatorControls { positions }).await {
+                Ok(_) => {
+                    info!("Preset slot {} saved", slot + 1);
+                    PresetOutcome::Saved
+                }
+                Err(_) => {
+                    info!("Preset slot {} save failed", slot + 1);
+                    PresetOutcome::Failed
+                }
+            }
+        }
+    }
+}
+
 #[embassy_executor::main]
 async fn main(spawner: embassy_executor::Spawner) {
     // Before anything else can touch RCC_RSR: CTL RSN reports what this read.
@@ -291,6 +357,9 @@ async fn main(spawner: embassy_executor::Spawner) {
     if let Some(mut cp) = cortex_m::Peripherals::take() {
         asperitas_firmware::caches::enable(&mut cp.MPU, &mut cp.SCB, &mut cp.CPUID);
     }
+    // The flash's DMA channel, taken before the macro, which moves what it uses out of `p`.
+    #[cfg(feature = "resonator")]
+    let flash_dma = p.MDMA_CH0;
     let board: DaisyBoard<'_> = new_daisy_board!(p);
 
     // Discard USB peripherals — `asperitas_logging::init` steals them directly via Peri::steal().
@@ -378,6 +447,16 @@ async fn main(spawner: embassy_executor::Spawner) {
         )
     };
 
+    // The QSPI flash for the presets, with its vectors below the audio executor. Built before audio
+    // starts because the build resets the chip with a blocking status wait.
+    #[cfg(feature = "resonator")]
+    let flash = {
+        let flash = AsyncFlash::build(board.flash, flash_dma, FlashIrqs);
+        interrupt::QUADSPI.set_priority(Priority::P7);
+        interrupt::MDMA.set_priority(Priority::P7);
+        flash
+    };
+
     // The effect runs at the device's 48 kHz sample rate.
     #[cfg(not(feature = "resonator"))]
     let chain = CHAIN.init(KnobChain {
@@ -417,7 +496,7 @@ async fn main(spawner: embassy_executor::Spawner) {
     spawner.spawn(knob_poll_task(knob_state, knobs).expect("failed to spawn knob task"));
     #[cfg(feature = "resonator")]
     spawner.spawn(
-        resonator_control_task(control_state, knobs, surface, led2)
+        resonator_control_task(control_state, knobs, surface, led2, flash)
             .expect("failed to spawn control task"),
     );
 

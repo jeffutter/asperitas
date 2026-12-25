@@ -10,13 +10,17 @@
 //! - the encoder click toggles fine-tune;
 //! - button 1 steps the excitation preset, wrapping after the last, and recalls that preset's
 //!   modulation depth and rate ([`PRESET_MODULATION`]); depth and rate have no control of their own;
-//! - button 2 switches the root between manual and tracked.
+//! - a tap of button 2 switches the root between manual and tracked, on release;
+//! - holding button 2 turns the encoder and its click into the preset gestures
+//!   ([`crate::preset_gesture`]), whose requests come out of [`ResonatorSurface::tick`].
 //!
 //! The root, spread, preset, modulation, root-source and offset positions are the surface's own
 //! state; the knobs are passed in each time so a host override can be merged into them upstream
-//! of this type.
+//! of this type. The one exception follows a recall: structure and damping hold the recalled value
+//! until their knob moves more than [`PICKUP_DISTANCE`] from where it was at the recall.
 
 use crate::encoder::ControlEvent;
+use crate::preset_gesture::{PresetGesture, PresetOutcome, PresetRequest, Routed};
 use asperitas_dsp::{
     ResonatorControls, EXCITATION_PRESETS, RESONATOR_CONTROL_PARAMS, RESONATOR_KNOB_COUNT,
 };
@@ -44,6 +48,20 @@ const OFFSET_CENTS: usize = 12;
 
 /// The tracked-root offset range in cents (48 semitones either way).
 const OFFSET_LIMIT_CENTS: i32 = 4800;
+
+/// Knob travel, as a fraction of its range, that takes a control back after a recall.
+pub const PICKUP_DISTANCE: f32 = 0.02;
+
+/// The control position of each knob, in knob order.
+const KNOB_POSITIONS: [usize; 2] = [STRUCTURE, DAMPING];
+
+/// A recalled value standing in for a knob.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pickup {
+    value: f32,
+    /// Where the knob was at the recall.
+    anchor: f32,
+}
 
 /// One excitation preset's modulation settings, in real units.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -84,13 +102,13 @@ const fn rgb(r: bool, g: bool, b: bool) -> Rgb {
 
 /// All channels off.
 pub const RGB_OFF: Rgb = rgb(false, false, false);
-const RED: Rgb = rgb(true, false, false);
-const GREEN: Rgb = rgb(false, true, false);
-const BLUE: Rgb = rgb(false, false, true);
+pub(crate) const RED: Rgb = rgb(true, false, false);
+pub(crate) const GREEN: Rgb = rgb(false, true, false);
+pub(crate) const BLUE: Rgb = rgb(false, false, true);
 const YELLOW: Rgb = rgb(true, true, false);
 const CYAN: Rgb = rgb(false, true, true);
-const MAGENTA: Rgb = rgb(true, false, true);
-const WHITE: Rgb = rgb(true, true, true);
+pub(crate) const MAGENTA: Rgb = rgb(true, false, true);
+pub(crate) const WHITE: Rgb = rgb(true, true, true);
 
 /// LED 1 colour per pitch class of the root, C first. Naturals take the seven lit colours in order
 /// (C red, D yellow, E green, F cyan, G blue, A magenta, B white); with seven colours for twelve
@@ -217,6 +235,9 @@ pub fn led2(modulating: bool, peak: f32, follower: f32, walk: f32) -> Rgb {
 pub struct ResonatorSurface {
     controls: ResonatorControls,
     fine: bool,
+    gesture: PresetGesture,
+    last_knobs: [f32; 2],
+    pickup: [Option<Pickup>; 2],
 }
 
 impl Default for ResonatorSurface {
@@ -224,6 +245,9 @@ impl Default for ResonatorSurface {
         let mut surface = Self {
             controls: ResonatorControls::default(),
             fine: false,
+            gesture: PresetGesture::default(),
+            last_knobs: [0.0; 2],
+            pickup: [None; 2],
         };
         surface.recall_modulation();
         surface
@@ -270,6 +294,16 @@ impl ResonatorSurface {
 
     /// Apply one decoded control event.
     pub fn apply_event(&mut self, event: ControlEvent) {
+        match self.gesture.apply(event) {
+            Routed::Consumed => return,
+            Routed::ToggleRootSource => {
+                let source = if self.tracked() { 1.0 } else { 2.0 };
+                self.controls.positions[ROOT_SOURCE] =
+                    RESONATOR_CONTROL_PARAMS[ROOT_SOURCE].to_normalised(source);
+                return;
+            }
+            Routed::Pass => {}
+        }
         match event {
             ControlEvent::EncoderDelta(detents) => {
                 let n = i32::from(detents);
@@ -292,30 +326,58 @@ impl ResonatorSurface {
                     RESONATOR_CONTROL_PARAMS[PRESET].to_normalised(next as f32);
                 self.recall_modulation();
             }
-            ControlEvent::Button2Press => {
-                let source = if self.tracked() { 1.0 } else { 2.0 };
-                self.controls.positions[ROOT_SOURCE] =
-                    RESONATOR_CONTROL_PARAMS[ROOT_SOURCE].to_normalised(source);
-            }
-            // Releases carry no meaning.
+            // Releases carry no meaning here, and button 2 is the gesture's.
             ControlEvent::ClickRelease
             | ControlEvent::Button1Release
+            | ControlEvent::Button2Press
             | ControlEvent::Button2Release => {}
         }
     }
 
+    /// Advance one millisecond and hand out the preset request that came due, if any.
+    pub fn tick(&mut self) -> Option<PresetRequest> {
+        self.gesture.tick()
+    }
+
+    /// Replace every control with a recalled preset's. Structure and damping keep the recalled
+    /// values until their knobs move; fine-tune is left as it is.
+    pub fn recall(&mut self, recalled: &ResonatorControls) {
+        self.controls = recalled.clone();
+        self.pickup = core::array::from_fn(|k| {
+            Some(Pickup {
+                value: recalled.positions[KNOB_POSITIONS[k]],
+                anchor: self.last_knobs[k],
+            })
+        });
+    }
+
+    /// Show on LED 2 how the last preset request ended.
+    pub fn preset_report(&mut self, outcome: PresetOutcome) {
+        self.gesture.report(outcome);
+    }
+
+    /// What LED 2 shows for the preset gestures, if anything.
+    pub fn preset_led(&self) -> Option<Rgb> {
+        self.gesture.led()
+    }
+
     /// All control positions for the two knob readings: structure and damping from the
-    /// knobs as given (clamping and NaN handling belong to [`ResonatorControls`]), the rest from
-    /// the surface.
-    pub fn positions(&self, knobs: [f32; 2]) -> [f32; RESONATOR_KNOB_COUNT] {
+    /// knobs as given (clamping and NaN handling belong to [`ResonatorControls`]) unless a recall
+    /// is still holding them, the rest from the surface. Remembers the readings for the next recall.
+    pub fn positions(&mut self, knobs: [f32; 2]) -> [f32; RESONATOR_KNOB_COUNT] {
+        self.last_knobs = knobs;
         let mut positions = self.controls.positions;
-        positions[STRUCTURE] = knobs[0];
-        positions[DAMPING] = knobs[1];
+        for (k, index) in KNOB_POSITIONS.into_iter().enumerate() {
+            if self.pickup[k].is_some_and(|p| (knobs[k] - p.anchor).abs() > PICKUP_DISTANCE) {
+                self.pickup[k] = None;
+            }
+            positions[index] = self.pickup[k].map_or(knobs[k], |p| p.value);
+        }
         positions
     }
 
     /// The controls for the two knob readings.
-    pub fn controls(&self, knobs: [f32; 2]) -> ResonatorControls {
+    pub fn controls(&mut self, knobs: [f32; 2]) -> ResonatorControls {
         ResonatorControls {
             positions: self.positions(knobs),
         }
@@ -362,7 +424,21 @@ mod tests {
         s
     }
 
-    fn preset(s: &ResonatorSurface) -> f32 {
+    fn tap_button_two(s: &mut ResonatorSurface) {
+        s.apply_event(ControlEvent::Button2Press);
+        s.apply_event(ControlEvent::Button2Release);
+    }
+
+    fn tracked_after(events: &[ControlEvent]) -> ResonatorSurface {
+        let mut s = ResonatorSurface::default();
+        tap_button_two(&mut s);
+        for &e in events {
+            s.apply_event(e);
+        }
+        s
+    }
+
+    fn preset(s: &mut ResonatorSurface) -> f32 {
         s.controls(KNOBS).values()[PRESET]
     }
 
@@ -395,7 +471,7 @@ mod tests {
 
     #[test]
     fn out_of_range_and_nan_knobs_reach_the_controls_own_handling() {
-        let s = ResonatorSurface::default();
+        let mut s = ResonatorSurface::default();
         for bad in [f32::NAN, -1.0, 2.0, f32::INFINITY, f32::NEG_INFINITY] {
             for knobs in [[bad, 0.4], [0.4, bad]] {
                 let via_surface = s.controls(knobs);
@@ -442,7 +518,7 @@ mod tests {
         let mut s = ResonatorSurface::default();
         let n = EXCITATION_PRESETS.len();
         for step in 0..=2 * n {
-            assert_eq!(preset(&s), (step % n + 1) as f32, "step {step}");
+            assert_eq!(preset(&mut s), (step % n + 1) as f32, "step {step}");
             s.apply_event(ControlEvent::Button1Press);
         }
     }
@@ -496,7 +572,7 @@ mod tests {
         assert_eq!(led_level(-1.0), RGB_OFF);
     }
 
-    fn values(s: &ResonatorSurface) -> [f32; RESONATOR_KNOB_COUNT] {
+    fn values(s: &mut ResonatorSurface) -> [f32; RESONATOR_KNOB_COUNT] {
         s.controls(KNOBS).values()
     }
 
@@ -511,10 +587,10 @@ mod tests {
 
     #[test]
     fn the_default_surface_modulates_with_the_first_listen_values() {
-        let s = ResonatorSurface::default();
+        let mut s = ResonatorSurface::default();
         assert!(s.modulating());
         assert!(!s.tracked());
-        let v = values(&s);
+        let v = values(&mut s);
         close(v[FOLLOWER_DEPTH], 0.6);
         assert_eq!(v[WALK_DEPTH], 0.0);
         close(v[FOLLOWER_ATTACK], 5.0);
@@ -524,13 +600,11 @@ mod tests {
 
     #[test]
     fn button_one_recalls_each_presets_depth_and_rate_and_leaves_the_rest() {
-        let mut s = surface_after(&[
-            ControlEvent::EncoderDelta(5),
-            ControlEvent::Button2Press,
-            ControlEvent::EncoderDelta(3),
-        ]);
+        let mut s = surface_after(&[ControlEvent::EncoderDelta(5)]);
+        tap_button_two(&mut s);
+        s.apply_event(ControlEvent::EncoderDelta(3));
         for (step, row) in PRESET_MODULATION.iter().enumerate().cycle().take(7) {
-            let v = values(&s);
+            let v = values(&mut s);
             assert_eq!(v[PRESET], (step % PRESET_MODULATION.len() + 1) as f32);
             close(v[FOLLOWER_DEPTH], row.follower_depth);
             close(v[WALK_DEPTH], row.walk_depth);
@@ -548,22 +622,22 @@ mod tests {
     fn button_two_toggles_the_root_source_and_keeps_root_and_offset() {
         let mut s = surface_after(&[ControlEvent::EncoderDelta(2)]);
         let root = s.root_hz();
-        s.apply_event(ControlEvent::Button2Press);
+        tap_button_two(&mut s);
         assert!(s.tracked());
         s.apply_event(ControlEvent::EncoderDelta(-7));
         assert_eq!(s.offset_cents(), -700);
-        s.apply_event(ControlEvent::Button2Press);
+        tap_button_two(&mut s);
         assert!(!s.tracked());
         assert_eq!(s.root_hz(), root);
         assert_eq!(s.offset_cents(), -700);
-        s.apply_event(ControlEvent::Button2Press);
+        tap_button_two(&mut s);
         assert!(s.tracked());
         assert_eq!(s.offset_cents(), -700);
     }
 
     #[test]
     fn tracked_encoder_moves_the_offset_not_the_root() {
-        let mut s = surface_after(&[ControlEvent::Button2Press]);
+        let mut s = tracked_after(&[]);
         let root = s.root_hz();
         s.apply_event(ControlEvent::EncoderDelta(3));
         assert_eq!(s.offset_cents(), 300);
@@ -571,7 +645,7 @@ mod tests {
         s.apply_event(ControlEvent::EncoderDelta(-20));
         assert_eq!(s.offset_cents(), 280);
         assert_eq!(s.root_hz(), root);
-        let v = values(&s);
+        let v = values(&mut s);
         assert_eq!(v[OFFSET_SEMITONES], 3.0);
         close(v[OFFSET_CENTS], -20.0);
     }
@@ -584,16 +658,16 @@ mod tests {
 
     #[test]
     fn offset_cents_carry_into_semitones_and_clamp_at_both_ends() {
-        let mut s = surface_after(&[ControlEvent::Button2Press, ControlEvent::ClickPress]);
+        let mut s = tracked_after(&[ControlEvent::ClickPress]);
         s.apply_event(ControlEvent::EncoderDelta(60));
         assert_eq!(s.offset_cents(), 60);
-        let v = values(&s);
+        let v = values(&mut s);
         assert_eq!(v[OFFSET_SEMITONES], 1.0);
         close(v[OFFSET_CENTS], -40.0);
         s.apply_event(ControlEvent::EncoderDelta(-120));
         assert_eq!(s.offset_cents(), -60);
         // Whole semitones to the limit, then cents cannot pass it.
-        let mut up = surface_after(&[ControlEvent::Button2Press]);
+        let mut up = tracked_after(&[]);
         for _ in 0..4 {
             up.apply_event(ControlEvent::EncoderDelta(i8::MAX));
         }
@@ -601,7 +675,7 @@ mod tests {
         up.apply_event(ControlEvent::ClickPress);
         up.apply_event(ControlEvent::EncoderDelta(1));
         assert_eq!(up.offset_cents(), 4800);
-        let mut down = surface_after(&[ControlEvent::Button2Press]);
+        let mut down = tracked_after(&[]);
         for _ in 0..4 {
             down.apply_event(ControlEvent::EncoderDelta(i8::MIN));
         }
@@ -613,7 +687,7 @@ mod tests {
 
     #[test]
     fn root_follow_params_follow_the_surface() {
-        let s = surface_after(&[ControlEvent::Button2Press, ControlEvent::EncoderDelta(2)]);
+        let mut s = tracked_after(&[ControlEvent::EncoderDelta(2)]);
         let f = s.controls(KNOBS).root_follow_params();
         assert!(f.tracking);
         assert_eq!(f.offset_semitones, 2.0);
@@ -683,5 +757,107 @@ mod tests {
                 assert!(m == RGB_OFF || m != led_level(p));
             }
         }
+    }
+
+    fn run(s: &mut ResonatorSurface, ticks: u32) -> Option<PresetRequest> {
+        (0..ticks).filter_map(|_| s.tick()).last()
+    }
+
+    #[test]
+    fn a_preset_hold_moves_no_control() {
+        let mut s = surface_after(&[ControlEvent::EncoderDelta(2)]);
+        let before = s.controls(KNOBS);
+        for e in [
+            ControlEvent::Button2Press,
+            ControlEvent::EncoderDelta(3),
+            ControlEvent::ClickPress,
+            ControlEvent::ClickRelease,
+            ControlEvent::EncoderDelta(-1),
+            ControlEvent::Button2Release,
+        ] {
+            s.apply_event(e);
+        }
+        assert_eq!(s.controls(KNOBS), before);
+        assert!(!s.fine());
+        assert_eq!(run(&mut s, 1), Some(PresetRequest::Recall(3)));
+    }
+
+    #[test]
+    fn a_held_click_asks_for_a_save() {
+        let mut s = surface_after(&[ControlEvent::Button2Press, ControlEvent::ClickPress]);
+        assert_eq!(run(&mut s, 800), Some(PresetRequest::Save(0)));
+        assert!(!s.fine());
+    }
+
+    /// Controls with every position away from its default.
+    fn stored() -> ResonatorControls {
+        let mut s = surface_after(&[ControlEvent::EncoderDelta(7), ControlEvent::Button1Press]);
+        tap_button_two(&mut s);
+        s.apply_event(ControlEvent::EncoderDelta(5));
+        let mut c = s.controls([0.8, 0.2]);
+        for (index, position) in [(3, 0.25), (FOLLOWER_DEPTH, 0.9), (WALK_DEPTH, 0.4)] {
+            c.positions[index] = position;
+        }
+        c
+    }
+
+    #[test]
+    fn recall_restores_every_position() {
+        let want = stored();
+        let mut s = ResonatorSurface::default();
+        s.positions(KNOBS);
+        s.recall(&want);
+        assert_eq!(s.positions(KNOBS), want.positions);
+        assert!(s.tracked());
+    }
+
+    #[test]
+    fn a_saved_record_recalls_the_same_values() {
+        let want = stored();
+        let loaded = ResonatorControls::from_stored(&want.stored_values());
+        let mut s = ResonatorSurface::default();
+        s.positions(KNOBS);
+        s.recall(&loaded);
+        for (got, want) in values(&mut s).into_iter().zip(want.values()) {
+            close(got, want);
+        }
+    }
+
+    #[test]
+    fn a_knob_takes_over_only_once_it_moves_past_the_pickup_distance() {
+        let want = stored();
+        let mut s = ResonatorSurface::default();
+        s.positions(KNOBS);
+        s.recall(&want);
+        let under = [KNOBS[0] + 0.019, KNOBS[1] - 0.019];
+        assert_eq!(s.positions(under)[STRUCTURE], want.positions[STRUCTURE]);
+        assert_eq!(s.positions(under)[DAMPING], want.positions[DAMPING]);
+        // Each knob on its own.
+        let over = [KNOBS[0] + 0.021, KNOBS[1]];
+        assert_eq!(s.positions(over)[STRUCTURE], over[0]);
+        assert_eq!(s.positions(over)[DAMPING], want.positions[DAMPING]);
+        // Once taken over, coming back does not restore the recalled value.
+        assert_eq!(s.positions(KNOBS)[STRUCTURE], KNOBS[0]);
+    }
+
+    #[test]
+    fn a_second_recall_measures_from_the_knobs_as_they_are_then() {
+        let want = stored();
+        let mut s = ResonatorSurface::default();
+        s.positions(KNOBS);
+        s.recall(&want);
+        let moved = [0.9, 0.1];
+        s.positions(moved);
+        s.recall(&want);
+        assert_eq!(s.positions(moved), want.positions);
+        assert_eq!(s.positions([0.9 - 0.019, 0.1]), want.positions);
+    }
+
+    #[test]
+    fn the_surface_passes_the_preset_led_through() {
+        let mut s = ResonatorSurface::default();
+        assert_eq!(s.preset_led(), None);
+        s.preset_report(PresetOutcome::Failed);
+        assert_eq!(s.preset_led(), Some(RGB_OFF));
     }
 }
