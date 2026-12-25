@@ -267,8 +267,10 @@ each, played with `captures/ASP-151.14/tracked.txt`:
 | `octave_mandolin_fast_run` | 500 us |
 
 Captures and reports: `captures/ASP-167/`. All three are within the 600 us worst-block budget of
-decision-001. The `octave_mandolin_fast_run` report fails its comparison with the offline render
-(residual -22.5 dB against a -25 dB limit), with and without the cost cuts below (ASP-166).
+decision-001. The committed `octave_mandolin_fast_run` report records a failed comparison with the
+offline render (residual -22.5 dB against a -25 dB limit) from an analysis that did not model the
+loop's AC coupling; `asperitas-measure analyze` now passes that capture
+(see [asperitas-rig.md](asperitas-rig.md#blind-spots)).
 
 The pan gains follow the smoothed spread once per block, the one cut that changes output samples
 (host renders differ by at most -82 dB, measured when the cut was chosen; goldens pass unchanged).

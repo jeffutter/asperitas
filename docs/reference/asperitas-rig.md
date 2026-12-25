@@ -427,7 +427,7 @@ the reference cannot follow a moving knob).
 | `discontinuities` | Samples where the capture minus gain-scaled, delayed stimulus jumps more than 8 LSB; nearby ones merge. | Any event. |
 | `spurs` | Largest non-fundamental FFT peaks, in dBc. | Worst above -80 dBc. |
 | `param_steps` | 1 ms block-RMS changes over 5 dB (an unsmoothed parameter change). | Any event. |
-| `comparison` (`--excerpt`, optional `--fx`) | Residual of the replay against the reference after alignment, gain fit and DC removal. | Residual RMS above -25 dB or peak above -15 dB relative to the reference, or loop gain off baseline. |
+| `comparison` (`--excerpt`, optional `--fx`) | Residual of the replay against the reference, which first passes a 16 Hz first-order high-pass (the loop is AC coupled), after alignment, gain fit and DC removal. | Residual RMS above -25 dB or peak above -15 dB relative to the reference, or loop gain off baseline. |
 
 ### Measured on the board (ASP-19.7)
 
@@ -479,6 +479,10 @@ What the runs taught, for whoever plans the next one:
   ignored) or one that does not change level (a filter cutoff step) goes unseen.
 - Excerpt comparison is not bit-exact and cannot be: the path adds two converters, an analog
   noise floor and a fitted gain. See `COMPARE_RESIDUAL_RMS_DB` for the budget.
+- The Pod self-loopback is AC coupled, so the reference passes a 16 Hz first-order high-pass before
+  comparison. Without it low-pitched material fails: the resonator on `octave_mandolin_fast_run`
+  reads -22.6 dB residual against the -25 dB limit, -41.4 dB with it. The corner is fitted to
+  captures (`LOOP_HIGHPASS_HZ`), not derived from the coupling capacitors.
 - Alignment of a sine is determined modulo its period; the smallest delay among the ties is used.
 
 ### Fixture workflow

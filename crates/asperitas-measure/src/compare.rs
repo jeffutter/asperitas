@@ -17,9 +17,11 @@
 //! different gain than the reference shows up as loop-gain deviation (and, for a low-pass, as
 //! residual), never as a silent re-normalization.
 //!
-//! The capture is aligned to the reference, then a least-squares gain and DC offset are fitted and
-//! removed (the loop gain and converter offset), and the remaining residual is reported in LSB and
-//! in dB relative to the reference. Why that cannot be zero is written at
+//! The loop is AC coupled, so [`compare`] first passes the reference through a first-order
+//! high-pass at [`thresholds::LOOP_HIGHPASS_HZ`]; [`Reference`] itself stays the unfiltered render.
+//! The capture is then aligned to that, a least-squares gain and DC offset are fitted and removed
+//! (the loop gain and converter offset), and the remaining residual is reported in LSB and in dB
+//! relative to the filtered reference. Why that cannot be zero is written at
 //! [`thresholds::COMPARE_RESIDUAL_RMS_DB`].
 
 use std::fmt;
@@ -366,10 +368,26 @@ impl Comparison {
     }
 }
 
+/// The loop's AC coupling applied to `samples`, from a zero state.
+fn loop_highpass(samples: &[f32]) -> Vec<f32> {
+    let a =
+        (-std::f64::consts::TAU * thresholds::LOOP_HIGHPASS_HZ / f64::from(SAMPLE_RATE_HZ)).exp();
+    let (mut x1, mut y1) = (0.0, 0.0);
+    samples
+        .iter()
+        .map(|&v| {
+            let x = f64::from(v);
+            y1 = a * (y1 + x - x1);
+            x1 = x;
+            y1 as f32
+        })
+        .collect()
+}
+
 /// Compare a replay capture (excerpt played once from the start of the capture, then silence)
 /// with `reference`.
 pub fn compare(capture: &Capture, reference: &Reference) -> Result<Comparison, CompareError> {
-    let r = &reference.samples;
+    let r = loop_highpass(&reference.samples);
     let w = thresholds::ALIGN_WINDOW_SAMPLES;
     let n_win = r.len() / w;
     if n_win == 0 {
@@ -380,7 +398,7 @@ pub fn compare(capture: &Capture, reference: &Reference) -> Result<Comparison, C
     }
     // Align on whole windows the excerpt fully covers; the silence after it has nothing to correlate.
     let head = &capture.samples[..(n_win * w).min(capture.samples.len())];
-    let alignment = align(head, r).map_err(CompareError::Align)?;
+    let alignment = align(head, &r).map_err(CompareError::Align)?;
     assert_stable(&alignment).map_err(CompareError::Align)?;
     let delay = alignment.median().round().max(0.0) as usize;
 
@@ -789,6 +807,27 @@ mod tests {
         let r = Reference::from_excerpt_wav_automated(&raw, FxSetting::from_code(2), &received)
             .unwrap();
         compare(&taken, &r).unwrap().check().unwrap();
+    }
+
+    /// Low-pitched material: the loop's AC coupling is most of what a capture of it differs by.
+    #[test]
+    fn low_pitched_resonator_capture_is_within_tolerance() {
+        let taken = Capture::from_console_zst(root(
+            "captures/ASP-163.2/2026-12-24-rig-octave_mandolin_fast_run.console.zst",
+        ))
+        .unwrap();
+        let raw = std::fs::read(root("audio/instruments/octave_mandolin_fast_run.wav")).unwrap();
+        let script = Script::parse(
+            2,
+            "0 root_source=2 root_hz=110 follower_depth=0.6 walk_depth=0.5 walk_rate_hz=2\n",
+            48_000,
+        )
+        .unwrap();
+        let r =
+            Reference::from_excerpt_wav_automated(&raw, FxSetting::from_code(2), &script).unwrap();
+        let c = compare(&taken, &r).unwrap();
+        eprintln!("{}", c.to_json());
+        c.check().unwrap();
     }
 
     #[test]

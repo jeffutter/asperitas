@@ -16,6 +16,22 @@ pub const FIXED_GAIN_BLOCK_SAMPLES: usize = 4096;
 /// Origin: the rig baseline, the 300 s run (`captures/ASP-38.5/2026-10-07-rig-sine-300s.console.zst`).
 pub const LOOP_GAIN_DB: f64 = -0.41;
 
+/// Corner of the Pod self-loopback's AC coupling, Hz, modelled as a first-order high-pass that the
+/// excerpt reference passes through before it is compared.
+///
+/// Origin: fitted, not derived from the coupling capacitors. Residual RMS dB without and with the
+/// filter, per replay capture:
+///
+/// | capture under `captures/` | without | with |
+/// |---|---|---|
+/// | `ASP-163.2/...-octave_mandolin_fast_run` (resonator, tracked) | -22.6 | -41.4 |
+/// | `ASP-163.2/...-mandolin_fast_run` | -30.4 | -40.7 |
+/// | `ASP-163.2/...-mandolin_single_note_soft` | -33.1 | -33.8 |
+/// | `ASP-38.9/...-excerpt-replay-mand-soft` (bypass) | -30.9 | -30.6 |
+///
+/// 16 and 17 Hz agree closely; 20 Hz is clearly worse on the fast runs.
+pub const LOOP_HIGHPASS_HZ: f64 = 16.0;
+
 /// Noise plus distortion of that capture, in LSB RMS of the 16-bit capture.
 ///
 /// Origin: the rig baseline, same run.
@@ -163,7 +179,8 @@ pub const PARAM_STEP_MAX_POSITIONS: usize = 64;
 /// relative to the reference RMS, after alignment, loop-gain normalization and DC removal.
 ///
 /// Bit-exactness is not claimed and cannot be. The device path is excerpt PCM, DAC encoder, analog
-/// loopback cable, ADC, so the capture differs from the reference by: two converters, each with its
+/// loopback cable, ADC, so the capture differs from the reference by: the loop's AC coupling, which
+/// the comparison models ([`LOOP_HIGHPASS_HZ`]); two converters, each with its
 /// own reconstruction/decimation filter (a small frequency-dependent gain and phase, which makes the
 /// residual scale with the signal rather than sit at a fixed floor); an analog noise floor of about
 /// 16 bits ([`NOISE_DISTORTION_LSB_RMS`], 0.35 LSB RMS); a loop gain of [`LOOP_GAIN_DB`] that the
@@ -174,14 +191,14 @@ pub const PARAM_STEP_MAX_POSITIONS: usize = 64;
 /// at the commanded setting, so the fitted loop gain stays comparable to [`LOOP_GAIN_DB`] and is
 /// judged by [`LEVEL_DEVIATION_TOL_DB`]; a capture processed at another gain misses it by the dB
 /// difference, and a low-pass mismatch shows as residual or an alignment slip. Synthetic captures
-/// (the fixture with the processor applied host-side) measure residual -30.9 dB for gain at -12,
-/// +6 and -38 dB, -32.1 and -33.1 dB for low-pass (the filter removes the attack content that
-/// dominates the residual), loop-gain deviation -0.009 dB throughout. Synthetic captures scale or
+/// (the fixture with the processor applied host-side) measure residual -30.8 dB for gain at -12 and
+/// +6 dB and -28.3 dB at -38 dB, -31.9 and -34.0 dB for low-pass (the filter removes the attack
+/// content that dominates the residual), loop-gain deviation at most 0.006 dB. Synthetic captures scale or
 /// filter the loopback noise with the signal, which a real DAC/ADC would not (its noise floor is
 /// fixed), so heavy attenuation on the device may need a looser limit: revisit once measured on the device.
 ///
 /// Origin: set from the `mand_soft` replay fixture (`compare.rs` tests): residual
-/// -30.9 dB. -25 dB leaves about 6 dB of margin, while a one-sample misalignment (about -17.5 dB), a
+/// -30.6 dB. -25 dB leaves about 6 dB of margin, while a one-sample misalignment (about -17.5 dB), a
 /// wrong excerpt and a 2000-sample dropout all land above it.
 pub const COMPARE_RESIDUAL_RMS_DB: f64 = -25.0;
 
@@ -190,7 +207,7 @@ pub const COMPARE_RESIDUAL_RMS_DB: f64 = -25.0;
 /// pluck's attack transient excites the converter filters hardest.
 ///
 /// Origin: set from the `mand_soft` replay fixture: residual peak
-/// -21.5 dB (803 LSB at sample 1502, the attack), so -15 dB leaves 6.5 dB of margin.
+/// -21.0 dB (846 LSB at sample 1535, the attack), so -15 dB leaves 6 dB of margin.
 pub const COMPARE_RESIDUAL_PEAK_DB: f64 = -15.0;
 
 /// Number of equal parameter-value buckets a knob sweep is divided into for the response curve.
