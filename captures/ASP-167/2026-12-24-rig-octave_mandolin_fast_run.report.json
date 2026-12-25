@@ -1,0 +1,28 @@
+{
+  "attach_prefix_bytes": 108,
+  "automation": "0 root_source=2 root_hz=110 follower_depth=0.6 walk_depth=0.5 walk_rate_hz=2\n",
+  "capture": "captures/ASP-167/2026-12-24-rig-octave_mandolin_fast_run.console.zst",
+  "comparison": {
+    "dc_lsb": -0.49189138942101124,
+    "delay_samples": 80,
+    "gain_deviation_db": -0.055824980414637626,
+    "loop_gain_db": -0.4658249804146376,
+    "reference_peak_lsb": 2159.6183165534076,
+    "reference_rms_lsb": 353.69788114984965,
+    "residual_peak_at": 54909,
+    "residual_peak_db": -22.244932198783314,
+    "residual_peak_lsb": 166.77478609285052,
+    "residual_rms_db": -22.50167869423684,
+    "residual_rms_lsb": 26.51847365647542,
+    "samples": 95156
+  },
+  "excerpt": "audio/instruments/octave_mandolin_fast_run.wav",
+  "failures": [
+    "outside tolerance: residual RMS -22.5 dB > -25.0 dB; loop gain -0.466 dB deviates -0.056 dB from baseline"
+  ],
+  "fx": {
+    "code": 2,
+    "knobs": []
+  },
+  "pass": false
+}

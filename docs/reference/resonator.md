@@ -263,8 +263,9 @@ Voice `i` (0-based) sits at pan `(-1)^(i+1) * (i + 1) / 8`: alternating left and
 at -0.125 and the highest partial at +1 (hard right). The effective pan is that times `spread`.
 Gains are `cos` and `sin` of `pi/4 * (pan + 1)`, evaluated as `(cos t -/+ sin t) / sqrt(2)` with
 `t = pi/4 * pan`, so equal power at any pan and, at pan 0, one expression for both channels:
-spread 0 gives left equal to right bit for bit. Pan gains are recomputed only when the smoothed
-spread changes.
+spread 0 gives left equal to right bit for bit. The pan gains follow the smoothed
+spread once every 32 frames, counted from the last reset, and are recomputed only when it has
+changed.
 
 ### Makeup gain and bound
 

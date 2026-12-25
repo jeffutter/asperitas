@@ -228,20 +228,22 @@ each, played with `captures/ASP-151.14/tracked.txt`:
 
 | Excerpt | Worst block |
 |---|---:|
-| `mandolin_single_note_soft` | 492 us |
-| `mandolin_fast_run` | 571 us |
-| `octave_mandolin_fast_run` | 571 us |
+| `mandolin_single_note_soft` | 498 us |
+| `mandolin_fast_run` | 500 us |
+| `octave_mandolin_fast_run` | 500 us |
 
-Captures and reports: `captures/ASP-163.2/`. All three are within the 600 us worst-block budget of
-decision-001; the fast runs are above the 500 us aimed for, and D-4 (`scree show ASP-163.2`) lists what
-would close that gap, each at the price of a changed output. The `octave_mandolin_fast_run` report
-fails its comparison with the offline render (residual -22.6 dB against a -25 dB limit), with and
-without the cost cuts below (ASP-166).
+Captures and reports: `captures/ASP-167/`. All three are within the 600 us worst-block budget of
+decision-001. The `octave_mandolin_fast_run` report fails its comparison with the offline render
+(residual -22.5 dB against a -25 dB limit), with and without the cost cuts below (ASP-166).
+
+The pan gains follow the smoothed spread once per block, the one cut that changes output samples
+(host renders differ by at most -82 dB, measured when the cut was chosen; goldens pass unchanged).
+The other cuts below took the fast runs to 571 us.
 
 Before those cuts the fast runs took 678 and 679 us, over the block period, and audio stopped
 (`audio_exit=3`); the soft pluck took 594 us.
 
-What keeps the cost down, none of which changes an output sample on the host:
+What else keeps the cost down, none of which changes an output sample on the host:
 
 | Cut | `total` worst block in `costbench`, before and after |
 |---|---|
@@ -256,6 +258,8 @@ it). The callback depends on both CPU caches (`firmware/src/caches.rs`): with bo
 block took 860 us and audio stopped.
 
 ### Audio callback cost by part
+
+Measured before the pan gains moved to once per block, so `bank` and `total` read high.
 
 `bash scripts/cost-bench.sh` (nix dev shell, board with the Daisy bootloader and a probe) flashes
 `costbench` and prints these. The binary's module docs

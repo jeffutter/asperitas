@@ -34,7 +34,8 @@
 //! root nearly centred and the highest partial hard right. The effective pan is that times
 //! `spread`; gains are equal power, `cos` and `sin` of `pi/4 * (pan + 1)`, computed so that pan
 //! 0 gives the identical expression for both channels. Spread 0 therefore gives `L == R`
-//! exactly. `spread` is smoothed.
+//! exactly. `spread` is smoothed, and the pan gains follow it once every [`BLOCK_FRAMES`] frames
+//! counted from the last reset, so the output does not depend on how the frames are chunked.
 //!
 //! # Bound
 //!
@@ -209,6 +210,10 @@ pub struct Resonator {
     /// Smoothed 0..1 gain per voice: 0 for a partial above the pitch ceiling.
     mute: [Smoother; VOICE_COUNT],
     spread: Smoother,
+    /// The spread the pan gains follow, latched when `pan_phase` is 0.
+    held_spread: f32,
+    /// Frames since the last latch, `0..BLOCK_FRAMES`.
+    pan_phase: usize,
     /// The smoothed spread the cached pan gains came from; NaN when stale.
     cached_spread: f32,
     left: [f32; VOICE_COUNT],
@@ -227,6 +232,8 @@ impl Default for Resonator {
             voices: core::array::from_fn(|_| ResonatorVoice::default()),
             mute: core::array::from_fn(|_| Smoother::new(1.0, SMOOTH_MS, 48_000.0)),
             spread: Smoother::new(p.spread, SMOOTH_MS, 48_000.0),
+            held_spread: p.spread,
+            pan_phase: 0,
             cached_spread: f32::NAN,
             left: [0.0; VOICE_COUNT],
             right: [0.0; VOICE_COUNT],
@@ -257,6 +264,7 @@ impl Resonator {
             m.snap();
         }
         self.spread.snap();
+        self.pan_phase = 0;
     }
 
     /// The ring pitch in Hz of voice `i` (0-based) for a root and structure, before the pitch
@@ -295,7 +303,12 @@ impl Resonator {
         for ((frame, excited), spread) in block.iter_mut().zip(&mut excited).zip(&mut spread) {
             let mono = 0.5 * (sanitize(frame[0]) + sanitize(frame[1]));
             *excited = self.excitation.tick([mono, mono])[0];
-            *spread = self.spread.advance();
+            let gliding = self.spread.advance();
+            if self.pan_phase == 0 {
+                self.held_spread = gliding;
+            }
+            self.pan_phase = (self.pan_phase + 1) % BLOCK_FRAMES;
+            *spread = self.held_spread;
             *frame = [0.0, 0.0];
         }
 
@@ -598,6 +611,23 @@ mod tests {
         let mut t = bank(&p);
         let ticked: Vec<Frame> = input.iter().map(|f| t.tick(*f)).collect();
         assert_eq!(block, ticked);
+    }
+
+    /// The pan gains latch on a frame count, so a gliding spread renders the same however the
+    /// frames are chunked.
+    #[test]
+    fn gliding_spread_does_not_depend_on_chunking() {
+        let mut ticked = bank(&params(150.0, 0.6, 0.2, 0.0));
+        let mut chunked = bank(&params(150.0, 0.6, 0.2, 0.0));
+        let mut input = noise(1_000);
+        for b in [&mut ticked, &mut chunked] {
+            b.set_params(&params(150.0, 0.6, 0.2, 1.0));
+        }
+        let want: Vec<Frame> = input.iter().map(|f| ticked.tick(*f)).collect();
+        for chunk in input.chunks_mut(7) {
+            chunked.process_block(chunk);
+        }
+        assert_eq!(input, want);
     }
 
     /// Largest sample-to-sample change of the right channel over 20 ms after a parameter step,
