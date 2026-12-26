@@ -174,7 +174,7 @@ firmware only feeds it decoded events and latches the result. It is covered by h
 | Encoder turn, root tracked | Transposition offset added to the tracked root, whole semitones per detent (one cent while fine-tune is on), cents carry into semitones, clamped to 48 semitones either way; the manual root is kept |
 | Encoder click | Toggles fine-tune |
 | Button 1 | Next excitation preset, wrapping after the last; also recalls that preset's modulation depth and rate |
-| Button 2 tap (released within 500 ms, nothing else done) | Switches the root between manual and tracked (`root_source` 1 and 2), on release; the manual root and the offset are kept across the switch |
+| Button 2 tap (released within 300 ms, nothing else done) | Switches the root between manual and tracked (`root_source` 1 and 2), on release; the manual root and the offset are kept across the switch |
 | Button 2 held + encoder turn | Selects the preset slot, 1 to 4, wrapping |
 | Button 2 held + encoder click, released before 800 ms | Recalls the selected slot |
 | Button 2 held + encoder click, held 800 ms | Saves the controls to the selected slot |
@@ -202,7 +202,7 @@ excitation presets of button 1. The gesture state is `asperitas_pod::preset_gest
 - The save happens once, when the click reaches 800 ms; releasing it then does nothing. Releasing
   button 2 while the click is still down cancels it. A click pressed before button 2 keeps its
   fine-tune action.
-- A hold of 500 ms or more with no turn and no click does nothing.
+- A hold of 300 ms or more with no turn and no click shows the slot and does nothing else.
 - After a recall, structure and damping keep the recalled values until their knob moves more than
   2 % of its travel from where it was at the recall; then the knob takes over. Fine-tune is not
   part of a preset.

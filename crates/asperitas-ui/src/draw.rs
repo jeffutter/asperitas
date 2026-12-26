@@ -1,6 +1,6 @@
 //! Drawing a [`View`], and the widgets the screens are made of.
 
-use crate::ui::{Bar, Home, Note, RootStatus, Value, View};
+use crate::ui::{offset_text, Bar, Home, Note, RootStatus, Value, View};
 use crate::{HEIGHT, WIDTH};
 use asperitas_pod::preset_gesture::PresetOutcome;
 use core::fmt::Write;
@@ -18,6 +18,8 @@ use heapless::String;
 
 const RIGHT: i32 = WIDTH as i32;
 const CENTRE: i32 = RIGHT / 2;
+/// Right edge of right-aligned text, two pixels in from the screen's.
+const TEXT_RIGHT: i32 = RIGHT - 2;
 
 /// Left edge of the home screen's bars and meters; their labels sit to the left of it.
 const HOME_BAR_X: i32 = 34;
@@ -180,21 +182,17 @@ fn draw_home<D: DrawTarget<Color = BinaryColor>>(
     let small = |target: &mut D, label: &str, x: i32, y: i32| {
         text(target, label, Point::new(x, y), &FONT_5X8, Alignment::Left)
     };
-    let mut line = String::<8>::new();
 
     note(target, Point::zero(), home.note)?;
-    let status = match home.root {
-        RootStatus::Manual => "MANUAL",
-        RootStatus::Tracked { offset_cents } => {
-            let _ = write!(line, "{offset_cents:+}c");
-            "TRACKED"
-        }
+    let (status, offset) = match home.root {
+        RootStatus::Manual => ("MANUAL", String::new()),
+        RootStatus::Tracked { offset_cents } => ("TRACKED", offset_text(offset_cents)),
     };
-    let right = |y| Point::new(RIGHT, y);
+    let right = |y| Point::new(TEXT_RIGHT, y);
     text(target, status, right(0), &FONT_6X10, Alignment::Right)?;
-    text(target, &line, right(10), &FONT_6X10, Alignment::Right)?;
+    text(target, &offset, right(10), &FONT_6X10, Alignment::Right)?;
     if home.fine {
-        badge(target, Point::new(44, 11), "FINE")?;
+        badge(target, Point::new(42, 11), "FINE")?;
     }
 
     for (label, y, value) in [("STRUCT", 24, home.structure), ("DAMP", 36, home.damping)] {
@@ -203,6 +201,7 @@ fn draw_home<D: DrawTarget<Color = BinaryColor>>(
         bar(target, area, value)?;
     }
 
+    let mut line = String::<8>::new();
     for (label, number, y) in [("EXC", home.preset, 48), ("SLOT", home.slot, 56)] {
         line.clear();
         let _ = write!(line, "{label:<4} {number}");
@@ -227,17 +226,17 @@ fn draw_value<D: DrawTarget<Color = BinaryColor>>(
         &FONT_6X10,
         Alignment::Center,
     )?;
+    let text_y = if value.fill.is_some() { 18 } else { 26 };
     text(
         target,
         &value.text,
-        Point::new(CENTRE, 18),
+        Point::new(CENTRE, text_y),
         &FONT_10X20,
         Alignment::Center,
     )?;
-    let area = Rectangle::new(Point::new(0, 46), Size::new(WIDTH, 14));
-    let filled = Bar {
-        fill: value.fill,
-        tick: None,
+    let Some(fill) = value.fill else {
+        return Ok(());
     };
-    bar(target, area, filled)
+    let area = Rectangle::new(Point::new(0, 46), Size::new(WIDTH, 14));
+    bar(target, area, Bar { fill, tick: None })
 }

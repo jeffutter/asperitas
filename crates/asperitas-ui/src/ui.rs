@@ -129,8 +129,8 @@ pub struct Home {
 pub struct Value {
     pub label: &'static str,
     pub text: String<12>,
-    /// Filled pixels of the bar.
-    pub fill: u32,
+    /// Filled pixels of the bar. `None` for a choice, which has no amount to show.
+    pub fill: Option<u32>,
 }
 
 /// One full screen. Two equal views are the same picture.
@@ -225,6 +225,19 @@ fn offset_cents(values: &[f32; RESONATOR_KNOB_COUNT]) -> i32 {
     100 * roundf(values[OFFSET_SEMITONES]) as i32 + roundf(values[OFFSET_CENTS]) as i32
 }
 
+/// A transposition in whole semitones, with cents only when there are any: `-12 st`, `-60c` or
+/// `-11st -60c`. Both parts carry the sign.
+pub(crate) fn offset_text(total_cents: i32) -> String<12> {
+    let mut text = String::new();
+    // At most 10 characters within the offset's range.
+    let _ = match (total_cents / 100, total_cents % 100) {
+        (semitones, 0) => write!(text, "{semitones:+} st"),
+        (0, cents) => write!(text, "{cents:+}c"),
+        (semitones, cents) => write!(text, "{semitones:+}st {cents:+}c"),
+    };
+    text
+}
+
 fn tracked(values: &[f32; RESONATOR_KNOB_COUNT]) -> bool {
     values[ROOT_SOURCE] == 2.0
 }
@@ -284,19 +297,23 @@ fn value(values: &[f32; RESONATOR_KNOB_COUNT], index: usize) -> Value {
         }
         ROOT_SOURCE if tracked(values) => write!(text, "TRACKED"),
         ROOT_SOURCE => write!(text, "MANUAL"),
-        OFFSET_SEMITONES | OFFSET_CENTS => write!(text, "{:+}c", offset_cents(values)),
+        OFFSET_SEMITONES | OFFSET_CENTS => {
+            text = offset_text(offset_cents(values));
+            Ok(())
+        }
         // Structure, damping, spread and the two depths.
         _ => write!(text, "{} %", roundf(100.0 * v) as u32),
     };
     let position = match index {
+        PRESET | ROOT_SOURCE => None,
         OFFSET_SEMITONES | OFFSET_CENTS => {
-            0.5 + 0.5 * offset_cents(values) as f32 / OFFSET_LIMIT_CENTS
+            Some(0.5 + 0.5 * offset_cents(values) as f32 / OFFSET_LIMIT_CENTS)
         }
-        _ => RESONATOR_CONTROL_PARAMS[index].to_normalised(v),
+        _ => Some(RESONATOR_CONTROL_PARAMS[index].to_normalised(v)),
     };
     Value {
         label: LABELS[index],
         text,
-        fill: scale(position, WIDE_FILL),
+        fill: position.map(|p| scale(p, WIDE_FILL)),
     }
 }

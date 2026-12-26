@@ -19,12 +19,11 @@ use crate::resonator_surface::{Rgb, BLUE, GREEN, MAGENTA, RED, RGB_OFF, WHITE};
 
 /// Slots the Pod offers.
 pub const POD_SLOTS: u8 = 4;
-/// Button 2 releases sooner than this, with nothing else done, are a tap.
-pub const TAP_LIMIT_TICKS: u32 = 500;
+/// Button 2 released sooner than this, with nothing else done, is a tap. Held this long it shows the
+/// selected slot, so once the slot shows, letting go does nothing.
+pub const TAP_LIMIT_TICKS: u32 = 300;
 /// A click held this long saves; released sooner it recalls.
 pub const SAVE_HOLD_TICKS: u32 = 800;
-/// Button 2 held this long shows the selected slot on LED 2.
-pub const SELECT_SHOW_TICKS: u32 = 300;
 
 /// LED 2 colour of each slot.
 pub const SLOT_COLOURS: [Rgb; POD_SLOTS as usize] = [RED, GREEN, BLUE, WHITE];
@@ -185,13 +184,13 @@ impl PresetGesture {
     }
 
     /// What the gestures have to show, if anything. An outcome wins over the selection, and the
-    /// selection waits for [`SELECT_SHOW_TICKS`] or the first turn or click, so a tap shows nothing.
+    /// selection waits for [`TAP_LIMIT_TICKS`] or the first turn or click, so a tap shows nothing.
     pub fn display(&self) -> Option<PresetDisplay> {
         if let Some((outcome, _)) = self.feedback {
             return Some(PresetDisplay::Result(outcome));
         }
         match &self.hold {
-            Some(hold) if hold.used || hold.ticks >= SELECT_SHOW_TICKS => {
+            Some(hold) if hold.used || hold.ticks >= TAP_LIMIT_TICKS => {
                 Some(PresetDisplay::Selecting)
             }
             _ => None,
@@ -326,7 +325,7 @@ mod tests {
     #[test]
     fn selection_shows_after_the_delay_or_the_first_use() {
         let mut g = held();
-        run(&mut g, SELECT_SHOW_TICKS - 1);
+        run(&mut g, TAP_LIMIT_TICKS - 1);
         assert_eq!(g.led(), None);
         g.tick();
         assert_eq!(g.led(), Some(RED));

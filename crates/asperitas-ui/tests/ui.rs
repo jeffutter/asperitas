@@ -146,6 +146,35 @@ fn a_tap_of_button_two_never_shows_the_slot() {
 }
 
 #[test]
+fn letting_go_once_the_slot_shows_does_nothing() {
+    let mut bench = Bench::new();
+    bench.events(&[Button2Press]);
+    bench.run(300);
+    assert_eq!(bench.view, View::Slot(1));
+    bench.events(&[Button2Release]);
+    bench.run(50);
+    assert_eq!(home(&bench).root, RootStatus::Manual);
+}
+
+#[test]
+fn only_amounts_have_a_bar() {
+    for (name, value, bar) in [
+        ("excitation_preset", 2.0, false),
+        ("root_source", 2.0, false),
+        ("root_offset_semitones", 3.0, true),
+        ("spread", 0.5, true),
+    ] {
+        let mut bench = Bench::new();
+        bench.overrides.push((name, value));
+        bench.run(50);
+        let View::Value(shown) = &bench.view else {
+            panic!("{name}: no overlay");
+        };
+        assert_eq!(shown.fill.is_some(), bar, "{name}");
+    }
+}
+
+#[test]
 fn holding_button_two_shows_the_slot_over_a_value() {
     let mut bench = Bench::new();
     bench.events(&[EncoderDelta(1)]);
@@ -184,7 +213,7 @@ fn host_overrides_show() {
 }
 
 #[test]
-fn the_offset_is_one_control_in_cents() {
+fn the_offset_is_one_control_in_semitones_and_cents() {
     let mut bench = Bench::new();
     bench.events(&[Button2Press, Button2Release, ClickPress, EncoderDelta(60)]);
     bench.run(50 + OVERLAY_MS);
@@ -192,6 +221,15 @@ fn the_offset_is_one_control_in_cents() {
     bench.events(&[EncoderDelta(-120)]);
     bench.run(50);
     assert_eq!(overlay(&bench), ("ROOT OFFSET", "-60c"));
+    bench.events(&[EncoderDelta(-100)]);
+    bench.run(50);
+    assert_eq!(overlay(&bench).1, "-1st -60c");
+    bench.events(&[EncoderDelta(-40)]);
+    bench.run(50);
+    assert_eq!(overlay(&bench).1, "-2 st");
+    bench.events(&[EncoderDelta(100), EncoderDelta(100)]);
+    bench.run(50);
+    assert_eq!(overlay(&bench).1, "+0 st");
 }
 
 #[test]
@@ -205,7 +243,7 @@ fn values_read_in_their_own_units() {
         ("follower_release_ms", 5000.0, "5000 ms"),
         ("walk_rate_hz", 0.01, "0.01 Hz"),
         ("walk_rate_hz", 20.0, "20.00 Hz"),
-        ("root_offset_semitones", -48.0, "-4800c"),
+        ("root_offset_semitones", -48.0, "-48 st"),
     ] {
         let mut bench = Bench::new();
         bench.overrides.push((name, value));
@@ -303,7 +341,7 @@ fn nothing_is_drawn_off_the_screen() {
             cents: -50,
         }),
         root: RootStatus::Tracked {
-            offset_cents: -4800,
+            offset_cents: -4799,
         },
         fine: true,
         structure: Bar {

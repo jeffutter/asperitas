@@ -36,7 +36,7 @@ the `View` to draw, or `None` when the screen already shows it. `draw(&view, &mu
 - **Note and cents**: the root, to the nearest cent (-50 to +49). While tracked it is the effective
   root: the tracker's pitch plus the offset. `--` means there is no root, as before the first audio
   block. A4 is 440 Hz.
-- **`MANUAL`, or `TRACKED`** with its offset in cents.
+- **`MANUAL`, or `TRACKED`** with its offset: `-12 st`, or `-11st -60c` when it has cents.
 - **`FINE`**: the encoder moves cents.
 - **`STRUCT` and `DAMP`**: the values in use. After a recall, a tick marks where the knob is. It goes
   when the knob has moved 2 % and taken over.
@@ -48,7 +48,8 @@ the `View` to draw, or `None` when the screen already shows it. `draw(&view, &mu
 An overlay takes the whole screen. When several apply, the first in this list shows.
 
 1. **Result** of a recall or save, for as long as LED 2 blinks it (0.8 s for a recall, 1 s otherwise).
-2. **Slot**, while button 2 is held: after 300 ms, or at the first turn or click. A tap never shows it.
+2. **Slot**, while button 2 is held: after 300 ms, or at the first turn or click. A shorter press is a tap, which
+   switches the root source and never shows the slot; once the slot shows, letting go does nothing.
 3. **Value**, for 1 s after a control last changed.
 
 | Recalled | Saved | Failed |
@@ -75,9 +76,9 @@ Rules for the value overlay:
 - When several controls change at once, the first in the
   [controls table](resonator.md#controls) shows. Button 1 changes the preset and its modulation, and
   shows the preset.
-- The semitone and cent offsets are one control, in cents.
+- The semitone and cent offsets are one control, shown as on the home screen.
 - The bar is the control's position in its range, with its taper; the middle is no offset for the root
-  offset.
+  offset. The excitation preset and the root source are choices, so they have no bar.
 - Changes made while a result or the slot is up open nothing afterwards.
 - The first snapshot after boot opens nothing.
 
