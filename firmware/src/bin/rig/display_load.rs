@@ -8,9 +8,20 @@
 //! rig: display frames=20 draw_us mean=.. max=.. flush_us mean=.. max=..
 //! ```
 //!
-//! Fewer than 20 frames means thread mode could not keep up. The times include the audio callback's
+//! 20 frames is what the default period gives; fewer means thread mode could not keep up. The times include the audio callback's
 //! preemption, so the lines from before the host selects an effect, while the callback is in bypass, are
 //! the nearly undisturbed ones.
+//!
+//! # Period
+//!
+//! 50 ms, `main`'s snapshot period, unless `ASP_RIG_DISPLAY_PERIOD_MS` says otherwise at build time. 50 ms
+//! is exactly 75 audio blocks, so every frame of a run meets the callback in the same phase, and
+//! repeating the run repeats the phase. Such runs can miss the worst case. Two other periods cover it:
+//!
+//! - 5 ms is 7.5 blocks and about as fast as frames go out while the resonator runs, so nearly every
+//!   block meets a frame.
+//! - 60000 ms draws nothing during a session. It is the reference for the other two, because its code is
+//!   laid out the same, while a build without `display` is laid out differently.
 
 use asperitas_dsp::ResonatorControls;
 use asperitas_firmware::audio::TimeBase;
@@ -20,9 +31,20 @@ use asperitas_pod::resonator_surface::ResonatorSurface;
 use asperitas_ui::{Meters, UiSnapshot};
 use embassy_time::{Duration, Ticker};
 
-/// `main`'s snapshot period.
-const PERIOD: Duration = Duration::from_millis(50);
-const FRAMES_PER_REPORT: u32 = 20;
+const PERIOD_MS: u32 = match option_env!("ASP_RIG_DISPLAY_PERIOD_MS") {
+    Some(text) => match u32::from_str_radix(text, 10) {
+        Ok(ms) if ms > 0 => ms,
+        _ => panic!("ASP_RIG_DISPLAY_PERIOD_MS must be a whole number of milliseconds above 0"),
+    },
+    None => 50,
+};
+const PERIOD: Duration = Duration::from_millis(PERIOD_MS as u64);
+/// About one report a second.
+const TICKS_PER_REPORT: u32 = if PERIOD_MS < 1000 {
+    1000 / PERIOD_MS
+} else {
+    1
+};
 
 /// Signal a changed snapshot every [`PERIOD`] and report the frame times. Never returns.
 #[embassy_executor::task]
@@ -57,7 +79,7 @@ pub(crate) async fn display_load_task(time_base: TimeBase) {
         ));
         tick = tick.wrapping_add(1);
 
-        if tick.is_multiple_of(FRAMES_PER_REPORT) {
+        if tick.is_multiple_of(TICKS_PER_REPORT) {
             let times = display::take_frame_times();
             let mean = |sum: u32| us(sum / times.frames.max(1));
             info!(
