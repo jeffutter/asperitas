@@ -1,0 +1,19 @@
+[package]
+name = "asperitas-ui"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+asperitas-dsp = { path = "../asperitas-dsp" }
+asperitas-pod = { path = "../asperitas-pod" }
+embedded-graphics = { version = "0.8", default-features = false }
+heapless = "0.9"
+libm = "0.2"
+
+[dev-dependencies]
+# PNG output and image comparison on the host. Default features off: no SDL window.
+embedded-graphics-simulator = { version = "0.8", default-features = false }
+
+# Inherit the workspace rustdoc denies (see root Cargo.toml).
+[lints]
+workspace = true

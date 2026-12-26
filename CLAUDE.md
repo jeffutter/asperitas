@@ -14,6 +14,8 @@ Crates (root workspace, `crates/`):
 - `asperitas-replay` - replay staging core shared by firmware and host.
 - `asperitas-logging` - device logging runtime, USB console, panic handling, LEDs.
 - `asperitas-pod` - Pod control drivers.
+- `asperitas-ui` - `no_std` screens and UI state for the Pod's OLED (see
+  [docs/reference/display.md](docs/reference/display.md)).
 - `asperitas-measure` - host loopback analysis.
 - `asperitas-rig` - host capture engine (see the rig doc below).
 - `asperitas-host` - host tooling for the wire protocol.

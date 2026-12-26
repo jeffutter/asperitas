@@ -1,0 +1,243 @@
+//! Drawing a [`View`], and the widgets the screens are made of.
+
+use crate::ui::{Bar, Home, Note, RootStatus, Value, View};
+use crate::{HEIGHT, WIDTH};
+use asperitas_pod::preset_gesture::PresetOutcome;
+use core::fmt::Write;
+use embedded_graphics::{
+    mono_font::{
+        ascii::{FONT_10X20, FONT_5X8, FONT_6X10},
+        MonoFont, MonoTextStyle,
+    },
+    pixelcolor::BinaryColor,
+    prelude::*,
+    primitives::{PrimitiveStyle, Rectangle},
+    text::{Alignment, Baseline, Text, TextStyleBuilder},
+};
+use heapless::String;
+
+const RIGHT: i32 = WIDTH as i32;
+const CENTRE: i32 = RIGHT / 2;
+
+/// Left edge of the home screen's bars and meters; their labels sit to the left of it.
+const HOME_BAR_X: i32 = 34;
+const HOME_METER_X: i32 = 56;
+/// Inside width of a home screen bar, between its two border pixels.
+pub(crate) const BAR_FILL: u32 = WIDTH - HOME_BAR_X as u32 - 2;
+/// Width of a home screen meter.
+pub(crate) const METER_FILL: u32 = WIDTH - HOME_METER_X as u32;
+/// Inside width of the value overlay's bar.
+pub(crate) const WIDE_FILL: u32 = WIDTH - 2;
+
+/// Lit pixels of a meter segment, and the segment's pitch.
+const SEGMENT: (u32, u32) = (3, 4);
+
+fn text<D: DrawTarget<Color = BinaryColor>>(
+    target: &mut D,
+    text: &str,
+    at: Point,
+    font: &'static MonoFont<'static>,
+    alignment: Alignment,
+) -> Result<(), D::Error> {
+    let style = TextStyleBuilder::new()
+        .baseline(Baseline::Top)
+        .alignment(alignment)
+        .build();
+    Text::with_text_style(text, at, MonoTextStyle::new(font, BinaryColor::On), style)
+        .draw(target)
+        .map(|_| ())
+}
+
+fn fill<D: DrawTarget<Color = BinaryColor>>(
+    target: &mut D,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+) -> Result<(), D::Error> {
+    target.fill_solid(
+        &Rectangle::new(Point::new(x, y), Size::new(width, height)),
+        BinaryColor::On,
+    )
+}
+
+/// An outlined bar in `area` for a control's setting. The tick is a line through the bar that stands
+/// out two pixels above and below it.
+pub fn bar<D: DrawTarget<Color = BinaryColor>>(
+    target: &mut D,
+    area: Rectangle,
+    bar: Bar,
+) -> Result<(), D::Error> {
+    area.into_styled(PrimitiveStyle::with_stroke(BinaryColor::On, 1))
+        .draw(target)?;
+    let Point { x, y } = area.top_left;
+    fill(target, x + 1, y + 1, bar.fill, area.size.height - 2)?;
+    if let Some(tick) = bar.tick {
+        fill(target, x + 1 + tick as i32, y - 2, 1, area.size.height + 4)?;
+    }
+    Ok(())
+}
+
+/// A level meter in `area`: segments up to `level` pixels, over a base line that marks the full
+/// range.
+pub fn meter<D: DrawTarget<Color = BinaryColor>>(
+    target: &mut D,
+    area: Rectangle,
+    level: u32,
+) -> Result<(), D::Error> {
+    let Point { x, y } = area.top_left;
+    let (lit, pitch) = SEGMENT;
+    fill(
+        target,
+        x,
+        y + area.size.height as i32 - 1,
+        area.size.width,
+        1,
+    )?;
+    for start in (0..level).step_by(pitch as usize) {
+        let width = lit.min(level - start);
+        fill(target, x + start as i32, y, width, area.size.height)?;
+    }
+    Ok(())
+}
+
+/// Small dark text on a lit box whose top left corner is `at`. Nine pixels high.
+pub fn badge<D: DrawTarget<Color = BinaryColor>>(
+    target: &mut D,
+    at: Point,
+    text: &str,
+) -> Result<(), D::Error> {
+    let font = &FONT_5X8;
+    let width = text.len() as u32 * font.character_size.width + 3;
+    fill(target, at.x, at.y, width, 9)?;
+    Text::with_baseline(
+        text,
+        at + Point::new(2, 1),
+        MonoTextStyle::new(font, BinaryColor::Off),
+        Baseline::Top,
+    )
+    .draw(target)
+    .map(|_| ())
+}
+
+/// A note name in large type with its cents beside it, or `--` for no note. At most 66 by 20 pixels.
+pub fn note<D: DrawTarget<Color = BinaryColor>>(
+    target: &mut D,
+    at: Point,
+    note: Option<Note>,
+) -> Result<(), D::Error> {
+    let Some(note) = note else {
+        return text(target, "--", at, &FONT_10X20, Alignment::Left);
+    };
+    let name = note.name();
+    text(target, &name, at, &FONT_10X20, Alignment::Left)?;
+    let mut cents = String::<4>::new();
+    let _ = write!(cents, "{:+}c", note.cents);
+    let x = name.len() as i32 * FONT_10X20.character_size.width as i32;
+    text(
+        target,
+        &cents,
+        at + Point::new(x + 2, 0),
+        &FONT_6X10,
+        Alignment::Left,
+    )
+}
+
+/// Clear `target` and draw `view` on it. The target is [`WIDTH`] by [`HEIGHT`] pixels.
+pub fn draw<D: DrawTarget<Color = BinaryColor>>(
+    view: &View,
+    target: &mut D,
+) -> Result<(), D::Error> {
+    target.clear(BinaryColor::Off)?;
+    match view {
+        View::Home(home) => draw_home(home, target),
+        View::Value(value) => draw_value(value, target),
+        View::Slot(slot) => {
+            let mut title = String::<8>::new();
+            let _ = write!(title, "SLOT {slot}");
+            let centre = |y| Point::new(CENTRE, y);
+            text(target, &title, centre(3), &FONT_10X20, Alignment::Center)?;
+            let (font, middle) = (&FONT_6X10, Alignment::Center);
+            text(target, "click: recall", centre(34), font, middle)?;
+            text(target, "hold: save", centre(48), font, middle)
+        }
+        View::Result(outcome) => {
+            let word = match outcome {
+                PresetOutcome::Recalled => "RECALLED",
+                PresetOutcome::Saved => "SAVED",
+                PresetOutcome::Failed => "FAILED",
+            };
+            let at = Point::new(CENTRE, (HEIGHT as i32 - 20) / 2);
+            text(target, word, at, &FONT_10X20, Alignment::Center)
+        }
+    }
+}
+
+fn draw_home<D: DrawTarget<Color = BinaryColor>>(
+    home: &Home,
+    target: &mut D,
+) -> Result<(), D::Error> {
+    let small = |target: &mut D, label: &str, x: i32, y: i32| {
+        text(target, label, Point::new(x, y), &FONT_5X8, Alignment::Left)
+    };
+    let mut line = String::<8>::new();
+
+    note(target, Point::zero(), home.note)?;
+    let status = match home.root {
+        RootStatus::Manual => "MANUAL",
+        RootStatus::Tracked { offset_cents } => {
+            let _ = write!(line, "{offset_cents:+}c");
+            "TRACKED"
+        }
+    };
+    let right = |y| Point::new(RIGHT, y);
+    text(target, status, right(0), &FONT_6X10, Alignment::Right)?;
+    text(target, &line, right(10), &FONT_6X10, Alignment::Right)?;
+    if home.fine {
+        badge(target, Point::new(44, 11), "FINE")?;
+    }
+
+    for (label, y, value) in [("STRUCT", 24, home.structure), ("DAMP", 36, home.damping)] {
+        small(target, label, 0, y)?;
+        let area = Rectangle::new(Point::new(HOME_BAR_X, y), Size::new(BAR_FILL + 2, 7));
+        bar(target, area, value)?;
+    }
+
+    for (label, number, y) in [("EXC", home.preset, 48), ("SLOT", home.slot, 56)] {
+        line.clear();
+        let _ = write!(line, "{label:<4} {number}");
+        small(target, &line, 0, y)?;
+    }
+    for (label, y, level) in [("IN", 48, home.input), ("FOL", 56, home.follower)] {
+        small(target, label, HOME_METER_X - 17, y)?;
+        let area = Rectangle::new(Point::new(HOME_METER_X, y), Size::new(METER_FILL, 7));
+        meter(target, area, level)?;
+    }
+    Ok(())
+}
+
+fn draw_value<D: DrawTarget<Color = BinaryColor>>(
+    value: &Value,
+    target: &mut D,
+) -> Result<(), D::Error> {
+    text(
+        target,
+        value.label,
+        Point::new(CENTRE, 2),
+        &FONT_6X10,
+        Alignment::Center,
+    )?;
+    text(
+        target,
+        &value.text,
+        Point::new(CENTRE, 18),
+        &FONT_10X20,
+        Alignment::Center,
+    )?;
+    let area = Rectangle::new(Point::new(0, 46), Size::new(WIDTH, 14));
+    let filled = Bar {
+        fill: value.fill,
+        tick: None,
+    };
+    bar(target, area, filled)
+}

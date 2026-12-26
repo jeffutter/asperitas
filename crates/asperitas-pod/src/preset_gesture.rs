@@ -62,6 +62,15 @@ impl PresetOutcome {
     }
 }
 
+/// What the gestures have to show, on LED 2 and on a screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresetDisplay {
+    /// Button 2 is held and the slot is being chosen.
+    Selecting,
+    /// How the last request ended, for the length of its LED blinks.
+    Result(PresetOutcome),
+}
+
 /// What an event means to the rest of the surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Routed {
@@ -170,22 +179,41 @@ impl PresetGesture {
         self.feedback = Some((outcome, 0));
     }
 
+    /// The selected slot, counted from 0.
+    pub fn slot(&self) -> u8 {
+        self.slot
+    }
+
+    /// What the gestures have to show, if anything. An outcome wins over the selection, and the
+    /// selection waits for [`SELECT_SHOW_TICKS`] or the first turn or click, so a tap shows nothing.
+    pub fn display(&self) -> Option<PresetDisplay> {
+        if let Some((outcome, _)) = self.feedback {
+            return Some(PresetDisplay::Result(outcome));
+        }
+        match &self.hold {
+            Some(hold) if hold.used || hold.ticks >= SELECT_SHOW_TICKS => {
+                Some(PresetDisplay::Selecting)
+            }
+            _ => None,
+        }
+    }
+
     /// What LED 2 shows instead of its meter: the outcome's blinks, or the selected slot's colour
     /// while button 2 is held. `None` leaves LED 2 to the meter.
     pub fn led(&self) -> Option<Rgb> {
         let slot_colour = SLOT_COLOURS[usize::from(self.slot)];
-        if let Some((outcome, age)) = self.feedback {
-            let colour = match outcome {
-                PresetOutcome::Failed => FAILED_COLOUR,
-                _ => slot_colour,
-            };
-            // Dark first, so the blinks stand apart from the steady selection colour.
-            let lit = (age / outcome.blink().0) % 2 == 1;
-            return Some(if lit { colour } else { RGB_OFF });
-        }
-        match &self.hold {
-            Some(hold) if hold.used || hold.ticks >= SELECT_SHOW_TICKS => Some(slot_colour),
-            _ => None,
+        match self.display()? {
+            PresetDisplay::Selecting => Some(slot_colour),
+            PresetDisplay::Result(outcome) => {
+                let colour = match outcome {
+                    PresetOutcome::Failed => FAILED_COLOUR,
+                    _ => slot_colour,
+                };
+                let age = self.feedback.map_or(0, |(_, age)| age);
+                // Dark first, so the blinks stand apart from the steady selection colour.
+                let lit = (age / outcome.blink().0) % 2 == 1;
+                Some(if lit { colour } else { RGB_OFF })
+            }
         }
     }
 }

@@ -20,7 +20,7 @@
 //! until their knob moves more than [`PICKUP_DISTANCE`] from where it was at the recall.
 
 use crate::encoder::ControlEvent;
-use crate::preset_gesture::{PresetGesture, PresetOutcome, PresetRequest, Routed};
+use crate::preset_gesture::{PresetDisplay, PresetGesture, PresetOutcome, PresetRequest, Routed};
 use asperitas_dsp::{
     ResonatorControls, EXCITATION_PRESETS, RESONATOR_CONTROL_PARAMS, RESONATOR_KNOB_COUNT,
 };
@@ -359,6 +359,21 @@ impl ResonatorSurface {
     /// What LED 2 shows for the preset gestures, if anything.
     pub fn preset_led(&self) -> Option<Rgb> {
         self.gesture.led()
+    }
+
+    /// The selected preset slot, counted from 0.
+    pub fn preset_slot(&self) -> u8 {
+        self.gesture.slot()
+    }
+
+    /// What a screen shows for the preset gestures, if anything.
+    pub fn preset_display(&self) -> Option<PresetDisplay> {
+        self.gesture.display()
+    }
+
+    /// Whether a recalled value still stands in for each knob, as of the last [`Self::positions`].
+    pub fn held_knobs(&self) -> [bool; 2] {
+        self.pickup.map(|p| p.is_some())
     }
 
     /// All control positions for the two knob readings: structure and damping from the
@@ -838,6 +853,21 @@ mod tests {
         assert_eq!(s.positions(over)[DAMPING], want.positions[DAMPING]);
         // Once taken over, coming back does not restore the recalled value.
         assert_eq!(s.positions(KNOBS)[STRUCTURE], KNOBS[0]);
+    }
+
+    #[test]
+    fn a_recall_holds_both_knobs_until_each_moves() {
+        let mut s = ResonatorSurface::default();
+        s.positions(KNOBS);
+        assert_eq!(s.held_knobs(), [false, false]);
+        s.recall(&stored());
+        assert_eq!(s.held_knobs(), [true, true]);
+        s.positions([KNOBS[0] + 0.019, KNOBS[1]]);
+        assert_eq!(s.held_knobs(), [true, true]);
+        s.positions([KNOBS[0] + 0.021, KNOBS[1]]);
+        assert_eq!(s.held_knobs(), [false, true]);
+        s.positions([KNOBS[0], KNOBS[1] - 0.021]);
+        assert_eq!(s.held_knobs(), [false, false]);
     }
 
     #[test]
