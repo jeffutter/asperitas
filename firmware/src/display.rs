@@ -30,6 +30,8 @@
 
 use asperitas_logging::error;
 use asperitas_ui::{Ui, UiSnapshot};
+use core::sync::atomic::{AtomicU32, Ordering};
+use cortex_m::peripheral::DWT;
 use daisy_embassy::hal::gpio::{Level, Output, Speed};
 use daisy_embassy::hal::peripherals::SPI1;
 use daisy_embassy::hal::spi::{Config, Spi};
@@ -52,6 +54,67 @@ const BIT_RATE: Hertz = Hertz(6_000_000);
 
 /// Time between an error and the next attempt to start the panel.
 const RETRY_DELAY: Duration = Duration::from_secs(1);
+
+/// Time spent in one part of the frames, in core cycles.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Cycles {
+    pub sum: u32,
+    pub max: u32,
+}
+
+/// What drawing and sending frames took.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FrameTimes {
+    pub frames: u32,
+    /// Clearing the frame buffer and drawing the screen in it.
+    pub draw: Cycles,
+    /// Sending the buffer to the panel.
+    pub flush: Cycles,
+}
+
+struct CycleStats {
+    sum: AtomicU32,
+    max: AtomicU32,
+}
+
+impl CycleStats {
+    const fn new() -> Self {
+        Self {
+            sum: AtomicU32::new(0),
+            max: AtomicU32::new(0),
+        }
+    }
+
+    fn add(&self, cycles: u32) {
+        self.sum.fetch_add(cycles, Ordering::Relaxed);
+        self.max.fetch_max(cycles, Ordering::Relaxed);
+    }
+
+    fn take(&self) -> Cycles {
+        Cycles {
+            sum: self.sum.swap(0, Ordering::Relaxed),
+            max: self.max.swap(0, Ordering::Relaxed),
+        }
+    }
+}
+
+static FRAMES: AtomicU32 = AtomicU32::new(0);
+static DRAW: CycleStats = CycleStats::new();
+static FLUSH: CycleStats = CycleStats::new();
+
+/// The frame times since the last call. Call it from thread mode, where the display task runs, so it
+/// never lands inside a frame.
+///
+/// The times are wall time: they include every interrupt that preempted the frame, audio above all.
+/// They are zero unless the binary has started the DWT cycle counter, and the sums wrap after about
+/// 9 s of drawing or sending.
+pub fn take_frame_times() -> FrameTimes {
+    FrameTimes {
+        frames: FRAMES.swap(0, Ordering::Relaxed),
+        draw: DRAW.take(),
+        flush: FLUSH.take(),
+    }
+}
 
 /// SPI1 and the Seed pins the panel is wired to, named by the panel's pins. The table with the Pod
 /// header names is in `docs/reference/daisy-pod.md`.
@@ -123,9 +186,15 @@ async fn run_panel(
     loop {
         let snapshot = SNAPSHOT.wait().await;
         if let Some(view) = ui.update(&snapshot, Instant::now().as_millis()) {
+            let start = DWT::cycle_count();
             panel.clear_buffer();
             asperitas_ui::draw(view, &mut panel)?;
+            let drawn = DWT::cycle_count();
             panel.flush()?;
+            let sent = DWT::cycle_count();
+            DRAW.add(drawn.wrapping_sub(start));
+            FLUSH.add(sent.wrapping_sub(drawn));
+            FRAMES.fetch_add(1, Ordering::Relaxed);
             *failing = false;
         }
     }

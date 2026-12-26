@@ -31,6 +31,8 @@
 
 include!(concat!(env!("OUT_DIR"), "/asp_pro.inc")); // cfg provenance note, see build.rs
 
+#[cfg(feature = "display")]
+mod display_load;
 mod dump;
 #[cfg(feature = "stim-excerpt")]
 mod excerpt_play;
@@ -127,7 +129,8 @@ pub(crate) fn emit_console(_body: &[u8]) {}
 /// joined inside it), and so they collapse onto that task's single slot. Overflow does not panic:
 /// `queue_generic.rs` evicts the furthest-out timer and wakes it early, so a blown budget shows up
 /// as a mistimed `CAPSTAT` rather than an error. Count a new timer against the six above, and a
-/// new *task* with a timer against the eight.
+/// new *task* with a timer against the eight. The `display` feature adds two such tasks, the display
+/// (its retry delay) and its load's ticker, so that build holds three slots.
 ///
 /// The audio task takes none of them: after `start_callback` is awaited there is nothing left to
 /// await, which is the requirement rather than an observation. A task that awaited between blocks
@@ -263,7 +266,7 @@ fn boot_halt() -> ! {
 // ---------------------------------------------------------------------------
 
 #[embassy_executor::main]
-async fn main(_spawner: Spawner) {
+async fn main(#[cfg_attr(not(feature = "display"), allow(unused_variables))] spawner: Spawner) {
     // First, before anything clears `RCC_RSR`, so `CTL RSN` has an answer.
     asperitas_firmware::host_control::capture_reset_reason();
     // Claim the core peripherals BEFORE `hal::init`, so that whatever else in the stack wants
@@ -283,6 +286,8 @@ async fn main(_spawner: Spawner) {
     // The flash's DMA channel, taken before the macro: `new_daisy_board!` moves the fields it uses
     // out of `p` and leaves `MDMA_CH0` behind, but `p` is gone from view after this line.
     let flash_dma = p.MDMA_CH0;
+    #[cfg(feature = "display")]
+    let display_spi = p.SPI1;
 
     let board: DaisyBoard<'_> = new_daisy_board!(p);
 
@@ -409,9 +414,30 @@ async fn main(_spawner: Spawner) {
         NVIC::get_priority(interrupt::MDMA),
     );
 
+    // After audio, because the panel reset busy-waits for about 11 ms.
+    #[cfg(feature = "display")]
+    {
+        use asperitas_firmware::display;
+        spawner.spawn(
+            display::display_task(display::Wiring {
+                spi: display_spi,
+                cs: board.pins.d7,
+                clock: board.pins.d8,
+                dc: board.pins.d9,
+                data: board.pins.d10,
+                reset: board.pins.d11,
+            })
+            .expect("failed to spawn display task"),
+        );
+        spawner.spawn(
+            display_load::display_load_task(time_base).expect("failed to spawn display load"),
+        );
+    }
+
     // Thread mode is left to what must not run at audio priority: the console drain, which is also
     // the reporting task that paces `STATUS`, the boot LED, `CAPSTAT`, the capture timeline with
-    // its dump, and the excerpt installer. None of them has a deadline.
+    // its dump, the excerpt installer, and under `display` the display with its load. None of them has a
+    // deadline.
     //
     // The inbound reader is switched on here and only here, before `run()` is first polled: rig is
     // the one binary with a consumer for it, and every other binary keeps EP OUT unread.

@@ -46,6 +46,7 @@ bootloaded   0    seed3,resonator,display               -         -             
 bootloaded   0    seed3,stim-ess                        -         -                           rig                     build,grade,clippy
 bootloaded   0    seed3,stim-pulse                      -         -                           rig                     build,grade,clippy
 bootloaded   0    seed3,stim-excerpt                    -         -                           rig                     build,grade,clippy,replay
+bootloaded   0    seed3,stim-excerpt,display            -         -                           rig                     build,grade,clippy,replay
 bootloaded   0    seed3,unsmoothed-params               -         -                           rig                     build,grade
 bootloaded   1    seed3,log-defmt,stim-excerpt          slot13    ASP_RIG_EXCERPT_SLOT=13     rig                     build,grade,clippy
 bootloaded   0    seed3,stim-excerpt,unsmoothed-params  slot13    ASP_RIG_EXCERPT_SLOT=13     rig                     build,grade
