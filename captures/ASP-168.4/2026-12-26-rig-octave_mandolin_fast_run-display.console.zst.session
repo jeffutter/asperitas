@@ -1,0 +1,14 @@
+asperitas-session v1
+fx_f=2
+fx_v=0
+mode=automation
+from=0
+to=0
+duration_s=0
+start_after_arm_s=0
+snaps=
+snap_level=0
+automation_crc32=ede20015
+automation=0 root_source=2 root_hz=110 follower_depth=0.6 walk_depth=0.5 walk_rate_hz=2\n
+arm_t_ms=2309
+first_set_t_ms=1212

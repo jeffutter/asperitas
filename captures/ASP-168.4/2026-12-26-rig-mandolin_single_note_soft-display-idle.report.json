@@ -1,0 +1,26 @@
+{
+  "attach_prefix_bytes": 110,
+  "automation": "0 root_source=2 root_hz=110 follower_depth=0.6 walk_depth=0.5 walk_rate_hz=2\n",
+  "capture": "captures/ASP-168.4/2026-12-26-rig-mandolin_single_note_soft-display-idle.console.zst",
+  "comparison": {
+    "dc_lsb": -0.4698662412413585,
+    "delay_samples": 81,
+    "gain_deviation_db": 0.001875891285791742,
+    "loop_gain_db": -0.40812410871420823,
+    "reference_peak_lsb": 1907.61826689167,
+    "reference_rms_lsb": 293.6396555114756,
+    "residual_peak_at": 13791,
+    "residual_peak_db": -32.66354253781641,
+    "residual_peak_lsb": 44.39298474121566,
+    "residual_rms_db": -33.958750128099865,
+    "residual_rms_lsb": 5.886771782776454,
+    "samples": 144000
+  },
+  "excerpt": "audio/instruments/mandolin_single_note_soft.wav",
+  "failures": [],
+  "fx": {
+    "code": 2,
+    "knobs": []
+  },
+  "pass": true
+}

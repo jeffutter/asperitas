@@ -263,8 +263,8 @@ display.
 `cd firmware && make build BINARY=main FEATURES="seed3 resonator display" LAYOUT=bootloaded`
 (185,292 bytes against 491,520; 159,425 without the display).
 
-**This compiles and passes the lints, but has not run on a board or a panel.** The firmware cannot tell
-whether a panel is connected, because the panel never answers.
+**The display task has run on a board (in `rig`, below), but never with a panel, and `main` with the display
+has not run at all.** The firmware cannot tell whether a panel is connected, because the panel never answers.
 
 All pins are on the Pod's `P2` header:
 
@@ -285,6 +285,18 @@ All pins are on the Pod's `P2` header:
   carries the panel's supply current.
 - **After an SPI error** the firmware logs one line, then resets and restarts the panel every second
   until a screen gets through.
+
+Time for one frame of the home screen, measured on the board with no panel connected (`rig` with the
+display load at the default 50 ms period, all three excerpts of
+[the callback measurement](#audio-callback-cost-with-the-display)):
+
+| Step | Effect in bypass, mean | Resonator running, highest 1 s mean | Resonator running, longest frame |
+|---|---:|---:|---:|
+| Draw into the buffer | 0.29 to 0.31 ms | 0.84 ms | 1.33 ms |
+| Send 1024 bytes | 1.39 ms | 4.25 ms | 5.21 ms |
+
+The frame itself costs the same in each column. The rest is audio preempting it. Every period got its
+frame: 20 a second.
 
 What the screens show is in [display.md](display.md).
 
@@ -326,6 +338,33 @@ What else keeps the cost down, none of which changes an output sample on the hos
 (`main` hands them over every block; `rig` only when they change, and `costbench`'s `total` excludes
 it). The callback depends on both CPU caches (`firmware/src/caches.rs`): with both off the first
 block took 860 us and audio stopped.
+
+### Audio callback cost with the display
+
+**The display adds at most 5 us to the worst block.** It stays under 500 us of the 600 us budget, with no
+overrun. Measured on the board as above, with `rig` running the display task on a home screen that changes
+every period ([asperitas-rig.md](asperitas-rig.md#display-load)). Worst block in us, lowest to highest over
+all runs:
+
+| Excerpt | Without `display` (3 runs) | Idle (5 runs) | Frame every 50 ms (7 runs) | Frame every 5 ms (5 runs) |
+|---|---:|---:|---:|---:|
+| `mandolin_single_note_soft` | 494 | 487 to 491 | 487 to 488 | 488 to 492 |
+| `mandolin_fast_run` | 494 | 488 to 491 | 489 | 489 to 493 |
+| `octave_mandolin_fast_run` | 495 | 489 to 492 | 489 to 490 | 493 to 496 |
+
+- **Idle** is the display build with nothing drawn. Compare the loads with it, not with the build without
+  `display`: that one is a few us slower with less work, probably because its code is laid out
+  differently. Two builds of the same source also differed by 3 us.
+- **50 ms** is `main`'s period. It is exactly 75 audio blocks, so every run draws in the same phase and
+  could miss the worst case. **5 ms** keeps the display busy during most blocks, which covers that gap.
+- Every run delivered 30 of 30 blocks with `overrun=0`, `audio_exit=0` and `underruns=0`, and every
+  committed capture passes `asperitas-measure analyze`.
+
+One capture per cell, with its report, is in `captures/ASP-168.4/` (`-baseline`, `-display-idle`,
+`-display`, `-display-5ms`). The baselines are from commit 80adbc8, the others from 88d1aaf.
+
+Not covered: `rig` has no control task, so controls, display and audio together in `main` are not
+measured. Only the home screen was drawn.
 
 ### Audio callback cost by part
 
@@ -436,7 +475,7 @@ Durable facts from a bench listening session; the full record is in
   build's knob poll stays in thread mode.
 - **The display task runs in thread mode**, with the USB console, host control and the LED blink. It
   starts after audio and the control task. Drawing and sending a frame blocks the rest of thread mode
-  (about 1.4 ms on the bus, calculated), but not the controls or audio, which preempt it.
+  (about 1.7 ms, and up to 6.5 ms while the resonator preempts it), but not the controls or audio, which preempt it.
 - **Do not attach a probe while listening.** Attaching halts the core and overruns the SAI ring.
 - **Seat plugs fully**; a half-inserted input cable gave odd output-jack behaviour.
 - **Judge a low-pass on broadband material**, not a sine.

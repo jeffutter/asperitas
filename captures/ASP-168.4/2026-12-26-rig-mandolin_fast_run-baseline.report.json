@@ -1,0 +1,26 @@
+{
+  "attach_prefix_bytes": 113,
+  "automation": "0 root_source=2 root_hz=110 follower_depth=0.6 walk_depth=0.5 walk_rate_hz=2\n",
+  "capture": "captures/ASP-168.4/2026-12-26-rig-mandolin_fast_run-baseline.console.zst",
+  "comparison": {
+    "dc_lsb": -0.47954395620547,
+    "delay_samples": 81,
+    "gain_deviation_db": 0.002451626439264498,
+    "loop_gain_db": -0.4075483735607355,
+    "reference_peak_lsb": 799.2851943593147,
+    "reference_rms_lsb": 252.699957896301,
+    "residual_peak_at": 57915,
+    "residual_peak_db": -36.87592878604811,
+    "residual_peak_lsb": 11.45263260662802,
+    "residual_rms_db": -40.99783540124197,
+    "residual_rms_lsb": 2.2527520807526167,
+    "samples": 103878
+  },
+  "excerpt": "audio/instruments/mandolin_fast_run.wav",
+  "failures": [],
+  "fx": {
+    "code": 2,
+    "knobs": []
+  },
+  "pass": true
+}

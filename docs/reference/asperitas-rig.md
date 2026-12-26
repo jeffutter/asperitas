@@ -540,6 +540,28 @@ the cable. A slot that is blank or holds no valid header makes `rig` send
 `EXCPLAYFAIL proto=1 slot=<n> why=<empty|invalid>`, show red and start no audio. An excerpt install is refused
 until the pass completes. Needs the bootloaded layout (`make flash LAYOUT=bootloaded`); The committed excerpt captures under `captures/ASP-38.9/` are the evidence.
 
+### Display load
+
+Adding `display` to a bootloaded build makes `rig` run the Pod's display task on a home screen that changes
+every period, to measure what the display costs the audio callback. No panel is needed. Once a second it logs
+
+```
+rig: display frames=20 draw_us mean=314 max=324 flush_us mean=1389 max=1396
+```
+
+The times include preemption by the audio callback. The lines before the host selects an effect are close
+to undisturbed.
+
+`ASP_RIG_DISPLAY_PERIOD_MS=<n>` sets the period at build time (default 50, as in `main`). Use 5 for a load
+that keeps the display busy during most audio blocks, and 60000 for the same code drawing nothing, which is the build to
+compare the other two with. The reasons are in the module docs of `firmware/src/bin/rig/display_load.rs`,
+and the results in [daisy-pod.md](daisy-pod.md#audio-callback-cost-with-the-display).
+
+```bash
+ASP_RIG_DISPLAY_PERIOD_MS=5 ASP_RIG_EXCERPT_SLOT=0 ASP_RIG_CAPTURE_SECONDS=10 \
+  make flash-all BINARY=rig LAYOUT=bootloaded FEATURES="seed3 stim-excerpt display"
+```
+
 ### Installing an excerpt
 
 An excerpt is mono 48 kHz 16-bit WAV (the corpus in `audio/instruments/` already is). Flash the

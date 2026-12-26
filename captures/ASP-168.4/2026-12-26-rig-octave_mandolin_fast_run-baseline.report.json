@@ -1,0 +1,26 @@
+{
+  "attach_prefix_bytes": 108,
+  "automation": "0 root_source=2 root_hz=110 follower_depth=0.6 walk_depth=0.5 walk_rate_hz=2\n",
+  "capture": "captures/ASP-168.4/2026-12-26-rig-octave_mandolin_fast_run-baseline.console.zst",
+  "comparison": {
+    "dc_lsb": -0.4949625213482073,
+    "delay_samples": 81,
+    "gain_deviation_db": 0.002048657913190255,
+    "loop_gain_db": -0.4079513420868097,
+    "reference_peak_lsb": 2180.5100655198257,
+    "reference_rms_lsb": 354.7065283006189,
+    "residual_peak_at": 54909,
+    "residual_peak_db": -40.16806521228894,
+    "residual_peak_lsb": 21.387244540554597,
+    "residual_rms_db": -41.03469208512802,
+    "residual_rms_lsb": 3.1487238765592065,
+    "samples": 95156
+  },
+  "excerpt": "audio/instruments/octave_mandolin_fast_run.wav",
+  "failures": [],
+  "fx": {
+    "code": 2,
+    "knobs": []
+  },
+  "pass": true
+}
