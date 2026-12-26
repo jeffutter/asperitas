@@ -6,6 +6,8 @@ include!(concat!(env!("OUT_DIR"), "/asp_pro.inc")); // cfg provenance note, see 
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use asperitas_firmware::audio::{self, decode_block, encode_block, AudioProcessor, BLOCK_LENGTH};
+#[cfg(all(feature = "display", feature = "resonator"))]
+use asperitas_firmware::display;
 use asperitas_firmware::host_control;
 #[cfg(feature = "resonator")]
 use asperitas_firmware::{flash::AsyncFlash, preset};
@@ -240,7 +242,8 @@ const LED_TICKS: u32 = 50;
 /// the events to the Pod mapping, publishes the control positions for the audio callback, and
 /// drives both LEDs: LED 1 shows the root colour (the effective root while tracked) with the
 /// fine-tune and tracked markers, LED 2 shows modulation activity while the preset modulates and the
-/// input level otherwise.
+/// input level otherwise. With the display it also signals what the screen shows, at the LED refresh
+/// rate.
 ///
 /// It is also the one owner of the flash, and carries out the preset saves and recalls the surface
 /// asks for. Both are awaited in the loop, so the controls and LEDs are not polled for the tens of
@@ -296,6 +299,22 @@ async fn resonator_control_task(
             let level = surface
                 .preset_led()
                 .unwrap_or_else(|| led2_colour(surface.modulating(), peak, follower, walk));
+            #[cfg(feature = "display")]
+            {
+                let positions = host_control::merge(surface.positions([k1, k2]));
+                display::SNAPSHOT.signal(asperitas_ui::UiSnapshot::new(
+                    &surface,
+                    &ResonatorControls { positions },
+                    [k1, k2],
+                    asperitas_ui::Meters {
+                        effective_root_hz: f32::from_bits(
+                            EFFECTIVE_ROOT_HZ.load(Ordering::Relaxed),
+                        ),
+                        input_peak: peak,
+                        follower_level: follower,
+                    },
+                ));
+            }
             peak = 0.0;
             if last_led2 != Some(level) {
                 led2.set_channels(level.r, level.g, level.b);
@@ -379,6 +398,8 @@ async fn main(spawner: embassy_executor::Spawner) {
     // The flash's DMA channel, taken before the macro, which moves what it uses out of `p`.
     #[cfg(feature = "resonator")]
     let flash_dma = p.MDMA_CH0;
+    #[cfg(all(feature = "display", feature = "resonator"))]
+    let display_spi = p.SPI1;
     let board: DaisyBoard<'_> = new_daisy_board!(p);
 
     // Discard USB peripherals — `asperitas_logging::init` steals them directly via Peri::steal().
@@ -530,8 +551,22 @@ async fn main(spawner: embassy_executor::Spawner) {
         );
     }
 
-    // Thread mode keeps what has no deadline: the console, host control and the LED blink, plus the
-    // knob poll in the patch build.
+    // Last, because its panel reset blocks thread mode for longer than the SAI ring holds.
+    #[cfg(all(feature = "display", feature = "resonator"))]
+    spawner.spawn(
+        display::display_task(display::Wiring {
+            spi: display_spi,
+            cs: board.pins.d7,
+            clock: board.pins.d8,
+            dc: board.pins.d9,
+            data: board.pins.d10,
+            reset: board.pins.d11,
+        })
+        .expect("failed to spawn display task"),
+    );
+
+    // Thread mode keeps what has no deadline: the console, host control, the LED blink and the
+    // display, plus the knob poll in the patch build.
     let console_fut = console.run();
     let led_fut = asperitas_logging::led::blink_task();
 

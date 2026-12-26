@@ -159,7 +159,7 @@ any small discrepancy when comparing against C++ reference behaviour.
 runs the resonator, with modulation and the pitch tracker, under the mapping below instead. It does
 not fit the 128 KB internal flash of the console build (the pitch tracker overflows it by about 28 KB),
 so build it with the bootloaded layout:
-`cd firmware && make build BINARY=main FEATURES="seed3 resonator" LAYOUT=bootloaded` (158,977 bytes
+`cd firmware && make build BINARY=main FEATURES="seed3 resonator" LAYOUT=bootloaded` (159,425 bytes
 against 491,520), or the RTT-only internal build, which fits at 106,492 bytes. The effect is chosen at build time: the feature is additive, needs no boot-time
 control, and leaves the patch build untouched. The mapping lives in one pure type,
 `asperitas_pod::resonator_surface::ResonatorSurface`, on top of the shared `ResonatorControls`; the
@@ -253,6 +253,40 @@ the larger of the follower level and the walk's magnitude:
 | Colour | off | blue | cyan | white |
 
 The LED colours and thresholds are host-tested as tables and have not been looked at on a board.
+
+### Display
+
+Adding the `display` feature to the resonator build drives a 2.42 inch SSD1309 128x64 OLED
+(`firmware/src/display.rs`). Both features are needed: without `resonator`, `main` ignores the
+display.
+
+`cd firmware && make build BINARY=main FEATURES="seed3 resonator display" LAYOUT=bootloaded`
+(185,292 bytes against 491,520; 159,425 without the display).
+
+**This compiles and passes the lints, but has not run on a board or a panel.** The firmware cannot tell
+whether a panel is connected, because the panel never answers.
+
+All pins are on the Pod's `P2` header:
+
+| Panel | Pod header | Seed pin |
+|---|---|---|
+| SCL (clock) | SCK | D8 / PG11 |
+| SDA (data) | MO | D10 / PB5 |
+| CS | SS | D7 / PG10 |
+| DC | MI (the panel sends nothing back) | D9 / PB4 |
+| RES | SCL | D11 / PB8 |
+| VCC | 3V3 Digital | - |
+| GND | GND | - |
+
+- **Bus:** SPI1, mode 0, 6 MHz. The kernel clock is PLL1_Q at 48 MHz, divided by 8. The SSD1309 allows
+  10 MHz (clock cycle at least 100 ns, datasheet v1.1 table 13-4). The derivation is in the module docs
+  of `display.rs`.
+- **Not checked yet:** that the module is set to SPI rather than I2C, and that the Seed3's 3.3 V rail
+  carries the panel's supply current.
+- **After an SPI error** the firmware logs one line, then resets and restarts the panel every second
+  until a screen gets through.
+
+What the screens show is in [display.md](display.md).
 
 ### Audio callback cost
 
@@ -400,6 +434,9 @@ Durable facts from a bench listening session; the full record is in
   the flash interrupts (P7), so audio preempts it and its flash waits still complete. It starts after
   the audio task. Data it shares with thread mode needs an atomic or a critical section. The patch
   build's knob poll stays in thread mode.
+- **The display task runs in thread mode**, with the USB console, host control and the LED blink. It
+  starts after audio and the control task. Drawing and sending a frame blocks the rest of thread mode
+  (about 1.4 ms on the bus, calculated), but not the controls or audio, which preempt it.
 - **Do not attach a probe while listening.** Attaching halts the core and overruns the SAI ring.
 - **Seat plugs fully**; a half-inserted input cable gave odd output-jack behaviour.
 - **Judge a low-pass on broadband material**, not a sine.

@@ -35,6 +35,10 @@ log-defmt = ["asperitas-logging/log-defmt", "dep:defmt-rtt"]
 # It links the pitch tracker (modulation and the tracked root), which no longer fits the internal
 # flash of the console build: build it with LAYOUT=bootloaded.
 resonator = ["asperitas-dsp/pitch"]
+# The OLED driver and display task (docs/reference/display.md). Additive and never in `default`, so an
+# image with the display can be measured against the same image without it. The screens show the
+# resonator's controls, so `main` starts the display only when `resonator` is on too.
+display = ["dep:asperitas-ui", "dep:display-interface", "dep:embedded-hal-bus", "dep:ssd1306"]
 # Stimulus generators for `rig`, mutually exclusive by a `const` assert in `src/bin/rig/generator.rs`.
 #
 # None of them belongs in `default`: `--features seed3,stim-ess` adds to the defaults rather than
@@ -137,6 +141,7 @@ embassy-stm32 = { version = "0.6.0", features = ["stm32h750ib", "memory-x", "ext
 asperitas-logging = { path = "../crates/asperitas-logging", default-features = false }
 asperitas-wire = { path = "../crates/asperitas-wire" }
 asperitas-replay = { path = "../crates/asperitas-replay" }
+asperitas-ui = { path = "../crates/asperitas-ui", optional = true }
 # Major 1, matching daisy-embassy / embassy-stm32. Was "0.3", and the wire format is versioned per
 # major while probe-rs decodes the ELF against it, so 1.x is a correctness requirement here rather
 # than tidiness - but this line does NOT leave one major in the graph. Cargo.lock still resolves
@@ -166,5 +171,10 @@ embassy-futures = "0.1"
 # asperitas-logging already links, so this adds an edge to the graph and no new crate.
 embassy-sync = "0.6"
 static_cell = "2"
+# The OLED under `display`. `display-interface` is here only for the error type `ssd1306` returns, so
+# it has to stay on the major version `ssd1306` uses.
+display-interface = { version = "0.5", optional = true }
+embedded-hal-bus = { version = "0.3", optional = true }
+ssd1306 = { version = "0.10", optional = true }
 # Only `costbench` calls it, to synthesise its test signal.
 libm = "0.2"

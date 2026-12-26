@@ -1,8 +1,9 @@
 # Display screens
 
 What the Pod's 128x64 monochrome OLED shows, and the rules for when. The code is the `no_std` crate
-`crates/asperitas-ui`. No firmware uses it yet, and nothing here has run on a panel. The design, the
-wiring and the driver choice are in
+`crates/asperitas-ui`. `main` drives the panel when built with the `resonator` and `display` features
+(`firmware/src/display.rs`); nothing here has run on a panel yet. The wiring and the build command are
+in [daisy-pod.md](daisy-pod.md#display), and the driver choice is in
 [the OLED design](../plans/2026-12-25-oled-display-design.md).
 
 The pictures on this page are the goldens the tests compare against, so they are what the code draws.
@@ -17,6 +18,10 @@ the `View` to draw, or `None` when the screen already shows it. `draw(&view, &mu
   overrides merged in. The surface itself does not see overrides.
 - A `View` holds only whole pixels, whole digits and text. A change too small to see gives an equal
   `View`, and no redraw.
+- The firmware takes a snapshot every 50 ms, so the screen changes at most 20 times a second. When
+  `update` returns `None` it neither draws nor sends anything.
+- After an SPI error the panel is restarted with a new `Ui`, so the first snapshot draws the whole
+  screen again.
 - The widgets `bar`, `meter`, `badge` and `note` are plain functions over the same kind of target.
 
 ## Home

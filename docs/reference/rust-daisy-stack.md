@@ -90,6 +90,16 @@ the same configuration as this project — confirmed:
   [`pichenettes/eurorack`](https://github.com/pichenettes/eurorack), which is reportedly
   short and readable.
 
+## Display crates
+
+Used by the firmware's `display` feature (see [display.md](./display.md)):
+
+- `ssd1306` 0.10 - panel driver on `embedded-hal` 1.0. It does not name the SSD1309, and sends the
+  SSD1306 charge pump command (8Dh), which the SSD1309 datasheet v1.1 does not list. Not tried on a
+  panel yet.
+- `embedded-graphics` 0.8 - all drawing, in `asperitas-ui`.
+- `embedded-hal-bus` 0.3 - wraps the SPI and its chip select as the device `ssd1306` takes.
+
 ## Host-side crates
 
 Those the workspace `Cargo.toml` files actually depend on:

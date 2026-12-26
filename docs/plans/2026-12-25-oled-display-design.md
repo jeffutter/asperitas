@@ -1,6 +1,6 @@
 # OLED display design
 
-Status: accepted by the owner, 2026-12-25. No code exists yet, and nothing here has run on a panel.
+Status: accepted by the owner, 2026-12-25. Nothing here has run on a panel.
 
 ## Goal
 
@@ -70,8 +70,8 @@ Rejected:
 | Display task (at most 20 frames a second), USB console | Thread mode |
 
 The control task moves because the encoder needs 1 kHz polling and drawing would otherwise delay it. A
-full frame is 1024 bytes: about 1.4 ms on the bus at 6 MHz, longer once audio preempts it. The 6 MHz
-assumes SPI1's clock is 48 MHz, which the driver ticket must confirm. SPI is blocking.
+full frame is 1024 bytes: about 1.4 ms on the bus at 6 MHz, longer once audio preempts it. SPI1's clock
+is 48 MHz (derivation in `firmware/src/display.rs`). SPI is blocking.
 
 ## State
 
