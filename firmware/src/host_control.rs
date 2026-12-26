@@ -5,7 +5,7 @@
 //! Three pieces of state live here, each owned by the thing that cannot be rebuilt elsewhere:
 //!
 //! - [`OVERRIDE`], the knob-boundary override table (`asperitas_pod::knob_override`), written by
-//!   the control task and read by whoever turns knob readings into DSP parameters via [`merge`].
+//!   this module's record task (thread mode, not `main`'s Pod control task) and read by whoever turns knob readings into DSP parameters via [`merge`].
 //! - the reset reason, captured by [`capture_reset_reason`] before anything clears `RCC_RSR`.
 //! - the version string baked in by `build.rs`.
 //!
@@ -37,7 +37,7 @@
 //!   is `control::reset_reason_from_rsr`, host-tested; priority is specific cause first, because a
 //!   power-on also sets BOR and PIN, and a software reset also sets PIN. A bootloader that cleared
 //!   the register before our code ran reads `unknown`.
-//! - **Restart.** `RST` replies `OK RST`, waits 20 ms on the control task's own timer for the
+//! - **Restart.** `RST` replies `OK RST`, waits 20 ms on the record task's own timer for the
 //!   console drain to ship it, then `SCB::sys_reset()`. It depends on neither the audio path nor
 //!   channel space (only on the executor running), masks nothing, and leaves BOOT0 and NRST alone,
 //!   so the BOOT/RESET/DFU sequence works exactly as before. A reset lands in the application, not

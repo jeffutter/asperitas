@@ -95,9 +95,7 @@ static RUNNING_COLOUR: AtomicU32 = AtomicU32::new(0b010);
 pub fn set_user_colour(red: bool, green: bool, blue: bool) {
     let packed = (u32::from(red) << 2) | (u32::from(green) << 1) | u32::from(blue);
     RUNNING_COLOUR.store(packed, Ordering::Release);
-    if LedState::from_u32(LED_STATE.load(Ordering::Acquire)) == LedState::Running {
-        let _ = with_led(|led| led.set_state(LedState::Running));
-    }
+    drive_while(LedState::Running, |led| led.set_state(LedState::Running));
 }
 
 /// Initialize the singleton BootLed.
@@ -147,21 +145,39 @@ pub fn init(
 
 /// Drive the singleton LED, if [`init`] has run, returning what the closure produced.
 ///
-/// The borrow ends when the closure returns, so no `&mut BootLed` is ever held across an
-/// `.await`. That is the whole reason this is a callback rather than `fn get_mut() ->
-/// &'static mut BootLed`: [`blink_task`] yields between LED operations, and a held
-/// reference would sit aliased while [`set_global_state`] — called from other tasks, and
-/// from the panic handler — drove the same pins.
+/// The closure runs with interrupts masked, because callers sit at different priorities:
+/// [`blink_task`] in thread mode, [`set_user_colour`] and [`set_global_state`] also from interrupt
+/// executors. Without the mask one could preempt another between two channel writes, leaving two
+/// live `&mut BootLed` and a mix of both colours on the pins. The section is a few GPIO writes
+/// long, and it nests: leaving it restores the previous mask, so the panic handler may call this
+/// from anywhere.
 ///
-/// Points at [`BOOT_LED_STORAGE`], which lives for `'static`, on a single core.
+/// The borrow ends when the closure returns, so no `&mut BootLed` is ever held across an
+/// `.await`. That is the reason this is a callback rather than `fn get_mut() ->
+/// &'static mut BootLed`.
 fn with_led<R>(f: impl FnOnce(&mut BootLed) -> R) -> Option<R> {
-    let led_ptr = unsafe { core::ptr::read_volatile(core::ptr::addr_of_mut!(BOOT_LED_REF)) };
-    if led_ptr.is_null() {
-        return None;
-    }
-    // Safety: non-null and pointing at BOOT_LED_STORAGE, which lives for 'static; single
-    // core, and the closure's borrow cannot outlive this call.
-    Some(f(unsafe { &mut *led_ptr }))
+    cortex_m::interrupt::free(|_| {
+        let led_ptr = unsafe { core::ptr::read_volatile(core::ptr::addr_of_mut!(BOOT_LED_REF)) };
+        if led_ptr.is_null() {
+            return None;
+        }
+        // Safety: non-null and pointing at BOOT_LED_STORAGE, which lives for 'static. Single
+        // core with interrupts masked, so nothing else can reach the LED until the closure
+        // returns, and its borrow cannot outlive this call.
+        Some(f(unsafe { &mut *led_ptr }))
+    })
+}
+
+/// Drive the LED only if the global state is still `expected`.
+///
+/// The check and the write share one critical section. Checked outside it, a failure that sets
+/// `Panicked` from an interrupt in between would have its red overwritten.
+fn drive_while(expected: LedState, f: impl FnOnce(&mut BootLed)) {
+    with_led(|led| {
+        if LedState::from_u32(LED_STATE.load(Ordering::Acquire)) == expected {
+            f(led);
+        }
+    });
 }
 
 /// Set the global LED state atomically.
@@ -174,9 +190,11 @@ fn with_led<R>(f: impl FnOnce(&mut BootLed) -> R) -> Option<R> {
 /// LED to report through, and dereferencing the uninitialized singleton would
 /// turn the diagnostic into a fault.
 pub fn set_global_state(state: LedState) {
-    LED_STATE.store(state.to_u32(), Ordering::Release);
-
-    let _ = with_led(|led| led.set_state(state));
+    // One section around both, so the pins always match the state that was stored last.
+    cortex_m::interrupt::free(|_| {
+        LED_STATE.store(state.to_u32(), Ordering::Release);
+        let _ = with_led(|led| led.set_state(state));
+    });
 }
 
 impl BootLed {
@@ -242,19 +260,19 @@ pub async fn blink_task() {
         match state {
             LedState::Running => {
                 // Steady green — yield periodically to stay responsive
-                with_led(|led| led.set_state(LedState::Running));
+                drive_while(state, |led| led.set_state(LedState::Running));
                 Timer::after_millis(500).await;
             }
             LedState::PreInit => {
                 // Red blink ~1 Hz
-                with_led(|led| led.set_color_on(true, false, false));
+                drive_while(state, |led| led.set_color_on(true, false, false));
                 Timer::after_millis(500).await;
-                with_led(|led| led.off());
+                drive_while(state, |led| led.off());
                 Timer::after_millis(500).await;
             }
             LedState::Panicked => {
                 // Reachable when a binary sets Panicked without halting: steady red.
-                with_led(|led| led.set_state(LedState::Panicked));
+                drive_while(state, |led| led.set_state(LedState::Panicked));
                 Timer::after_millis(1000).await;
             }
         }

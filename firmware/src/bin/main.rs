@@ -36,6 +36,8 @@ use daisy_embassy::hal::{bind_interrupts, peripherals, usb};
 #[cfg(feature = "resonator")]
 use daisy_embassy::hal::{dma, interrupt, qspi};
 use daisy_embassy::{hal, new_daisy_board, DaisyBoard};
+#[cfg(feature = "resonator")]
+use embassy_executor::InterruptExecutor;
 use static_cell::StaticCell;
 
 use asperitas_firmware as _;
@@ -174,6 +176,21 @@ const _: () = assert!(BLOCK_LENGTH == asperitas_dsp::asperitas::BLOCK_FRAMES);
 
 asperitas_firmware::audio_sai1_vector!();
 
+/// Executor that owns the resonator's control task, at a priority between thread mode and the
+/// flash interrupts it waits on. Work in thread mode therefore cannot delay the 1 kHz poll, and the
+/// poll cannot delay audio.
+#[cfg(feature = "resonator")]
+static CONTROL_EXECUTOR: InterruptExecutor = InterruptExecutor::new();
+
+/// Polls [`CONTROL_EXECUTOR`]. The single-wire protocol peripheral is unused, so its vector is only
+/// ever pended by software, when a task on that executor wakes.
+#[cfg(feature = "resonator")]
+#[interrupt]
+unsafe fn SWPMI1() {
+    // Safety: this is the vector the executor is started on, and `start` is what unmasks it.
+    unsafe { CONTROL_EXECUTOR.on_interrupt() }
+}
+
 #[cfg(not(feature = "resonator"))]
 static CHAIN: StaticCell<KnobChain> = StaticCell::new();
 #[cfg(feature = "resonator")]
@@ -232,7 +249,9 @@ const LED_TICKS: u32 = 50;
 /// that instead.
 ///
 /// Same ticker and catch-up bound as `knob_poll_task`; `ControlSurface::poll` needs the 1 kHz
-/// cadence so it sees at most one quadrature transition per call.
+/// cadence so it sees at most one quadrature transition per call. It runs on [`CONTROL_EXECUTOR`]
+/// to keep that cadence whatever thread mode is doing, so it preempts thread mode at any
+/// point: data shared with thread mode needs an atomic or a critical section.
 #[cfg(feature = "resonator")]
 #[embassy_executor::task]
 async fn resonator_control_task(
@@ -491,19 +510,28 @@ async fn main(spawner: embassy_executor::Spawner) {
     // interface then fails to start.
     asperitas_logging::led::set_global_state(asperitas_logging::led::LedState::Running);
 
-    // Spawn the control-polling task (~1 kHz interval).
+    // Spawn the knob-polling task (~1 kHz interval).
     #[cfg(not(feature = "resonator"))]
     spawner.spawn(knob_poll_task(knob_state, knobs).expect("failed to spawn knob task"));
-    #[cfg(feature = "resonator")]
-    spawner.spawn(
-        resonator_control_task(control_state, knobs, surface, led2, flash)
-            .expect("failed to spawn control task"),
-    );
 
     // Start the interface and the audio callback on its own interrupt executor.
     audio::start(interface, chain).await;
 
-    // Thread mode keeps what has no deadline: the console and the LED blink.
+    // Start the resonator's control task below audio (P6) and the flash interrupts (P7). It runs as
+    // soon as it is spawned and blocks about 210 us per poll on the ADC, so it starts only once the
+    // audio task has taken over the SAI ring, which holds about 1.3 ms. The callback uses the
+    // seeded defaults until then.
+    #[cfg(feature = "resonator")]
+    {
+        interrupt::SWPMI1.set_priority(Priority::P8);
+        CONTROL_EXECUTOR.start(interrupt::SWPMI1).spawn(
+            resonator_control_task(control_state, knobs, surface, led2, flash)
+                .expect("failed to spawn control task"),
+        );
+    }
+
+    // Thread mode keeps what has no deadline: the console, host control and the LED blink, plus the
+    // knob poll in the patch build.
     let console_fut = console.run();
     let led_fut = asperitas_logging::led::blink_task();
 

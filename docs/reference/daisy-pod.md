@@ -394,6 +394,12 @@ Durable facts from a bench listening session; the full record is in
 - **The audio callback must run on an interrupt executor** (SAI1, priority P6). A callback has about
   1.3 ms per half-transfer before `read` returns `sai::Error::Overrun`; after an overrun the audio loop
   ends and stays ended.
+- **The resonator build's control task has its own interrupt executor** (the unused SWPMI1 vector,
+  priority P8). It polls the knobs, encoder and buttons at 1 kHz, sets the LEDs and saves presets. P8
+  is above thread mode, so slow work there cannot make the encoder miss steps, and below audio (P6) and
+  the flash interrupts (P7), so audio preempts it and its flash waits still complete. It starts after
+  the audio task. Data it shares with thread mode needs an atomic or a critical section. The patch
+  build's knob poll stays in thread mode.
 - **Do not attach a probe while listening.** Attaching halts the core and overruns the SAI ring.
 - **Seat plugs fully**; a half-inserted input cable gave odd output-jack behaviour.
 - **Judge a low-pass on broadband material**, not a sine.
