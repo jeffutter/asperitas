@@ -13,10 +13,13 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use asperitas_dsp::processor::Frame;
 use asperitas_logging::led::{set_global_state, LedState};
 use asperitas_logging::{error, info};
+use cortex_m::peripheral::DWT;
 use daisy_embassy::audio::{Idle, Interface, Running};
 use daisy_embassy::hal;
 use daisy_embassy::hal::interrupt::{InterruptExt, Priority};
 use embassy_executor::InterruptExecutor;
+
+use crate::load;
 
 /// Frames per DMA half-transfer, the block size of daisy-embassy's audio callback.
 pub const BLOCK_LENGTH: usize = 32;
@@ -131,7 +134,11 @@ async fn audio_task(
     let outcome = interface
         .start_callback(|input, output| {
             AUDIO_BLOCKS.fetch_add(1, Ordering::Relaxed);
+            let start = DWT::cycle_count();
             processor.process(input, output);
+            let cycles = DWT::cycle_count().wrapping_sub(start);
+            load::LAST_BLOCK_CYCLES.store(cycles, Ordering::Relaxed);
+            load::WORST_BLOCK_CYCLES.fetch_max(cycles, Ordering::Relaxed);
         })
         .await;
     // `Ok` is `Infallible`, so this is the SAI hardware error.
@@ -219,13 +226,13 @@ pub async fn measure_time_base(
     cp: &mut cortex_m::peripheral::Peripherals,
     declared_hz: Option<u32>,
 ) -> Option<TimeBase> {
-    if !cortex_m::peripheral::DWT::has_cycle_counter() {
+    if !DWT::has_cycle_counter() {
         error!("this core has no DWT cycle counter; refusing to report durations");
         return None;
     }
 
     cp.DCB.enable_trace(); // DEMCR.TRCENA: the CM7 may ignore CYCCNTENA without it.
-    cortex_m::peripheral::DWT::unlock(); // LAR: the H7 locks the DWT after power-on.
+    DWT::unlock(); // LAR: the H7 locks the DWT after power-on.
     cp.DWT.enable_cycle_counter();
     // `PERIOD` is left alone on purpose: writing it switches the unit from a cycle counter to a
     // cycle *count* comparator, which would silently rescale every delta taken afterwards.
@@ -233,10 +240,10 @@ pub async fn measure_time_base(
     // Readback of both enables, then liveness. The readback alone would pass on a counter that
     // accepted the enable bit and never advanced, so sample twice around a busy delay.
     let trcena = trace_enabled();
-    let cyccntena = cortex_m::peripheral::DWT::cycle_counter_enabled();
-    let before = cortex_m::peripheral::DWT::cycle_count();
+    let cyccntena = DWT::cycle_counter_enabled();
+    let before = DWT::cycle_count();
     cortex_m::asm::delay(1000);
-    let after = cortex_m::peripheral::DWT::cycle_count();
+    let after = DWT::cycle_count();
 
     if !(trcena && cyccntena) || before == after {
         error!(
@@ -252,12 +259,12 @@ pub async fn measure_time_base(
     // Independent cross-check: count cycles across a window the timer driver defines. If DWT were
     // frozen at some other rate - or fed a clock nobody intended - this is what notices.
     let start = embassy_time::Instant::now();
-    let cal_before = cortex_m::peripheral::DWT::cycle_count();
+    let cal_before = DWT::cycle_count();
     embassy_time::Timer::after_millis(CALIBRATION_MS).await;
     let elapsed_us = start.elapsed().as_micros();
     // Wrapping, because CYCCNT is 32 bits and wraps every 8.947 s at 480 MHz. A 200 ms window
     // cannot wrap; the subtraction is written so that it stays correct if this window grows.
-    let cycles = cortex_m::peripheral::DWT::cycle_count().wrapping_sub(cal_before) as u64;
+    let cycles = DWT::cycle_count().wrapping_sub(cal_before) as u64;
     if elapsed_us == 0 || cycles == 0 {
         error!("calibration window produced nothing (us={elapsed_us}, cycles={cycles})");
         return None;

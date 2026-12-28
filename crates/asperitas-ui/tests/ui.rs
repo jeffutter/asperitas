@@ -7,6 +7,7 @@ use asperitas_dsp::RESONATOR_CONTROL_PARAMS;
 use asperitas_pod::encoder::ControlEvent::{
     Button1Press, Button2Press, Button2Release, ClickPress, EncoderDelta,
 };
+use asperitas_pod::load::Load;
 use asperitas_pod::preset_gesture::PresetOutcome;
 use asperitas_pod::resonator_surface::{led_root_colour, ROOT_COLOURS};
 use asperitas_ui::{draw, Bar, Home, Note, RootStatus, View, HEIGHT, OVERLAY_MS, WIDTH};
@@ -112,6 +113,19 @@ fn a_recall_shows_its_result_then_ticks_until_each_knob_takes_over() {
     bench.knobs[1] -= 0.03;
     bench.run(50 + OVERLAY_MS);
     assert_eq!(home(&bench).damping.tick, None);
+}
+
+#[test]
+fn a_load_change_draws_and_an_equal_one_does_not() {
+    let mut bench = Bench::new();
+    bench.meters.load = Some(screens::LOAD);
+    assert!(!bench.snapshot());
+    bench.meters.load = Some(Load {
+        idle_pct: Some(30),
+        ..screens::LOAD
+    });
+    assert!(bench.snapshot());
+    assert!(!bench.snapshot());
 }
 
 #[test]
@@ -356,6 +370,13 @@ fn nothing_is_drawn_off_the_screen() {
         slot: 4,
         input: 0,
         follower: 0,
+        load: Some(Load {
+            last_pct: Some(u16::MAX),
+            worst_pct: Some(u16::MAX),
+            idle_pct: Some(u16::MAX),
+            lowest_idle_pct: Some(u16::MAX),
+            audio_stopped: false,
+        }),
     };
     assert_eq!(draw(&View::Home(full), &mut Strict), Ok(()));
 

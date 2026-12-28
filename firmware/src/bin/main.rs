@@ -9,6 +9,7 @@ use asperitas_firmware::audio::{self, decode_block, encode_block, AudioProcessor
 #[cfg(all(feature = "display", feature = "resonator"))]
 use asperitas_firmware::display;
 use asperitas_firmware::host_control;
+use asperitas_firmware::load;
 #[cfg(feature = "resonator")]
 use asperitas_firmware::{flash::AsyncFlash, preset};
 
@@ -26,10 +27,12 @@ use asperitas_pod::knob::Knobs;
 #[cfg(feature = "resonator")]
 use asperitas_pod::led::Led2;
 #[cfg(feature = "resonator")]
+use asperitas_pod::load::LoadMeter;
+#[cfg(feature = "resonator")]
 use asperitas_pod::preset_gesture::{PresetOutcome, PresetRequest};
 #[cfg(feature = "resonator")]
 use asperitas_pod::resonator_surface::{
-    led2 as led2_colour, led_root_indicator, ResonatorSurface, Rgb,
+    led2 as led2_colour, led2_shown, led_root_indicator, ResonatorSurface, Rgb,
 };
 use asperitas_pod::ticker_guard::should_reset;
 #[cfg(feature = "resonator")]
@@ -39,6 +42,7 @@ use daisy_embassy::hal::{bind_interrupts, peripherals, usb};
 #[cfg(feature = "resonator")]
 use daisy_embassy::hal::{dma, interrupt, qspi};
 use daisy_embassy::{hal, new_daisy_board, DaisyBoard};
+use embassy_executor::raw::Executor;
 #[cfg(feature = "resonator")]
 use embassy_executor::InterruptExecutor;
 use static_cell::StaticCell;
@@ -109,6 +113,9 @@ static FOLLOWER_LEVEL: AtomicU32 = AtomicU32::new(0);
 static WALK_VALUE: AtomicU32 = AtomicU32::new(0);
 #[cfg(feature = "resonator")]
 static EFFECTIVE_ROOT_HZ: AtomicU32 = AtomicU32::new(0);
+
+/// The codec's sample rate.
+const SAMPLE_RATE_HZ: u32 = 48_000;
 
 /// Poll interval for control surface (~1 kHz).
 const POLL_INTERVAL_MS: u64 = 1;
@@ -243,7 +250,7 @@ const LED_TICKS: u32 = 50;
 /// the events to the Pod mapping, publishes the control positions for the audio callback, and
 /// drives both LEDs: LED 1 shows the root colour (the effective root while tracked) with the
 /// fine-tune and tracked markers, LED 2 shows modulation activity while the preset modulates and the
-/// input level otherwise. With the display it also signals what the screen shows, at the LED refresh
+/// input level otherwise, or the load alarm while thread mode is close to starving. With the display it also signals what the screen shows, at the LED refresh
 /// rate.
 ///
 /// It is also the one owner of the flash, and carries out the preset saves and recalls the surface
@@ -264,6 +271,7 @@ async fn resonator_control_task(
     mut controls: ControlSurface,
     mut led2: Led2,
     mut flash: AsyncFlash,
+    block_period_cycles: u32,
 ) {
     let mut surface = ResonatorSurface::default();
     let mut ticker =
@@ -274,6 +282,8 @@ async fn resonator_control_task(
     let mut peak = 0.0f32;
     let mut last_led2: Option<Rgb> = None;
     let mut last_led1: Option<Rgb> = None;
+    // Here rather than in thread mode, so the figures and the alarm keep up when that starves.
+    let mut meter = LoadMeter::default();
 
     loop {
         let [k1, k2] = knob_state.read();
@@ -297,9 +307,19 @@ async fn resonator_control_task(
 
             let follower = f32::from_bits(FOLLOWER_LEVEL.load(Ordering::Relaxed));
             let walk = f32::from_bits(WALK_VALUE.load(Ordering::Relaxed));
-            let level = surface
-                .preset_led()
-                .unwrap_or_else(|| led2_colour(surface.modulating(), peak, follower, walk));
+            let load = meter.update(
+                embassy_time::Instant::now(),
+                load::IDLE_TICKS.load(Ordering::Relaxed),
+                load::LAST_BLOCK_CYCLES.load(Ordering::Relaxed),
+                load::WORST_BLOCK_CYCLES.load(Ordering::Relaxed),
+                block_period_cycles,
+                audio::AUDIO_EXIT.load(Ordering::Relaxed) != 0,
+            );
+            let level = led2_shown(
+                surface.preset_led(),
+                load.low(),
+                led2_colour(surface.modulating(), peak, follower, walk),
+            );
             #[cfg(feature = "display")]
             {
                 let positions = host_control::merge(surface.positions([k1, k2]));
@@ -313,6 +333,7 @@ async fn resonator_control_task(
                         ),
                         input_peak: peak,
                         follower_level: follower,
+                        load: Some(load),
                     },
                 ));
             }
@@ -385,16 +406,35 @@ async fn run_preset(
     }
 }
 
-#[embassy_executor::main]
-async fn main(spawner: embassy_executor::Spawner) {
+/// The thread-mode executor. It is run by [`load::run`], which times its sleep, rather than by
+/// `#[embassy_executor::main]`.
+static THREAD_EXECUTOR: StaticCell<Executor> = StaticCell::new();
+
+#[cortex_m_rt::entry]
+fn main() -> ! {
+    let executor = THREAD_EXECUTOR.init(Executor::new(load::THREAD_PENDER));
+    let spawner = executor.spawner();
+    spawner.spawn(app(spawner).expect("failed to spawn the app task"));
+    load::run(executor)
+}
+
+#[embassy_executor::task]
+async fn app(spawner: embassy_executor::Spawner) {
     // Before anything else can touch RCC_RSR: CTL RSN reports what this read.
     host_control::capture_reset_reason();
 
     let config = daisy_embassy::default_rcc();
     let p = hal::init(config);
-    // `None` only if something in `hal::init` had claimed them, and then the caches stay off.
+    // The audio block period on the cycle counter, from the clock tree's figure.
+    #[cfg(feature = "resonator")]
+    let block_period_cycles = hal::rcc::clocks(&p.RCC).sys.to_hertz().map_or(0, |hz| {
+        (u64::from(hz.0) * BLOCK_LENGTH as u64 / u64::from(SAMPLE_RATE_HZ)) as u32
+    });
+    // `None` only if something in `hal::init` had claimed them, and then the caches stay off and
+    // the callback is not timed.
     if let Some(mut cp) = cortex_m::Peripherals::take() {
         asperitas_firmware::caches::enable(&mut cp.MPU, &mut cp.SCB, &mut cp.CPUID);
+        load::start_cycle_counter(&mut cp);
     }
     // The flash's DMA channel, taken before the macro, which moves what it uses out of `p`.
     #[cfg(feature = "resonator")]
@@ -511,13 +551,13 @@ async fn main(spawner: embassy_executor::Spawner) {
     #[cfg(not(feature = "resonator"))]
     let chain = CHAIN.init(KnobChain {
         knob_state,
-        effect: Asperitas::new(48_000.0, &Controls::default()),
+        effect: Asperitas::new(SAMPLE_RATE_HZ as f32, &Controls::default()),
     });
     #[cfg(feature = "resonator")]
     let chain = CHAIN.init(ResonatorChain {
         state: control_state,
         effect: TrackedResonator::new(
-            48_000.0,
+            SAMPLE_RATE_HZ as f32,
             &ResonatorSurface::default().controls([
                 ResonatorControls::default().positions[1],
                 ResonatorControls::default().positions[2],
@@ -556,8 +596,15 @@ async fn main(spawner: embassy_executor::Spawner) {
         let executor = CONTROL_EXECUTOR.start(interrupt::SWPMI1);
         executor.spawn(knob_poll_task(knob_state, knobs).expect("failed to spawn knob task"));
         executor.spawn(
-            resonator_control_task(control_state, knob_state, surface, led2, flash)
-                .expect("failed to spawn control task"),
+            resonator_control_task(
+                control_state,
+                knob_state,
+                surface,
+                led2,
+                flash,
+                block_period_cycles,
+            )
+            .expect("failed to spawn control task"),
         );
     }
 

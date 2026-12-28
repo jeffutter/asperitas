@@ -1,6 +1,7 @@
 //! The state the display is drawn from.
 
 use asperitas_dsp::{ResonatorControls, RESONATOR_KNOB_COUNT};
+use asperitas_pod::load::Load;
 use asperitas_pod::preset_gesture::PresetDisplay;
 use asperitas_pod::resonator_surface::ResonatorSurface;
 
@@ -13,6 +14,8 @@ pub struct Meters {
     pub input_peak: f32,
     /// The envelope follower's level, `0..1`.
     pub follower_level: f32,
+    /// The processor load. `None` leaves its line off the screen.
+    pub load: Option<Load>,
 }
 
 /// Everything the display needs at one moment.

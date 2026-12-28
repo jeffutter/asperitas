@@ -3,11 +3,21 @@
 
 use asperitas_dsp::ResonatorControls;
 use asperitas_pod::encoder::ControlEvent;
+use asperitas_pod::load::Load;
 use asperitas_pod::preset_gesture::PresetOutcome;
 use asperitas_pod::resonator_surface::ResonatorSurface;
 use asperitas_ui::{draw, Meters, Ui, UiSnapshot, View, HEIGHT, WIDTH};
 use embedded_graphics::{pixelcolor::BinaryColor, prelude::Size};
 use embedded_graphics_simulator::SimulatorDisplay;
+
+/// An ordinary load.
+pub const LOAD: Load = Load {
+    last_pct: Some(58),
+    worst_pct: Some(73),
+    idle_pct: Some(31),
+    lowest_idle_pct: Some(12),
+    audio_stopped: false,
+};
 
 /// The Pod, its knobs and the display state, 50 ms per snapshot as on the device.
 pub struct Bench {
@@ -31,6 +41,7 @@ impl Bench {
                 effective_root_hz: 196.0,
                 input_peak: 0.1,
                 follower_level: 0.4,
+                load: Some(LOAD),
             },
             overrides: Vec::new(),
             ui: Ui::default(),
@@ -154,6 +165,35 @@ fn home_after_recall() -> View {
     bench.view
 }
 
+fn home_with_load(load: Load) -> View {
+    let mut bench = Bench::new();
+    bench.meters.load = Some(load);
+    bench.run(50);
+    bench.view
+}
+
+/// The longest line there is.
+fn home_load_full() -> View {
+    home_with_load(Load {
+        last_pct: Some(100),
+        worst_pct: Some(104),
+        idle_pct: Some(100),
+        lowest_idle_pct: Some(100),
+        audio_stopped: false,
+    })
+}
+
+fn home_load_unavailable() -> View {
+    home_with_load(Load::default())
+}
+
+fn home_audio_stopped() -> View {
+    home_with_load(Load {
+        audio_stopped: true,
+        ..LOAD
+    })
+}
+
 fn value_root() -> View {
     Bench::overlay_after(&[ControlEvent::EncoderDelta(4)])
 }
@@ -221,6 +261,9 @@ pub const SCREENS: &[Screen] = screens![
     home_tracked,
     home_fine,
     home_after_recall,
+    home_load_full,
+    home_load_unavailable,
+    home_audio_stopped,
     value_root,
     value_structure,
     value_damping,

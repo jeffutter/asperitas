@@ -27,6 +27,7 @@ use asperitas_dsp::ResonatorControls;
 use asperitas_firmware::audio::TimeBase;
 use asperitas_firmware::display;
 use asperitas_logging::{error, info};
+use asperitas_pod::load::Load;
 use asperitas_pod::resonator_surface::ResonatorSurface;
 use asperitas_ui::{Meters, UiSnapshot};
 use embassy_time::{Duration, Ticker};
@@ -75,6 +76,14 @@ pub(crate) async fn display_load_task(time_base: TimeBase) {
                 effective_root_hz: 110.0 * libm::exp2f(cents / 1200.0),
                 input_peak: sweep,
                 follower_level: sweep,
+                // Changes every tick, so the load line is priced at its longest.
+                load: Some(Load {
+                    last_pct: Some(100 + (tick % 10) as u16),
+                    worst_pct: Some(100),
+                    idle_pct: Some(100),
+                    lowest_idle_pct: Some(100),
+                    audio_stopped: false,
+                }),
             },
         ));
         tick = tick.wrapping_add(1);

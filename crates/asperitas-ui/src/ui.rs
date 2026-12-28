@@ -3,6 +3,7 @@
 use crate::draw::{BAR_FILL, METER_FILL, WIDE_FILL};
 use crate::snapshot::UiSnapshot;
 use asperitas_dsp::{EXCITATION_PRESETS, RESONATOR_CONTROL_PARAMS, RESONATOR_KNOB_COUNT};
+use asperitas_pod::load::Load;
 use asperitas_pod::preset_gesture::{PresetDisplay, PresetOutcome};
 use core::fmt::Write;
 use heapless::String;
@@ -122,6 +123,8 @@ pub struct Home {
     pub input: u32,
     /// Lit pixels of the follower meter.
     pub follower: u32,
+    /// The processor load line, when there is one.
+    pub load: Option<Load>,
 }
 
 /// The value overlay's content.
@@ -270,6 +273,7 @@ fn home(snapshot: &UiSnapshot) -> Home {
         slot: snapshot.slot + 1,
         input: scale(1.0 - input_db / METER_FLOOR_DB, METER_FILL),
         follower: scale(meters.follower_level, METER_FILL),
+        load: meters.load,
     }
 }
 

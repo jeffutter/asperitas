@@ -229,6 +229,15 @@ pub fn led2(modulating: bool, peak: f32, follower: f32, walk: f32) -> Rgb {
     }
 }
 
+/// What LED 2 shows while thread mode is close to starving, when the screen may not be able to say
+/// so. Neither the level meter nor the modulation colours use it.
+pub const LOAD_ALARM: Rgb = MAGENTA;
+
+/// What LED 2 shows: a preset gesture first, then the load alarm, then the meter.
+pub fn led2_shown(gesture: Option<Rgb>, load_low: bool, meter: Rgb) -> Rgb {
+    gesture.unwrap_or(if load_low { LOAD_ALARM } else { meter })
+}
+
 /// The Pod's state for the resonator: root, spread, preset, modulation, root-source and offset
 /// positions, and fine-tune.
 #[derive(Clone, Debug, PartialEq)]
@@ -427,6 +436,14 @@ impl ResonatorSurface {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn led2_shows_a_gesture_over_the_load_alarm_over_the_meter() {
+        use super::{led2_shown, BLUE, LOAD_ALARM, WHITE};
+        assert_eq!(led2_shown(Some(WHITE), true, BLUE), WHITE);
+        assert_eq!(led2_shown(None, true, BLUE), LOAD_ALARM);
+        assert_eq!(led2_shown(None, false, BLUE), BLUE);
+    }
+
     use super::*;
 
     const KNOBS: [f32; 2] = [0.3, 0.7];

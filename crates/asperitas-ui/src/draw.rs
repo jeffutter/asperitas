@@ -2,6 +2,7 @@
 
 use crate::ui::{offset_text, Bar, Home, Note, RootStatus, Value, View};
 use crate::{HEIGHT, WIDTH};
+use asperitas_pod::load::Load;
 use asperitas_pod::preset_gesture::PresetOutcome;
 use core::fmt::Write;
 use embedded_graphics::{
@@ -195,10 +196,14 @@ fn draw_home<D: DrawTarget<Color = BinaryColor>>(
         badge(target, Point::new(42, 11), "FINE")?;
     }
 
-    for (label, y, value) in [("STRUCT", 24, home.structure), ("DAMP", 36, home.damping)] {
+    for (label, y, value) in [("STRUCT", 22, home.structure), ("DAMP", 31, home.damping)] {
         small(target, label, 0, y)?;
         let area = Rectangle::new(Point::new(HOME_BAR_X, y), Size::new(BAR_FILL + 2, 7));
         bar(target, area, value)?;
+    }
+
+    if let Some(load) = home.load {
+        small(target, &load_text(load), 0, 40)?;
     }
 
     let mut line = String::<8>::new();
@@ -213,6 +218,34 @@ fn draw_home<D: DrawTarget<Color = BinaryColor>>(
         meter(target, area, level)?;
     }
     Ok(())
+}
+
+/// Callback load as last/worst, then idle time as now/lowest, such as `CPU 58/73 IDLE 31/12`: at
+/// most 24 characters.
+fn load_text(load: Load) -> String<24> {
+    let mut line = String::new();
+    if load.audio_stopped {
+        let _ = line.push_str("AUDIO STOPPED");
+        return line;
+    }
+    let figure = |pct: Option<u16>| {
+        let mut text = String::<3>::new();
+        let _ = match pct {
+            // Three digits are all the line has room for.
+            Some(pct) => write!(text, "{}", pct.min(999)),
+            None => text.push_str("--").map_err(|_| core::fmt::Error),
+        };
+        text
+    };
+    let _ = write!(
+        line,
+        "CPU {}/{} IDLE {}/{}",
+        figure(load.last_pct),
+        figure(load.worst_pct),
+        figure(load.idle_pct),
+        figure(load.lowest_idle_pct),
+    );
+    line
 }
 
 fn draw_value<D: DrawTarget<Color = BinaryColor>>(

@@ -32,6 +32,13 @@ the `View` to draw, or `None` when the screen already shows it. `draw(&view, &mu
 | <img src="../../crates/asperitas-ui/goldens/home_manual.png" width="384" alt="Home screen, manual root"> | <img src="../../crates/asperitas-ui/goldens/home_tracked.png" width="384" alt="Home screen, tracked root"> |
 | **Fine-tune on** | **After a recall** |
 | <img src="../../crates/asperitas-ui/goldens/home_fine.png" width="384" alt="Home screen with the FINE badge"> | <img src="../../crates/asperitas-ui/goldens/home_after_recall.png" width="384" alt="Home screen with knob ticks"> |
+| **Longest load line** | **No load figures yet** |
+| <img src="../../crates/asperitas-ui/goldens/home_load_full.png" width="384" alt="Home screen with three-digit load figures"> | <img src="../../crates/asperitas-ui/goldens/home_load_unavailable.png" width="384" alt="Home screen with dashes for the load figures"> |
+| **Audio ended** | |
+| <img src="../../crates/asperitas-ui/goldens/home_audio_stopped.png" width="384" alt="Home screen with AUDIO STOPPED"> | |
+
+A screen that is starved of processor time cannot redraw, so LED 2 turns magenta while the idle share
+is under 10 %. The lowest figure stays on screen once it redraws again.
 
 - **Note and cents**: the root, to the nearest cent (-50 to +49). While tracked it is the effective
   root: the tracker's pitch plus the offset. `--` means there is no root, as before the first audio
@@ -40,6 +47,13 @@ the `View` to draw, or `None` when the screen already shows it. `draw(&view, &mu
 - **`FINE`**: the encoder moves cents.
 - **`STRUCT` and `DAMP`**: the values in use. After a recall, a tick marks where the knob is. It goes
   when the knob has moved 2 % and taken over.
+- **`CPU 58/73 IDLE 31/12`**: the processor load. `CPU` is the audio callback's time as a share of
+  its 667 us block, last block and longest since boot (over 100 is a block that ran late). `IDLE` is
+  the share of time thread mode, which runs the screen and USB, had nothing to do: over the last
+  half second, and the lowest since 2 s after boot. `--` is a figure that is not available (the
+  callback's, after a debug probe has detached and stopped the cycle counter). `AUDIO STOPPED`
+  replaces the line once the audio path has ended. See
+  [processor load in `main`](daisy-pod.md#processor-load-in-main).
 - **`EXC`**: the excitation preset that button 1 steps. **`SLOT`**: the storage slot, 1 to 4.
 - **`IN`**: input peak, -60 to 0 dBFS. **`FOL`**: follower level, 0 to 1.
 

@@ -243,7 +243,9 @@ source and fine-tune are marked by pattern (`led_root_indicator`, refreshed ever
 LED 1 keeps its boot red and panic red: the colour only applies once the state is Running
 (`asperitas_logging::led::set_user_colour`).
 
-LED 2 shows the input peak of the last 50 ms while the preset does not modulate: off below -40 dBFS,
+LED 2 is magenta while thread mode is close to starving (under 10 % idle over the last half second,
+see [processor load in `main`](#processor-load-in-main)); only a preset gesture covers that.
+Otherwise it shows the input peak of the last 50 ms while the preset does not modulate: off below -40 dBFS,
 green from -40 dBFS, yellow from -12 dBFS, red from -1 dBFS. While modulation is on it shows
 modulation activity instead (`led_modulation`), in colours the level meter does not use, driven by
 the larger of the follower level and the walk's magnitude:
@@ -261,7 +263,7 @@ Adding the `display` feature to the resonator build drives a 2.42 inch SSD1309 1
 display.
 
 `cd firmware && make build BINARY=main FEATURES="seed3 resonator display" LAYOUT=bootloaded`
-(185,292 bytes against 491,520; 159,425 without the display).
+(191,855 bytes against 491,520; 163,620 without the display).
 
 The wiring below has driven a panel from `main`. The firmware cannot tell whether one is connected, because
 the panel never answers.
@@ -389,6 +391,57 @@ input.
 
 To measure this, read counters from DTCM with `probe-rs read` once, at the end: attaching overruns the SAI
 ring, and after the probe detaches the DWT cycle counter is stopped.
+
+#### On the device
+
+`main` shows the load on the display's home screen ([display.md](display.md#home)) and LED 2 turns
+magenta while the idle share is under 10 %. The control task computes both, so they keep up when
+thread mode does not (`firmware/src/load.rs` measures, `asperitas_pod::load` computes).
+
+- **Callback:** DWT `CYCCNT` around the processor in the SAI callback, against 320,000 cycles a block.
+  It leaves out what the driver does around the callback.
+- **Idle:** `main` runs its own thread executor and times its `WFE` with the `embassy_time` tick
+  (32768 Hz), with interrupts masked so the waking interrupt is not counted. Against a 240 MHz
+  timer as a check, the tick total read 1.2 to 1.4 % higher, which is under 0.6 percentage points of the idle figure.
+
+Measured with the resonator and display, the input silent, at the preset the board boots with: callback
+40 to 62 % last and 72 % worst, idle 44 %. A 4 s busy loop put into thread mode for the test read 0 %
+and turned LED 2 magenta (read back from the port registers).
+
+What measuring costs, timed on the board with temporary probes:
+
+| Work | Cycles | How often | Share of the processor |
+|---|---:|---|---:|
+| Callback bookkeeping | 25 to 29 | each block | under 0.01 % |
+| Idle bookkeeping | 67 to 70 mean, 132 worst | each wake, about 7,600 a second | 0.1 % |
+| Computing the figures | about 500 | every 50 ms | under 0.01 % |
+
+What drawing the line costs, from `rig`'s display load with and without it (worst block over three
+excerpts, at a 50 ms and a 5 ms period):
+
+| | Without the line | With it |
+|---|---:|---:|
+| Draw, effect in bypass, mean | 296 to 319 us | 380 to 399 us |
+| Draw, resonator running, mean over a run | 417 to 440 us | 528 to 554 us |
+| Draw, resonator running, highest 1 s mean | 652 to 1038 us | 832 to 1281 us |
+| Worst audio block | 488 to 494 us | 488 to 493 us |
+
+The line changes at most twice a second (`AUDIO STOPPED` at once), and each change sends one more frame.
+Every run had `overrun=0` and `underruns=0`. The loopback cable was not passing signal, so these
+captures carry no audio verdict. Captures: `captures/ASP-169/`.
+
+#### Stack headroom and overruns
+
+The screen shows neither as a number.
+
+- **Stack:** `main` with the resonator and display used at most 20,724 bytes of the 110,020 above its
+  statics in DTCM, leaving 87 KiB. How deep it goes is expected to depend on the build far more than on the controls,
+  so it was measured rather than displayed: build with `--features cortex-m-rt/paint-stack`, run, and read
+  DTCM for the lowest word that no longer holds `0xcccccccc`. The run moved five parameters from the
+  host and, from temporary code, recalled presets, switched the root source and stepped the excitation
+  preset. It did not save a preset or turn a physical control.
+- **Overruns:** one overrun ends the audio path for good, so a count could only read 0 or 1. The
+  screen says `AUDIO STOPPED`; a near miss shows as a worst callback figure close to 100 %.
 
 ### Audio callback cost by part
 
