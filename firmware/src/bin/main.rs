@@ -113,6 +113,13 @@ static EFFECTIVE_ROOT_HZ: AtomicU32 = AtomicU32::new(0);
 /// Poll interval for control surface (~1 kHz).
 const POLL_INTERVAL_MS: u64 = 1;
 
+/// Polls between knob reads in the resonator's control task. A read busy-waits on the ADC for about
+/// 620 us, so one in every poll, on top of the audio callback, leaves thread mode no processor time:
+/// USB never enumerates and the display stalls. The encoder and buttons need every poll; a knob does
+/// not.
+#[cfg(feature = "resonator")]
+const KNOB_TICKS: u32 = 10;
+
 /// The audio callback's state: the shared knob readings and the effect they drive.
 #[cfg(not(feature = "resonator"))]
 struct KnobChain {
@@ -238,7 +245,8 @@ async fn knob_poll_task(knob_state: &'static ControlState<2>, mut knobs: Knobs) 
 #[cfg(feature = "resonator")]
 const LED_TICKS: u32 = 50;
 
-/// Control task for the resonator build: polls the knobs, encoder and buttons at ~1 kHz, applies
+/// Control task for the resonator build: polls the encoder and buttons at ~1 kHz and the knobs at a
+/// tenth of that, applies
 /// the events to the Pod mapping, publishes the control positions for the audio callback, and
 /// drives both LEDs: LED 1 shows the root colour (the effective root while tracked) with the
 /// fine-tune and tracked markers, LED 2 shows modulation activity while the preset modulates and the
@@ -273,9 +281,12 @@ async fn resonator_control_task(
     let mut peak = 0.0f32;
     let mut last_led2: Option<Rgb> = None;
     let mut last_led1: Option<Rgb> = None;
+    let (mut k1, mut k2) = knobs.read();
 
     loop {
-        let (k1, k2) = knobs.read();
+        if tick.is_multiple_of(KNOB_TICKS) {
+            (k1, k2) = knobs.read();
+        }
         controls.poll(|event| surface.apply_event(event));
         state.write(surface.positions([k1, k2]));
         if let Some(request) = surface.tick() {
@@ -539,7 +550,7 @@ async fn main(spawner: embassy_executor::Spawner) {
     audio::start(interface, chain).await;
 
     // Start the resonator's control task below audio (P6) and the flash interrupts (P7). It runs as
-    // soon as it is spawned and blocks about 210 us per poll on the ADC, so it starts only once the
+    // soon as it is spawned and blocks about 620 us on the ADC at each knob read, so it starts only once the
     // audio task has taken over the SAI ring, which holds about 1.3 ms. The callback uses the
     // seeded defaults until then.
     #[cfg(feature = "resonator")]

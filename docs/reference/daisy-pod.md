@@ -263,8 +263,8 @@ display.
 `cd firmware && make build BINARY=main FEATURES="seed3 resonator display" LAYOUT=bootloaded`
 (185,292 bytes against 491,520; 159,425 without the display).
 
-**The display task has run on a board (in `rig`, below), but never with a panel, and `main` with the display
-has not run at all.** The firmware cannot tell whether a panel is connected, because the panel never answers.
+The wiring below has driven a panel from `main`. The firmware cannot tell whether one is connected, because
+the panel never answers.
 
 All pins are on the Pod's `P2` header:
 
@@ -281,8 +281,8 @@ All pins are on the Pod's `P2` header:
 - **Bus:** SPI1, mode 0, 6 MHz. The kernel clock is PLL1_Q at 48 MHz, divided by 8. The SSD1309 allows
   10 MHz (clock cycle at least 100 ns, datasheet v1.1 table 13-4). The derivation is in the module docs
   of `display.rs`.
-- **Not checked yet:** that the module is set to SPI rather than I2C, and that the Seed3's 3.3 V rail
-  carries the panel's supply current.
+- **The module must be set to SPI** (the `R8` position on its back, not `R9`).
+- **Not checked:** how much of the Seed3's 3.3 V rail the panel draws.
 - **After an SPI error** the firmware logs one line, then resets and restarts the panel every second
   until a screen gets through.
 
@@ -363,8 +363,30 @@ all runs:
 One capture per cell, with its report, is in `captures/ASP-168.4/` (`-baseline`, `-display-idle`,
 `-display`, `-display-5ms`). The baselines are from commit 80adbc8, the others from 88d1aaf.
 
-Not covered: `rig` has no control task, so controls, display and audio together in `main` are not
-measured. Only the home screen was drawn.
+`rig` has no control task, so these figures do not cover `main`: see
+[processor load in `main`](#processor-load-in-main). Only the home screen was drawn.
+
+### Processor load in `main`
+
+**A knob read is the largest single cost in the control task.** `Knobs::read` busy-waits on the ADC, and
+`main`'s resonator build reads the knobs every 10th poll (100 Hz) for that reason. Measured on the board
+with `main`, resonator and no display, at 480 MHz:
+
+| Work | Time | Period | Share of the processor |
+|---|---:|---:|---:|
+| Audio callback, last block / worst | 372 to 376 us / 490 us | 667 us | 56 to 73% |
+| Both knobs, read before audio starts | 620 us | 10 ms | 6% (62% at 1 ms) |
+
+With the knobs read every 1 ms the total passed 100%. Thread mode, which answers USB and draws the
+display, got no time: the board never enumerated (macOS logs `setAddress` timing out, then
+`persistent enumeration failures`) and the screen redrew seconds late or froze, while audio and the
+controls carried on. It happened with and without `display`. How close it sits to 100% depends on the
+audio load, which moves with the controls and the input.
+
+A read still holds up the encoder and button poll: 1.3 ms was measured for one while audio preempted it.
+
+To measure this, read counters from DTCM with `probe-rs read` once, at the end: attaching overruns the
+SAI ring, and after the probe detaches the DWT cycle counter is stopped.
 
 ### Audio callback cost by part
 
@@ -468,7 +490,7 @@ Durable facts from a bench listening session; the full record is in
   1.3 ms per half-transfer before `read` returns `sai::Error::Overrun`; after an overrun the audio loop
   ends and stays ended.
 - **The resonator build's control task has its own interrupt executor** (the unused SWPMI1 vector,
-  priority P8). It polls the knobs, encoder and buttons at 1 kHz, sets the LEDs and saves presets. P8
+  priority P8). It polls the encoder and buttons at 1 kHz and the knobs at 100 Hz, sets the LEDs and saves presets. P8
   is above thread mode, so slow work there cannot make the encoder miss steps, and below audio (P6) and
   the flash interrupts (P7), so audio preempts it and its flash waits still complete. It starts after
   the audio task. Data it shares with thread mode needs an atomic or a critical section. The patch

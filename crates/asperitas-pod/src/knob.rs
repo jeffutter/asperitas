@@ -7,8 +7,9 @@
 //!
 //! embassy-stm32 ADC supports hardware averaging via `AdcConfig::averaging`.
 //! We use `Averaging::Samples16`, which gives ~4x noise reduction (√16 = 4)
-//! per ST AN2834, at ~105 µs latency (16 × ~6.6 µs conversion). This is well
-//! within a 1 ms budget for 1 kHz polling. If residual jitter is visible on
+//! per ST AN2834, at ~310 µs latency per channel (measured on the board). Both channels
+//! together take most of a millisecond, so a caller with other work must not read them
+//! every 1 ms. If residual jitter is visible on
 //! hardware, the sample count may be increased to Samples32 or
 //! an EMA filter layered on top.
 //!
@@ -134,9 +135,9 @@ mod hw {
         /// knobs reaching exactly 0.0 and 1.0 at their physical stops. This is
         /// the conventional direction, so nothing is inverted here.
         ///
-        /// Each read blocks for the duration of the ADC conversion (~105 µs with
-        /// Samples16). Sequential reads of two channels take ~210 µs total, well
-        /// within a 1 kHz polling budget.
+        /// Each read busy-waits for the ADC conversion with Samples16: about 620 µs
+        /// for the two channels, measured on the board. That is most of a 1 kHz
+        /// period, so a caller with other work must read less often than that.
         ///
         /// Safe to call from any non-audio-callback context.
         pub fn read(&mut self) -> (f32, f32) {

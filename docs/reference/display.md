@@ -2,8 +2,8 @@
 
 What the Pod's 128x64 monochrome OLED shows, and the rules for when. The code is the `no_std` crate
 `crates/asperitas-ui`. `main` drives the panel when built with the `resonator` and `display` features
-(`firmware/src/display.rs`); the task has run on a board, but nothing here has
-been seen on a panel yet. The wiring and the build command are
+(`firmware/src/display.rs`); it has run on a panel, though the
+screens have not been checked one by one against the pictures below. The wiring and the build command are
 in [daisy-pod.md](daisy-pod.md#display), and the driver choice is in
 [the OLED design](../plans/2026-12-25-oled-display-design.md).
 
