@@ -185,25 +185,33 @@ fn draw_home<D: DrawTarget<Color = BinaryColor>>(
     };
 
     note(target, Point::zero(), home.note)?;
-    let (status, offset) = match home.root {
-        RootStatus::Manual => ("MANUAL", String::new()),
-        RootStatus::Tracked { offset_cents } => ("TRACKED", offset_text(offset_cents)),
+    // At most 14 characters, which clears the note beside it.
+    let mut status = String::<14>::new();
+    let _ = match home.root {
+        RootStatus::Manual => status.push_str("MANUAL").map_err(|_| core::fmt::Error),
+        RootStatus::Tracked { offset_cents } => {
+            write!(status, "TRK {}", offset_text(offset_cents))
+        }
     };
     let right = |y| Point::new(TEXT_RIGHT, y);
-    text(target, status, right(0), &FONT_6X10, Alignment::Right)?;
-    text(target, &offset, right(10), &FONT_6X10, Alignment::Right)?;
+    text(target, &status, right(0), &FONT_5X8, Alignment::Right)?;
+    if let Some(load) = home.load {
+        text(
+            target,
+            &load_text(load),
+            right(10),
+            &FONT_5X8,
+            Alignment::Right,
+        )?;
+    }
     if home.fine {
-        badge(target, Point::new(42, 11), "FINE")?;
+        badge(target, Point::new(0, 39), "FINE")?;
     }
 
     for (label, y, value) in [("STRUCT", 22, home.structure), ("DAMP", 31, home.damping)] {
         small(target, label, 0, y)?;
         let area = Rectangle::new(Point::new(HOME_BAR_X, y), Size::new(BAR_FILL + 2, 7));
         bar(target, area, value)?;
-    }
-
-    if let Some(load) = home.load {
-        small(target, &load_text(load), 0, 40)?;
     }
 
     let mut line = String::<8>::new();
@@ -220,9 +228,9 @@ fn draw_home<D: DrawTarget<Color = BinaryColor>>(
     Ok(())
 }
 
-/// Callback load as last/worst, then idle time as now/lowest, such as `CPU 58/73 IDLE 31/12`: at
-/// most 24 characters.
-fn load_text(load: Load) -> String<24> {
+/// Callback load as last/worst, then idle time as now/lowest, such as `C58/73 I31/12`: at most 17
+/// characters.
+fn load_text(load: Load) -> String<17> {
     let mut line = String::new();
     if load.audio_stopped {
         let _ = line.push_str("AUDIO STOPPED");
@@ -239,7 +247,7 @@ fn load_text(load: Load) -> String<24> {
     };
     let _ = write!(
         line,
-        "CPU {}/{} IDLE {}/{}",
+        "C{}/{} I{}/{}",
         figure(load.last_pct),
         figure(load.worst_pct),
         figure(load.idle_pct),

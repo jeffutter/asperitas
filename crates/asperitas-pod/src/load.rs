@@ -5,6 +5,12 @@ use embassy_time::{Duration, Instant};
 
 /// Time over which idle time is averaged. The callback figures are refreshed at the same rate.
 pub const WINDOW: Duration = Duration::from_millis(500);
+/// How far back the worst callback and the lowest idle figures reach. They cover at least this less
+/// one 5 s step.
+pub const HISTORY: Duration = Duration::from_secs(60);
+/// The step in which old extremes are forgotten.
+const BUCKET: Duration = Duration::from_secs(5);
+const BUCKETS: usize = (HISTORY.as_ticks() / BUCKET.as_ticks()) as usize;
 /// Windows that start earlier than this do not count towards the lowest idle figure, so boot and
 /// the display's panel reset are not in it.
 pub const WARM_UP: Instant = Instant::from_millis(2000);
@@ -16,11 +22,11 @@ pub const LOW_IDLE_PCT: u16 = 10;
 pub struct Load {
     /// The last audio block's callback time, as a share of the block period.
     pub last_pct: Option<u16>,
-    /// The longest callback since boot, likewise. Over 100 is a block that ran past its period.
+    /// The longest callback in the last [`HISTORY`], likewise. Over 100 is a block that ran past its period.
     pub worst_pct: Option<u16>,
     /// Share of the last window thread mode slept.
     pub idle_pct: Option<u16>,
-    /// The smallest `idle_pct` since [`WARM_UP`].
+    /// The smallest `idle_pct` in the last [`HISTORY`], leaving out [`WARM_UP`].
     pub lowest_idle_pct: Option<u16>,
     /// The audio path has ended.
     pub audio_stopped: bool,
@@ -38,14 +44,60 @@ impl Load {
 pub struct LoadMeter {
     /// When the running window started, and the idle total then.
     window: Option<(Instant, u32)>,
+    /// The longest callback seen since the last window closed, in cycles.
+    pending_worst: u32,
+    history: History,
     load: Load,
+}
+
+/// The extremes of each [`BUCKET`] in the last [`HISTORY`].
+#[derive(Clone, Debug, Default)]
+struct History {
+    /// Indexed by bucket number modulo the length.
+    buckets: [Extremes; BUCKETS],
+    /// The number of the newest bucket, counted from boot.
+    newest: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Extremes {
+    worst_pct: Option<u16>,
+    lowest_idle_pct: Option<u16>,
+}
+
+impl History {
+    /// Forget what has aged out by `now`, then add `seen`.
+    fn add(&mut self, now: Instant, seen: Extremes) {
+        let number = now.as_ticks() / BUCKET.as_ticks();
+        let entered = number.saturating_sub(self.newest).min(BUCKETS as u64);
+        for age in 0..entered {
+            self.buckets[((number - age) % BUCKETS as u64) as usize] = Extremes::default();
+        }
+        self.newest = number;
+        let bucket = &mut self.buckets[(number % BUCKETS as u64) as usize];
+        bucket.worst_pct = bucket.worst_pct.max(seen.worst_pct);
+        bucket.lowest_idle_pct = lower(bucket.lowest_idle_pct, seen.lowest_idle_pct);
+    }
+
+    fn worst_pct(&self) -> Option<u16> {
+        self.buckets.iter().filter_map(|b| b.worst_pct).max()
+    }
+
+    fn lowest_idle_pct(&self) -> Option<u16> {
+        self.buckets.iter().filter_map(|b| b.lowest_idle_pct).min()
+    }
+}
+
+/// The smaller of two figures, either of which may be missing.
+fn lower(a: Option<u16>, b: Option<u16>) -> Option<u16> {
+    a.into_iter().chain(b).min()
 }
 
 impl LoadMeter {
     /// Take the counters at `now`. `idle_total` is the running total of idle time in
     /// `embassy_time` ticks, which may wrap. `last_cycles`, `worst_cycles` and `period_cycles` are
-    /// callback times and the block period on one cycle counter; zero means the counter gave
-    /// nothing. The figures change once per [`WINDOW`], `audio_stopped` at once.
+    /// callback times and the block period on one cycle counter, `worst_cycles` being the longest
+    /// since the previous call; zero means the counter gave nothing. The figures change once per [`WINDOW`], `audio_stopped` at once.
     pub fn update(
         &mut self,
         now: Instant,
@@ -56,6 +108,7 @@ impl LoadMeter {
         audio_stopped: bool,
     ) -> Load {
         self.load.audio_stopped = audio_stopped;
+        self.pending_worst = self.pending_worst.max(worst_cycles);
         let Some((start, idle_at_start)) = self.window else {
             self.window = Some((now, idle_total));
             return self.load;
@@ -70,14 +123,17 @@ impl LoadMeter {
         let idle = u64::from(idle_total.wrapping_sub(idle_at_start));
         let idle_pct = percent(idle, elapsed.as_ticks()).map(|pct| pct.min(100));
         self.load.idle_pct = idle_pct;
-        if start >= WARM_UP {
-            self.load.lowest_idle_pct = self.load.lowest_idle_pct.into_iter().chain(idle_pct).min();
-        }
         let callback = |cycles: u32| {
             percent(u64::from(cycles), u64::from(period_cycles)).filter(|_| cycles != 0)
         };
         self.load.last_pct = callback(last_cycles);
-        self.load.worst_pct = callback(worst_cycles);
+        let seen = Extremes {
+            worst_pct: callback(core::mem::take(&mut self.pending_worst)),
+            lowest_idle_pct: idle_pct.filter(|_| start >= WARM_UP),
+        };
+        self.history.add(now, seen);
+        self.load.worst_pct = self.history.worst_pct();
+        self.load.lowest_idle_pct = self.history.lowest_idle_pct();
         self.load
     }
 }
@@ -149,7 +205,37 @@ mod tests {
     }
 
     #[test]
-    fn lowest_idle_skips_the_warm_up_and_latches() {
+    fn extremes_are_forgotten_after_the_history() {
+        let mut meter = LoadMeter::default();
+        let mut idle = 0u32;
+        let mut at = |ms: u64, worst: u32, idle_pct: u64| {
+            idle =
+                idle.wrapping_add((Duration::from_millis(500).as_ticks() * idle_pct / 100) as u32);
+            meter.update(Instant::from_millis(ms), idle, 1, worst, PERIOD, false)
+        };
+        at(2000, 0, 50);
+        // A spike between two windows' closing calls counts.
+        at(2100, PERIOD, 0);
+        let load = at(2500, PERIOD / 2, 5);
+        assert_eq!(load.worst_pct, Some(100));
+        let spike = load.lowest_idle_pct;
+        for step in 1..=110 {
+            let load = at(2500 + step * 500, PERIOD / 4, 50);
+            assert_eq!((load.worst_pct, load.lowest_idle_pct), (Some(100), spike));
+        }
+        for step in 111..=130 {
+            at(2500 + step * 500, PERIOD / 4, 50);
+        }
+        let load = at(2500 + 131 * 500, PERIOD / 4, 50);
+        assert_eq!(load.worst_pct, Some(25));
+        assert!(load.lowest_idle_pct > spike);
+        // A stall longer than the history leaves only what follows it.
+        let load = at(600_000, PERIOD / 2, 50);
+        assert_eq!(load.worst_pct, Some(50));
+    }
+
+    #[test]
+    fn lowest_idle_skips_the_warm_up_and_holds() {
         let mut feed = Feed::at(0, 0);
         for _ in 0..4 {
             assert_eq!(feed.after(500, 0).lowest_idle_pct, None);
@@ -188,7 +274,8 @@ mod tests {
         );
         assert_eq!((load.last_pct, load.worst_pct), (None, Some(150)));
         let load = meter.update(Instant::from_millis(1000), 0, 1000, 1000, 0, false);
-        assert_eq!((load.last_pct, load.worst_pct), (None, None));
+        // An earlier worst stays until it ages out.
+        assert_eq!((load.last_pct, load.worst_pct), (None, Some(150)));
     }
 
     #[test]

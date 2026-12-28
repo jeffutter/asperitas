@@ -311,7 +311,7 @@ async fn resonator_control_task(
                 embassy_time::Instant::now(),
                 load::IDLE_TICKS.load(Ordering::Relaxed),
                 load::LAST_BLOCK_CYCLES.load(Ordering::Relaxed),
-                load::WORST_BLOCK_CYCLES.load(Ordering::Relaxed),
+                load::WORST_BLOCK_CYCLES.swap(0, Ordering::Relaxed),
                 block_period_cycles,
                 audio::AUDIO_EXIT.load(Ordering::Relaxed) != 0,
             );

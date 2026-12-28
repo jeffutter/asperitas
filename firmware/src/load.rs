@@ -9,7 +9,8 @@ use embassy_time::Instant;
 /// Core cycles the last audio block's callback took. Zero while the cycle counter is stopped, as
 /// it is before [`start_cycle_counter`] and after a probe detaches.
 pub static LAST_BLOCK_CYCLES: AtomicU32 = AtomicU32::new(0);
-/// The most cycles any callback has taken since boot.
+/// The most cycles any callback has taken since this was last taken, which the control task does by
+/// swapping in zero.
 pub static WORST_BLOCK_CYCLES: AtomicU32 = AtomicU32::new(0);
 /// Time the thread executor has slept, in `embassy_time` ticks. It wraps.
 pub static IDLE_TICKS: AtomicU32 = AtomicU32::new(0);
