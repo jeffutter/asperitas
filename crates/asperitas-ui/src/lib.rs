@@ -13,7 +13,7 @@ mod draw;
 mod snapshot;
 mod ui;
 
-pub use draw::{badge, bar, draw, meter, note};
+pub use draw::{badge, bar, draw, meter, note, Halved};
 pub use snapshot::{Meters, UiSnapshot};
 pub use ui::{
     Bar, Home, Note, Power, RootStatus, Ui, Value, View, DIM_AFTER_MS, OFF_AFTER_MS, OVERLAY_MS,

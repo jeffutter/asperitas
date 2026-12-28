@@ -195,7 +195,7 @@ pub struct Ui {
 impl Ui {
     /// Take the state at `now_ms` (any clock that does not go back) and give the view to draw, or
     /// `None` when the screen already shows it or [`power`](Self::power) is [`Power::Off`]. The
-    /// first view after the screen was off is always given.
+    /// first view after a change of power is always given, to be drawn for the new one.
     ///
     /// Activity is audio on the input, a control that moves, a preset gesture, or the audio path
     /// ending. Without any the screen dims after [`DIM_AFTER_MS`] and goes off after
@@ -204,10 +204,13 @@ impl Ui {
     /// A preset result covers the slot selection, which covers a value overlay, which covers the
     /// home screen.
     pub fn update(&mut self, snapshot: &UiSnapshot, now_ms: u64) -> Option<&View> {
-        self.power = self.power_at(snapshot, now_ms);
-        let view = self.view(snapshot, now_ms);
-        if self.power == Power::Off {
+        let power = self.power_at(snapshot, now_ms);
+        if power != self.power {
+            self.power = power;
             self.shown = None;
+        }
+        let view = self.view(snapshot, now_ms);
+        if power == Power::Off {
             return None;
         }
         if self.shown.as_ref() == Some(&view) {

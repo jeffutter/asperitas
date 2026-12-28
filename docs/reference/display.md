@@ -40,7 +40,8 @@ the `View` to draw, or `None` when the screen already shows it. `draw(&view, &mu
 ### Dimming
 
 The screen dims after 30 s without activity and goes off after 60 s (`DIM_AFTER_MS` and
-`OFF_AFTER_MS` in `asperitas-ui`). Any of these is activity and brings it back at full brightness:
+`OFF_AFTER_MS` in `asperitas-ui`). Dimmed is the panel's lowest contrast with every other pixel lit,
+in a checkerboard, because the contrast alone is still bright. Any of these is activity and brings it back at full brightness:
 
 - input audio with a peak of -50 dBFS or more,
 - a knob, encoder or button that changes what a control is set to, fine-tune or the preset slot,
