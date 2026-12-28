@@ -15,7 +15,9 @@ mod ui;
 
 pub use draw::{badge, bar, draw, meter, note};
 pub use snapshot::{Meters, UiSnapshot};
-pub use ui::{Bar, Home, Note, RootStatus, Ui, Value, View, OVERLAY_MS};
+pub use ui::{
+    Bar, Home, Note, Power, RootStatus, Ui, Value, View, DIM_AFTER_MS, OFF_AFTER_MS, OVERLAY_MS,
+};
 
 /// Screen width in pixels.
 pub const WIDTH: u32 = 128;

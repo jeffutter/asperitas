@@ -37,6 +37,18 @@ the `View` to draw, or `None` when the screen already shows it. `draw(&view, &mu
 | **Audio ended** | |
 | <img src="../../crates/asperitas-ui/goldens/home_audio_stopped.png" width="384" alt="Home screen with AUDIO STOPPED"> | |
 
+### Dimming
+
+The screen dims after 30 s without activity and goes off after 60 s (`DIM_AFTER_MS` and
+`OFF_AFTER_MS` in `asperitas-ui`). Any of these is activity and brings it back at full brightness:
+
+- input audio with a peak of -50 dBFS or more,
+- a knob, encoder or button that changes what a control is set to, fine-tune or the preset slot,
+- a preset gesture,
+- the audio path ending.
+
+The press or turn that wakes the screen also does its usual job. The LEDs are not affected.
+
 A screen that is starved of processor time cannot redraw, so LED 2 turns magenta while the idle share
 is under 10 %. The lowest figure stays on screen for a minute once it redraws again.
 

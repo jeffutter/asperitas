@@ -10,7 +10,10 @@ use asperitas_pod::encoder::ControlEvent::{
 use asperitas_pod::load::Load;
 use asperitas_pod::preset_gesture::PresetOutcome;
 use asperitas_pod::resonator_surface::{led_root_colour, ROOT_COLOURS};
-use asperitas_ui::{draw, Bar, Home, Note, RootStatus, View, HEIGHT, OVERLAY_MS, WIDTH};
+use asperitas_ui::{
+    draw, Bar, Home, Note, Power, RootStatus, View, DIM_AFTER_MS, HEIGHT, OFF_AFTER_MS, OVERLAY_MS,
+    WIDTH,
+};
 use embedded_graphics::{pixelcolor::BinaryColor, prelude::*, primitives::Rectangle};
 use screens::Bench;
 
@@ -403,4 +406,36 @@ fn nothing_is_drawn_off_the_screen() {
             assert_eq!(draw(&bench.view, &mut Strict), Ok(()), "{}", spec.name);
         }
     }
+}
+
+#[test]
+fn an_idle_screen_dims_then_goes_off_and_a_control_wakes_it() {
+    let mut bench = Bench::new();
+    bench.meters.input_peak = 0.0;
+    bench.run(DIM_AFTER_MS - 100);
+    assert_eq!(bench.ui.power(), Power::On);
+    bench.run(100);
+    assert_eq!(bench.ui.power(), Power::Dim);
+    bench.run(OFF_AFTER_MS - DIM_AFTER_MS);
+    assert_eq!(bench.ui.power(), Power::Off);
+    assert!(!bench.run(1000));
+    bench.events(&[EncoderDelta(1)]);
+    assert!(bench.run(50));
+    assert_eq!(bench.ui.power(), Power::On);
+    assert_eq!(overlay(&bench).0, "ROOT");
+}
+
+#[test]
+fn audio_keeps_the_screen_on_and_wakes_it_with_the_same_picture_drawn_again() {
+    let mut bench = Bench::new();
+    bench.meters.input_peak = 0.01;
+    bench.run(2 * OFF_AFTER_MS);
+    assert_eq!(bench.ui.power(), Power::On);
+    // Below -50 dBFS is not activity.
+    bench.meters.input_peak = 0.001;
+    bench.run(OFF_AFTER_MS + 100);
+    assert_eq!(bench.ui.power(), Power::Off);
+    bench.meters.input_peak = 0.01;
+    assert!(bench.run(50));
+    assert_eq!(bench.ui.power(), Power::On);
 }

@@ -42,6 +42,12 @@ const LABELS: [&str; RESONATOR_KNOB_COUNT] = [
 pub const OVERLAY_MS: u64 = 1000;
 /// How far a knob's control moves before its overlay opens. ADC noise stays below this.
 const KNOB_THRESHOLD: f32 = 0.01;
+/// How long without activity before the screen dims, in milliseconds.
+pub const DIM_AFTER_MS: u64 = 30_000;
+/// How long without activity before the screen goes off, in milliseconds.
+pub const OFF_AFTER_MS: u64 = 60_000;
+/// The input peak from which audio counts as activity, linear: -50 dBFS.
+const ACTIVE_PEAK: f32 = 0.003_162;
 /// The offset's range either way, in cents.
 const OFFSET_LIMIT_CENTS: f32 = 4800.0;
 /// The input meter's empty end, in dBFS.
@@ -155,27 +161,94 @@ struct Overlay {
     ends_ms: u64,
 }
 
-/// The display's own state: which overlay is up, and what was last shown.
+/// How the panel should be lit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Power {
+    #[default]
+    On,
+    Dim,
+    Off,
+}
+
+/// What a player's hands leave behind in a snapshot, as of the last activity.
+#[derive(Clone, Copy, Debug)]
+struct Touched {
+    at_ms: u64,
+    values: [f32; RESONATOR_KNOB_COUNT],
+    knobs: [f32; 2],
+    fine: bool,
+    slot: u8,
+    audio_stopped: bool,
+}
+
+/// The display's own state: which overlay is up, what was last shown and when it was last needed.
 #[derive(Clone, Debug, Default)]
 pub struct Ui {
     /// Per control, the value a change is measured from. `None` before the first snapshot.
     reference: Option<[f32; RESONATOR_KNOB_COUNT]>,
     overlay: Option<Overlay>,
     shown: Option<View>,
+    touched: Option<Touched>,
+    power: Power,
 }
 
 impl Ui {
     /// Take the state at `now_ms` (any clock that does not go back) and give the view to draw, or
-    /// `None` when the screen already shows it.
+    /// `None` when the screen already shows it or [`power`](Self::power) is [`Power::Off`]. The
+    /// first view after the screen was off is always given.
+    ///
+    /// Activity is audio on the input, a control that moves, a preset gesture, or the audio path
+    /// ending. Without any the screen dims after [`DIM_AFTER_MS`] and goes off after
+    /// [`OFF_AFTER_MS`].
     ///
     /// A preset result covers the slot selection, which covers a value overlay, which covers the
     /// home screen.
     pub fn update(&mut self, snapshot: &UiSnapshot, now_ms: u64) -> Option<&View> {
+        self.power = self.power_at(snapshot, now_ms);
         let view = self.view(snapshot, now_ms);
+        if self.power == Power::Off {
+            self.shown = None;
+            return None;
+        }
         if self.shown.as_ref() == Some(&view) {
             return None;
         }
         Some(self.shown.insert(view))
+    }
+
+    /// How the panel should be lit, as of the last [`update`](Self::update).
+    pub fn power(&self) -> Power {
+        self.power
+    }
+
+    fn power_at(&mut self, snapshot: &UiSnapshot, now_ms: u64) -> Power {
+        let audio_stopped = snapshot.meters.load.is_some_and(|load| load.audio_stopped);
+        let now = Touched {
+            at_ms: now_ms,
+            values: snapshot.values,
+            knobs: snapshot.knobs,
+            fine: snapshot.fine,
+            slot: snapshot.slot,
+            audio_stopped,
+        };
+        let touched = self.touched.get_or_insert(now);
+        // The knobs are compared too, because a held value does not follow its knob.
+        let active = snapshot.meters.input_peak >= ACTIVE_PEAK
+            || snapshot.preset.is_some()
+            || (0..RESONATOR_KNOB_COUNT)
+                .any(|index| moved(index, snapshot.values[index], touched.values[index]))
+            || (0..2).any(|knob| (now.knobs[knob] - touched.knobs[knob]).abs() > KNOB_THRESHOLD)
+            || now.fine != touched.fine
+            || now.slot != touched.slot
+            || now.audio_stopped != touched.audio_stopped;
+        if active {
+            *touched = now;
+        }
+        match now_ms.saturating_sub(touched.at_ms) {
+            idle if idle >= OFF_AFTER_MS => Power::Off,
+            idle if idle >= DIM_AFTER_MS => Power::Dim,
+            _ => Power::On,
+        }
     }
 
     fn view(&mut self, snapshot: &UiSnapshot, now_ms: u64) -> View {
@@ -194,11 +267,7 @@ impl Ui {
         let mut changed = None;
         for index in 0..RESONATOR_KNOB_COUNT {
             // Measured from the reference and not the last snapshot, so a slow turn counts too.
-            let moved = match index {
-                STRUCTURE | DAMPING => (values[index] - reference[index]).abs() > KNOB_THRESHOLD,
-                _ => values[index] != reference[index],
-            };
-            if moved {
+            if moved(index, values[index], reference[index]) {
                 reference[index] = values[index];
                 // Button 1 moves the preset and its modulation row together: the first one names it.
                 changed = changed.or(Some(index));
@@ -215,6 +284,14 @@ impl Ui {
             Some(overlay) => View::Value(value(values, overlay.index)),
             None => View::Home(home(snapshot)),
         }
+    }
+}
+
+/// Whether the control at `index` has changed from `reference`, beyond what ADC noise does.
+fn moved(index: usize, value: f32, reference: f32) -> bool {
+    match index {
+        STRUCTURE | DAMPING => (value - reference).abs() > KNOB_THRESHOLD,
+        _ => value != reference,
     }
 }
 

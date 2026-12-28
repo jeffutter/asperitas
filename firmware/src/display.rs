@@ -29,7 +29,7 @@
 //! would hang thread mode (console, host control, LED blink), though not audio or the controls.
 
 use asperitas_logging::error;
-use asperitas_ui::{Ui, UiSnapshot};
+use asperitas_ui::{Power, Ui, UiSnapshot};
 use core::sync::atomic::{AtomicU32, Ordering};
 use cortex_m::peripheral::DWT;
 use daisy_embassy::hal::gpio::{Level, Output, Speed};
@@ -183,6 +183,8 @@ async fn run_panel(
 
     // A new `Ui` has shown nothing, so the first snapshot after a restart always draws.
     let mut ui = Ui::default();
+    // `init` leaves the panel on at normal brightness.
+    let mut power = Power::On;
     loop {
         let snapshot = SNAPSHOT.wait().await;
         if let Some(view) = ui.update(&snapshot, Instant::now().as_millis()) {
@@ -196,6 +198,18 @@ async fn run_panel(
             FLUSH.add(sent.wrapping_sub(drawn));
             FRAMES.fetch_add(1, Ordering::Relaxed);
             *failing = false;
+        }
+        // After the frame, so a panel that wakes shows the current screen.
+        if ui.power() != power {
+            power = ui.power();
+            match power {
+                Power::On => {
+                    panel.set_brightness(Brightness::NORMAL)?;
+                    panel.set_display_on(true)?;
+                }
+                Power::Dim => panel.set_brightness(Brightness::DIMMEST)?,
+                Power::Off => panel.set_display_on(false)?,
+            }
         }
     }
 }
