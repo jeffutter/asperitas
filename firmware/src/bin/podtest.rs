@@ -10,6 +10,7 @@ use asperitas_pod::encoder::{ControlEvent, ControlSurface};
 use asperitas_pod::knob::Knobs;
 use asperitas_pod::led::{Led2, Led2Color};
 use asperitas_pod::ticker_guard::should_reset;
+use daisy_embassy::hal::interrupt::Priority;
 use daisy_embassy::hal::{bind_interrupts, peripherals, usb};
 use daisy_embassy::{hal, new_daisy_board, DaisyBoard};
 
@@ -151,7 +152,8 @@ async fn main(spawner: embassy_executor::Spawner) {
     let adc1 = unsafe { hal::peripherals::ADC1::steal() };
     let knob1_pin = unsafe { hal::peripherals::PC4::steal() };
     let knob2_pin = unsafe { hal::peripherals::PC0::steal() };
-    let mut knobs = Knobs::new(adc1, knob1_pin, knob2_pin);
+    let dma = unsafe { hal::peripherals::DMA2_CH0::steal() };
+    let mut knobs = Knobs::new(adc1, knob1_pin, knob2_pin, dma, Priority::P7);
 
     let enc_a = unsafe { hal::peripherals::PD11::steal() };
     let enc_b = unsafe { hal::peripherals::PA0::steal() };
@@ -207,7 +209,7 @@ async fn main(spawner: embassy_executor::Spawner) {
             // permille quantises to 1/1000 — coarse enough to floor the very
             // number being measured. Full scale is 65535; see
             // asperitas_pod::knob::POT_FULL_SCALE_COUNTS.
-            let (r1, r2) = knobs.read_raw();
+            let (r1, r2) = knobs.read_raw().await;
             if knob_log_tick.is_multiple_of(KNOB_LOG_THROTTLE) {
                 info!("[podtest] t={} r1={} r2={}", now_ms, r1, r2);
             }

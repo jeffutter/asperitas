@@ -368,25 +368,27 @@ One capture per cell, with its report, is in `captures/ASP-168.4/` (`-baseline`,
 
 ### Processor load in `main`
 
-**A knob read is the largest single cost in the control task.** `Knobs::read` busy-waits on the ADC, and
-`main`'s resonator build reads the knobs every 10th poll (100 Hz) for that reason. Measured on the board
-with `main`, resonator and no display, at 480 MHz:
+**Audio is by far the largest load, and nothing else may busy-wait.** Measured on the board with `main`,
+resonator, at 480 MHz:
 
 | Work | Time | Period | Share of the processor |
 |---|---:|---:|---:|
 | Audio callback, last block / worst | 372 to 376 us / 490 us | 667 us | 56 to 73% |
-| Both knobs, read before audio starts | 620 us | 10 ms | 6% (62% at 1 ms) |
+| Control poll, shortest | 0.6 us | 1 ms | under 0.1% |
+| Control poll, longest (wall time, audio preempting) | 464 us | - | - |
 
-With the knobs read every 1 ms the total passed 100%. Thread mode, which answers USB and draws the
-display, got no time: the board never enumerated (macOS logs `setAddress` timing out, then
-`persistent enumeration failures`) and the screen redrew seconds late or froze, while audio and the
-controls carried on. It happened with and without `display`. How close it sits to 100% depends on the
-audio load, which moves with the controls and the input.
+The knobs are converted by ADC1 and DMA2 channel 0 in a task of their own on the control executor, so the
+620 us a read of both takes is waiting, not work. At rest the readings and their noise match a blocking read
+(standard deviation 2.9 and 2.1 counts of 65535 over 15 s in `podtest`, against 2.8 and 2.1).
 
-A read still holds up the encoder and button poll: 1.3 ms was measured for one while audio preempted it.
+**Why it matters.** With a blocking read every 1 ms the total passed 100%. Thread mode, which answers USB and
+draws the display, got no time: the board never enumerated (macOS logs `setAddress` timing out, then
+`persistent enumeration failures`) and the screen redrew seconds late or froze, while audio and the controls
+carried on. How close a build sits to 100% depends on the audio load, which moves with the controls and the
+input.
 
-To measure this, read counters from DTCM with `probe-rs read` once, at the end: attaching overruns the
-SAI ring, and after the probe detaches the DWT cycle counter is stopped.
+To measure this, read counters from DTCM with `probe-rs read` once, at the end: attaching overruns the SAI
+ring, and after the probe detaches the DWT cycle counter is stopped.
 
 ### Audio callback cost by part
 
@@ -490,7 +492,7 @@ Durable facts from a bench listening session; the full record is in
   1.3 ms per half-transfer before `read` returns `sai::Error::Overrun`; after an overrun the audio loop
   ends and stays ended.
 - **The resonator build's control task has its own interrupt executor** (the unused SWPMI1 vector,
-  priority P8). It polls the encoder and buttons at 1 kHz and the knobs at 100 Hz, sets the LEDs and saves presets. P8
+  priority P8). It reads the knobs, polls the encoder and buttons at 1 kHz, sets the LEDs and saves presets. P8
   is above thread mode, so slow work there cannot make the encoder miss steps, and below audio (P6) and
   the flash interrupts (P7), so audio preempts it and its flash waits still complete. It starts after
   the audio task. Data it shares with thread mode needs an atomic or a critical section. The patch

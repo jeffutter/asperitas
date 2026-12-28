@@ -33,7 +33,8 @@ use asperitas_pod::resonator_surface::{
 };
 use asperitas_pod::ticker_guard::should_reset;
 #[cfg(feature = "resonator")]
-use daisy_embassy::hal::interrupt::{InterruptExt, Priority};
+use daisy_embassy::hal::interrupt::InterruptExt;
+use daisy_embassy::hal::interrupt::Priority;
 use daisy_embassy::hal::{bind_interrupts, peripherals, usb};
 #[cfg(feature = "resonator")]
 use daisy_embassy::hal::{dma, interrupt, qspi};
@@ -85,8 +86,7 @@ impl<const N: usize> ControlState<N> {
     }
 }
 
-/// The patch's two knobs.
-#[cfg(not(feature = "resonator"))]
+/// The two knobs, as the knob task last read them.
 static KNOB_STATE: ControlState<2> = ControlState::new();
 
 /// The resonator's control positions: root, structure, damping, spread, preset, then the modulation
@@ -112,13 +112,6 @@ static EFFECTIVE_ROOT_HZ: AtomicU32 = AtomicU32::new(0);
 
 /// Poll interval for control surface (~1 kHz).
 const POLL_INTERVAL_MS: u64 = 1;
-
-/// Polls between knob reads in the resonator's control task. A read busy-waits on the ADC for about
-/// 620 us, so one in every poll, on top of the audio callback, leaves thread mode no processor time:
-/// USB never enumerates and the display stalls. The encoder and buttons need every poll; a knob does
-/// not.
-#[cfg(feature = "resonator")]
-const KNOB_TICKS: u32 = 10;
 
 /// The audio callback's state: the shared knob readings and the effect they drive.
 #[cfg(not(feature = "resonator"))]
@@ -205,13 +198,13 @@ static CHAIN: StaticCell<KnobChain> = StaticCell::new();
 #[cfg(feature = "resonator")]
 static CHAIN: StaticCell<ResonatorChain> = StaticCell::new();
 
-/// Async task that polls knobs at ~1 kHz and stores values for the audio callback.
+/// Async task that reads the knobs at ~1 kHz and publishes them.
 ///
-/// Uses `Ticker` for fixed-period scheduling so ADC read duration does not
-/// accumulate drift into the poll interval.
+/// A read spans most of the period while the ADC and DMA convert, so it has a task of its own and
+/// no other poll waits for it. Uses `Ticker` for fixed-period scheduling so ADC read duration does
+/// not accumulate drift into the poll interval.
 /// Bounded catch-up: if the executor stalls, the ticker is reset
 /// on overrun rather than replaying missed ticks back-to-back.
-#[cfg(not(feature = "resonator"))]
 #[embassy_executor::task]
 async fn knob_poll_task(knob_state: &'static ControlState<2>, mut knobs: Knobs) {
     let mut ticker =
@@ -219,7 +212,7 @@ async fn knob_poll_task(knob_state: &'static ControlState<2>, mut knobs: Knobs) 
     let mut last_tick = embassy_time::Instant::now();
 
     loop {
-        let (k1, k2) = knobs.read();
+        let (k1, k2) = knobs.read().await;
         knob_state.write([k1, k2]);
 
         // Bound catch-up bursts: if the executor stalled longer than twice the
@@ -245,8 +238,8 @@ async fn knob_poll_task(knob_state: &'static ControlState<2>, mut knobs: Knobs) 
 #[cfg(feature = "resonator")]
 const LED_TICKS: u32 = 50;
 
-/// Control task for the resonator build: polls the encoder and buttons at ~1 kHz and the knobs at a
-/// tenth of that, applies
+/// Control task for the resonator build: polls the encoder and buttons at ~1 kHz, takes the knobs
+/// from [`knob_poll_task`], applies
 /// the events to the Pod mapping, publishes the control positions for the audio callback, and
 /// drives both LEDs: LED 1 shows the root colour (the effective root while tracked) with the
 /// fine-tune and tracked markers, LED 2 shows modulation activity while the preset modulates and the
@@ -267,7 +260,7 @@ const LED_TICKS: u32 = 50;
 #[embassy_executor::task]
 async fn resonator_control_task(
     state: &'static ControlState<{ asperitas_dsp::RESONATOR_KNOB_COUNT }>,
-    mut knobs: Knobs,
+    knob_state: &'static ControlState<2>,
     mut controls: ControlSurface,
     mut led2: Led2,
     mut flash: AsyncFlash,
@@ -281,12 +274,9 @@ async fn resonator_control_task(
     let mut peak = 0.0f32;
     let mut last_led2: Option<Rgb> = None;
     let mut last_led1: Option<Rgb> = None;
-    let (mut k1, mut k2) = knobs.read();
 
     loop {
-        if tick.is_multiple_of(KNOB_TICKS) {
-            (k1, k2) = knobs.read();
-        }
+        let [k1, k2] = knob_state.read();
         controls.poll(|event| surface.apply_event(event));
         state.write(surface.positions([k1, k2]));
         if let Some(request) = surface.tick() {
@@ -452,7 +442,6 @@ async fn main(spawner: embassy_executor::Spawner) {
 
     // Seed the shared knob state with the effect's defaults so the audio callback never sees
     // zeros before the first poll.
-    #[cfg(not(feature = "resonator"))]
     let knob_state = &KNOB_STATE;
     #[cfg(not(feature = "resonator"))]
     knob_state.write(Controls::default().knobs);
@@ -477,7 +466,17 @@ async fn main(spawner: embassy_executor::Spawner) {
         let adc1 = unsafe { hal::peripherals::ADC1::steal() };
         let knob1 = unsafe { hal::peripherals::PC4::steal() };
         let knob2 = unsafe { hal::peripherals::PC0::steal() };
-        Knobs::new(adc1, knob1, knob2)
+        let dma = unsafe { hal::peripherals::DMA2_CH0::steal() };
+        Knobs::new(adc1, knob1, knob2, dma, Priority::P7)
+    };
+    // The control task takes the knobs' positions on its first poll, so read them once before it
+    // starts.
+    #[cfg(feature = "resonator")]
+    let knobs = {
+        let mut knobs = knobs;
+        let (k1, k2) = knobs.read().await;
+        knob_state.write([k1, k2]);
+        knobs
     };
 
     // The rest of the Pod's control surface, for the resonator build. The matching `board.pins`
@@ -549,15 +548,15 @@ async fn main(spawner: embassy_executor::Spawner) {
     // Start the interface and the audio callback on its own interrupt executor.
     audio::start(interface, chain).await;
 
-    // Start the resonator's control task below audio (P6) and the flash interrupts (P7). It runs as
-    // soon as it is spawned and blocks about 620 us on the ADC at each knob read, so it starts only once the
-    // audio task has taken over the SAI ring, which holds about 1.3 ms. The callback uses the
-    // seeded defaults until then.
+    // Start the resonator's control and knob tasks below audio (P6) and the flash and knob DMA
+    // interrupts (P7). The callback uses the seeded defaults until then.
     #[cfg(feature = "resonator")]
     {
         interrupt::SWPMI1.set_priority(Priority::P8);
-        CONTROL_EXECUTOR.start(interrupt::SWPMI1).spawn(
-            resonator_control_task(control_state, knobs, surface, led2, flash)
+        let executor = CONTROL_EXECUTOR.start(interrupt::SWPMI1);
+        executor.spawn(knob_poll_task(knob_state, knobs).expect("failed to spawn knob task"));
+        executor.spawn(
+            resonator_control_task(control_state, knob_state, surface, led2, flash)
                 .expect("failed to spawn control task"),
         );
     }

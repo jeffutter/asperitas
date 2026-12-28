@@ -7,9 +7,9 @@
 //!
 //! embassy-stm32 ADC supports hardware averaging via `AdcConfig::averaging`.
 //! We use `Averaging::Samples16`, which gives ~4x noise reduction (√16 = 4)
-//! per ST AN2834, at ~310 µs latency per channel (measured on the board). Both channels
-//! together take most of a millisecond, so a caller with other work must not read them
-//! every 1 ms. If residual jitter is visible on
+//! per ST AN2834, at ~310 µs latency per channel (measured on the board). The conversions
+//! and the averaging run in hardware and arrive by DMA, so they cost the processor
+//! nearly nothing. If residual jitter is visible on
 //! hardware, the sample count may be increased to Samples32 or
 //! an EMA filter layered on top.
 //!
@@ -60,10 +60,28 @@ pub fn normalize(raw: u16) -> f32 {
 
 #[cfg(feature = "pod-hw")]
 mod hw {
+    use core::mem::MaybeUninit;
+
     use embassy_stm32::{
         self as hal,
-        adc::{resolution_to_max_count, Adc, AdcConfig, Averaging, Resolution, SampleTime},
+        adc::{
+            resolution_to_max_count, Adc, AdcChannel, AdcConfig, AnyAdcChannel, Averaging,
+            Resolution, SampleTime,
+        },
+        bind_interrupts, dma,
+        interrupt::{self, InterruptExt, Priority},
+        peripherals,
     };
+
+    bind_interrupts!(struct Irqs {
+        DMA2_STREAM0 => dma::InterruptHandler<peripherals::DMA2_CH0>;
+    });
+
+    /// Where the DMA writes a pair of conversions. `.sram1_bss` is RAM that DMA1 and DMA2 reach and
+    /// that the data cache does not hold; the firmware's linker scripts place it.
+    // Named only on the device: a host check of this module has another object format.
+    #[cfg_attr(target_os = "none", link_section = ".sram1_bss")]
+    static mut SAMPLES: MaybeUninit<[u16; 2]> = MaybeUninit::uninit();
 
     /// Default sample time for potentiometer inputs.
     ///
@@ -91,28 +109,35 @@ mod hw {
         "knob normalisation divisor must match the programmed ADC resolution"
     );
 
-    /// Dual-knob controller — owns the ADC1 instance and both channels.
+    /// Dual-knob controller — owns the ADC1 instance, both channels and DMA2 channel 0, whose
+    /// interrupt it binds.
     ///
-    /// Consumes ownership of the ADC peripheral and both knob pins at construction
-    /// time. Callers poll `read()` from a control-surface task at ~1 kHz, never
-    /// from the audio callback.
+    /// Consumes ownership of the peripherals and both knob pins at construction
+    /// time. Callers await `read()` from a task, never from the audio callback.
     pub struct Knobs {
-        adc: Adc<'static, hal::peripherals::ADC1>,
-        knob1_pin: hal::Peri<'static, hal::peripherals::PC4>,
-        knob2_pin: hal::Peri<'static, hal::peripherals::PC0>,
+        adc: Adc<'static, peripherals::ADC1>,
+        dma: hal::Peri<'static, peripherals::DMA2_CH0>,
+        knob1: AnyAdcChannel<'static, peripherals::ADC1>,
+        knob2: AnyAdcChannel<'static, peripherals::ADC1>,
+        samples: &'static mut [u16; 2],
     }
 
     impl Knobs {
-        /// Create a new knobs driver from the ADC1 peripheral and both knob pins.
+        /// Create a new knobs driver from the ADC1 peripheral, both knob pins and DMA2 channel 0.
         ///
         /// Programs the ADC for 16-bit resolution (`Resolution::BITS16`, held
         /// in the private `POT_RESOLUTION` above) and hardware averaging
         /// (`Samples16`) for jitter suppression.
+        ///
+        /// `priority` is for the DMA's completion interrupt; keep it below any audio interrupt.
         pub fn new(
-            adc: impl Into<hal::Peri<'static, hal::peripherals::ADC1>>,
-            knob1_pin: impl Into<hal::Peri<'static, hal::peripherals::PC4>>,
-            knob2_pin: impl Into<hal::Peri<'static, hal::peripherals::PC0>>,
+            adc: impl Into<hal::Peri<'static, peripherals::ADC1>>,
+            knob1_pin: impl Into<hal::Peri<'static, peripherals::PC4>>,
+            knob2_pin: impl Into<hal::Peri<'static, peripherals::PC0>>,
+            dma: impl Into<hal::Peri<'static, peripherals::DMA2_CH0>>,
+            priority: Priority,
         ) -> Self {
+            interrupt::DMA2_STREAM0.set_priority(priority);
             let adc = Adc::new_with_config(
                 adc.into(),
                 AdcConfig {
@@ -121,27 +146,32 @@ mod hw {
                 },
             );
 
+            // SAFETY: this is the only reference to `SAMPLES`, and only the owner of ADC1 gets
+            // here. The write initialises it: the section is not zeroed at boot.
+            let samples = unsafe { (*core::ptr::addr_of_mut!(SAMPLES)).write([0; 2]) };
+
             Self {
                 adc,
-                knob1_pin: knob1_pin.into(),
-                knob2_pin: knob2_pin.into(),
+                dma: dma.into(),
+                knob1: knob1_pin.into().degrade_adc(),
+                knob2: knob2_pin.into().degrade_adc(),
+                samples,
             }
         }
 
-        /// Read both knobs simultaneously.
+        /// Read both knobs, one after the other.
         ///
         /// Returns `(knob1, knob2)` as normalised f32 values in [0.0, 1.0],
         /// **increasing clockwise** — verified on hardware, both
         /// knobs reaching exactly 0.0 and 1.0 at their physical stops. This is
         /// the conventional direction, so nothing is inverted here.
         ///
-        /// Each read busy-waits for the ADC conversion with Samples16: about 620 µs
-        /// for the two channels, measured on the board. That is most of a 1 kHz
-        /// period, so a caller with other work must read less often than that.
-        ///
-        /// Safe to call from any non-audio-callback context.
-        pub fn read(&mut self) -> (f32, f32) {
-            let (raw1, raw2) = self.read_raw();
+        /// The conversions take about 620 µs of wall time, measured on the board.
+        /// The ADC and DMA do them, so the future is pending meanwhile and the
+        /// processor is free. A task that must keep a faster cadence than that
+        /// awaits this from a task of its own.
+        pub async fn read(&mut self) -> (f32, f32) {
+            let (raw1, raw2) = self.read_raw().await;
             (super::normalize(raw1), super::normalize(raw2))
         }
 
@@ -153,10 +183,20 @@ mod hw {
         /// Exists for hardware bring-up and jitter measurement, where the
         /// normalised f32 loses the resolution that the measurement is about.
         /// Normal callers want [`Self::read`].
-        pub fn read_raw(&mut self) -> (u16, u16) {
-            let raw1 = self.adc.blocking_read(&mut self.knob1_pin, POT_SAMPLE_TIME);
-            let raw2 = self.adc.blocking_read(&mut self.knob2_pin, POT_SAMPLE_TIME);
-            (raw1, raw2)
+        pub async fn read_raw(&mut self) -> (u16, u16) {
+            self.adc
+                .read(
+                    self.dma.reborrow(),
+                    Irqs,
+                    [
+                        (&mut self.knob1, POT_SAMPLE_TIME),
+                        (&mut self.knob2, POT_SAMPLE_TIME),
+                    ]
+                    .into_iter(),
+                    self.samples,
+                )
+                .await;
+            (self.samples[0], self.samples[1])
         }
     }
 }
