@@ -145,7 +145,11 @@ fn main() {
                 params: args.params,
                 automation: args.automation,
             };
-            asperitas_cli::process::run_process(&proc_args)
+            asperitas_cli::process::run_process(&proc_args).map(|presses| {
+                for press in presses {
+                    println!("{press}");
+                }
+            })
         }
         Command::Analyze(args) => {
             asperitas_cli::analyze::run_analyze(&asperitas_cli::analyze::AnalyzeArgs {

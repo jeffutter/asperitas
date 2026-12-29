@@ -13,6 +13,7 @@ use asperitas_dsp::resonator_controls::ResonatorControls;
 use asperitas_dsp::tracked_resonator::TrackedResonator;
 
 use crate::automation::{Automation, ControlSurface};
+use crate::pedal_drone::Press;
 use crate::wav_io;
 
 /// Arguments for the process subcommand.
@@ -26,11 +27,13 @@ pub struct ProcessArgs {
     pub automation: Option<String>,
 }
 
-/// Run the process command: read input WAV, process it, write output WAV.
-pub fn run_process(args: &ProcessArgs) -> Result<(), String> {
+/// Run the process command: read input WAV, process it, write output WAV. Returns the pedal presses
+/// of a `pedal-drone` render, and nothing for the other processors.
+pub fn run_process(args: &ProcessArgs) -> Result<Vec<Press>, String> {
     let (spec, frames) = wav_io::read_wav(&args.input_path)?;
 
     let mut frames = frames;
+    let mut presses = Vec::new();
 
     let sample_rate = spec.sample_rate as f32;
     let pairs = parse_param_pairs(&args.params)?;
@@ -99,9 +102,7 @@ pub fn run_process(args: &ProcessArgs) -> Result<(), String> {
                 Drive::Fixed(controls) => Automation::holding(&controls),
                 Drive::Script(automation) => automation,
             };
-            for press in crate::pedal_drone::render(&automation, spec.sample_rate, &mut frames) {
-                println!("{press}");
-            }
+            presses = crate::pedal_drone::render(&automation, spec.sample_rate, &mut frames);
         }
         other => {
             return Err(format!(
@@ -114,7 +115,7 @@ pub fn run_process(args: &ProcessArgs) -> Result<(), String> {
     // Output is always stereo regardless of the input's channel count; only the rate
     // carries over from the input file.
     wav_io::write_wav(&args.output_path, spec.sample_rate, &frames)?;
-    Ok(())
+    Ok(presses)
 }
 
 /// The controls a render runs under: one fixed set, or a script of knob motion.

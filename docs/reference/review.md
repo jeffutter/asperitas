@@ -1,12 +1,12 @@
 # Review page
 
 `asperitas-cli review <manifest.toml> <out.html>` renders a list of cases through the asperitas
-effect and writes one self-contained HTML page: audio to listen to, plots that make a defect
+effect, the resonator or the pedal drone and writes one self-contained HTML page: audio to listen to, plots that make a defect
 visible, the settings used, and the objective checks. It exists so an agent, which cannot hear, can
 hand the owner something to review when convenient. The code is `crates/asperitas-cli/src/review.rs`.
 
-The page opens from a local file with no network and no server: audio is embedded as `data:` WAV
-URIs, the waveform is inline SVG, the spectrogram an embedded PNG, and the only script is the small inline one for the A/B comparison below. The
+The page opens from a local file with no network and no server: audio is embedded as `data:`
+URIs (WAV or FLAC), the waveform is inline SVG, the spectrogram an embedded PNG, and the only script is the small inline one for the A/B comparison below. The
 command does not publish it. The person or agent that runs it publishes the file (for example as an
 artifact page) when it wants the owner to see it. No device is needed.
 
@@ -19,24 +19,28 @@ manifest's directory.
 |-----|----------|---------|
 | `name` | yes | Shown on the page; must be unique. |
 | `clip` | yes | Input WAV, 48 kHz, mono or stereo, 16-bit PCM or 32-bit float. |
-| `processor` | no | `"asperitas"` (default) or `"resonator"`, as `process --processor`. The knob keys in `params` and `automation` are that processor's. |
+| `processor` | no | `"asperitas"` (default), `"resonator"` or `"pedal-drone"`, as `process --processor`. The knob keys in `params` and `automation` are that processor's. |
 | `automation` | no | Knob automation file, grammar in [automation.md](automation.md). |
-| `params` | no | List of `key=value` knob settings, as `process --params`. Not with `automation`. |
+| `script` | no | The text of an automation file, inline. At most one of `automation`, `script` and `params` may be set. |
+| `params` | no | List of `key=value` knob settings, as `process --params`. |
 | `reference` | no | `"dry"` (the input clip) or the path of a 48 kHz WAV, such as a previous render. |
 | `trace` | no | `true` draws the resonator stage's trace under the case (default `false`); needs `processor = "resonator"`. |
+| `tail_s` | no | Seconds of silence appended to the clip (default 0, at most 30), so that a fade or ring longer than the clip is heard. A `"dry"` reference gets it too. |
+| `note` | no | Plain text under the heading: what was played, what to listen for. |
 
 Top-level keys, before the first table:
 
 | Key | Meaning |
 |-----|---------|
-| `output_format` | `"float32"` (default) embeds each render exactly as `process` writes it. `"pcm16"` embeds it as 16-bit PCM, half the size; it is for listening only, and the checks always run on the float render. |
+| `output_format` | `"float32"` (default) embeds each render exactly as `process` writes it. `"pcm16"` embeds it as 16-bit PCM, half the size; it is for listening only, and the checks always run on the float render. `"flac"` embeds the same 16-bit samples as FLAC, for the reference too; it is the smallest. |
+| `attribution` | Plain text at the end of the page. **Required by licence on a page with clips from `audio/chords`**: copy it from [audio/README.md](../../audio/README.md#attribution). The command does not check for it. |
 
 `[[response]]` tables add the resonator's impulse and frequency response, drawn as
 [analyze.md](analyze.md) draws it: `name` (unique), `params` (`key=value` resonator settings, as
 `process --params`) and optional `length_s`. The page shows each as an embedded PNG with its
 settings and the peaks report, after the summary table.
 
-A case with neither `automation` nor `params` renders with every knob at its default. The example
+A case with none of `automation`, `script` and `params` renders with every knob at its default. The example
 manifest is [audio/review/example.toml](../../audio/review/example.toml) and runs on the committed
 corpus:
 
@@ -46,13 +50,16 @@ cargo run -p asperitas-cli -- review audio/review/example.toml /private/tmp/revi
 
 The command exits 1 with a message naming the case and field on a manifest that is not valid TOML
 or has an unknown key, a duplicate name, no cases, a missing clip, automation or reference, a clip
-that is not 48 kHz, or an automation or params error from `process`.
+that is not 48 kHz, a `tail_s` out of range, or an automation or params error from `process`.
 
 ## What the page shows per case
 
-- Settings: the params, or the automation file text verbatim.
-- Output: a player for the render (stereo 32-bit float WAV exactly as `process` writes it, not
-  downmixed or quantised), its waveform and its spectrogram. The same for the reference when given.
+- The note, if the case has one.
+- Detected root, for the pedal drone: one line per press with the root the pad took, or why it stayed
+  silent. The summary table gets a column with the roots.
+- Settings: the params, or the automation text verbatim.
+- Output: a player for the render (by default stereo 32-bit float WAV exactly as `process` writes it,
+  not downmixed or quantised), its waveform and its spectrogram. The same for the reference when given.
 - Checks on the output, each marked passed or FAILED. A case with any failed check is marked FAILED
   in its header and in the summary table at the top; nothing is hidden.
 
@@ -79,6 +86,7 @@ only that the page carries the row, the ids and the script.
 | peak level | computed in `review.rs` | never (informational) |
 | clipping | computed in `review.rs` | any sample in either channel has magnitude of 0.999 or more |
 | parameter steps | `asperitas_measure::param_step::detect_param_steps_windowed` with the music window (7 ms), on the left channel | the render has more events than the dry input clip, not counting events at a scripted step (`Automation::step_frames`) |
+| pad clicks (pedal drone, instead of parameter steps) | computed in `review.rs` on the pad alone, the output minus the dry clip | the largest second difference is over 5 times the 99th percentile |
 
 Not covered: `asperitas-measure` has no peak or clipping check for an offline f32 render, so those
 two are computed inline (a max and a count, not an analysis algorithm). Its discontinuity metrics
@@ -90,10 +98,16 @@ exemption is by time only, since the detector measures level and cannot say whic
 it covers those events, not the rest of the script. The check therefore catches added steps only coarsely; treat it as a tripwire
 and listen.
 
+The pedal drone has its own check because the step detector's 7 ms window is shorter than a cycle of a
+low root, so it flags clean pads, and a longer window flags the start of the swell. A click is one
+sharp corner in an otherwise smooth pad: clean renders measure 2 to 3.5, and cutting a pad dead gives
+10 or more at most phases. A cut near a zero crossing can stay under 5, so this too is a tripwire. The
+real guard is `transitions_do_not_click` in the drone's property tests in `asperitas-dsp`.
+
 ## Size
 
 The whole page must stay under 14 MB (the artifact page limit is 16 MB); otherwise the command fails
-and suggests shorter clips or fewer cases. A 3 s corpus clip adds about 1.5 MB for its output
+and suggests shorter clips, fewer cases or `output_format = "flac"`. A 3 s corpus clip adds about 1.5 MB for its output
 (stereo float WAV, base64) plus a few hundred KB of plots.
 
 ## Resonator review
@@ -138,3 +152,20 @@ open /private/tmp/modulation-review.html
 
 Two builds give byte-identical pages. The regression goldens for the same renders are described in
 [audio/README.md](../../audio/README.md).
+
+## Drone review
+
+[audio/review/drone.toml](../../audio/review/drone.toml) holds the cases for the
+[pedal drone](pedal-drone.md): presses early, late and during a run over the instrument clips, labelled
+strums from `audio/chords` including known misses, and six voicings of the pad on one chord clip with
+the same press, for switching between them with the compare row. Each case says in its `note` what was
+played. The roots are pinned by a test in `review.rs`, so a change to the root finder that makes a note
+wrong fails `cargo test`.
+
+```bash
+cargo run --release -p asperitas-cli -- review audio/review/drone.toml /private/tmp/drone-review.html
+open /private/tmp/drone-review.html
+```
+
+The page is about 13 MB, close to the limit, and deterministic. It contains GuitarSet audio, so keep its
+attribution wherever it is published.

@@ -12,15 +12,19 @@ use std::path::{Path, PathBuf};
 
 use asperitas_measure::param_step::detect_param_steps_windowed;
 use base64::Engine as _;
+use flacenc::component::BitRepr as _;
+use flacenc::error::Verify as _;
 use rustfft::num_complex::Complex;
 use rustfft::FftPlanner;
 use serde::Deserialize;
 
 use crate::analyze::{analyze, peaks_report, plot_png};
 use crate::automation::Automation;
+use crate::pedal_drone::{pitch_class, source_name, Press};
 use crate::process::{parse_resonator_controls, run_process, ProcessArgs};
 use crate::wav_io;
 use asperitas_dsp::asperitas::BLOCK_FRAMES;
+use asperitas_dsp::processor::Frame;
 use asperitas_dsp::resonator_controls::ResonatorControls;
 
 /// Sample rate every clip must have; the effect and the device run at this rate.
@@ -29,6 +33,11 @@ const REQUIRED_RATE: u32 = 48_000;
 const CLIP_LEVEL: f32 = 0.999;
 /// Page size limit: the artifact page limit is 16 MB, this leaves room for the markup.
 const MAX_PAGE_BYTES: usize = 14 * 1024 * 1024;
+/// Longest silence a case may append to its clip.
+const MAX_TAIL_S: f64 = 30.0;
+/// Limit of the pad click check: the largest second difference of the pad over its 99th
+/// percentile. Clean renders measure 2 to 3.5, and most cuts mid-cycle 10 and up.
+const MAX_PAD_CORNER: f32 = 5.0;
 const FFT_SIZE: usize = 1024;
 const SPECTROGRAM_ROWS: usize = 256;
 const MAX_COLUMNS: usize = 1000;
@@ -45,8 +54,11 @@ struct Manifest {
     #[serde(default)]
     case: Vec<Case>,
     /// `"float32"` (default) embeds each render exactly as `process` writes it; `"pcm16"`
-    /// embeds it as 16-bit PCM to halve its size. The checks always run on the float render.
+    /// embeds it as 16-bit PCM to halve its size; `"flac"` embeds the same 16-bit samples as FLAC,
+    /// for renders and references. The checks always run on the float render.
     output_format: Option<String>,
+    /// Plain text at the end of the page: credit for the clips on it.
+    attribution: Option<String>,
     #[serde(default)]
     response: Vec<Response>,
 }
@@ -68,10 +80,12 @@ struct Response {
 struct Case {
     name: String,
     clip: String,
-    /// `"asperitas"` (default) or `"resonator"`, as `process --processor`.
+    /// `"asperitas"` (default), `"resonator"` or `"pedal-drone"`, as `process --processor`.
     processor: Option<String>,
-    /// Automation file; mutually exclusive with `params`.
+    /// Automation file. At most one of `automation`, `script` and `params` may be set.
     automation: Option<String>,
+    /// The text of an automation file.
+    script: Option<String>,
     /// `key=value` knob settings, as `process --params`.
     #[serde(default)]
     params: Vec<String>,
@@ -81,6 +95,19 @@ struct Case {
     /// under the case; `processor = "resonator"` only.
     #[serde(default)]
     trace: bool,
+    /// Seconds of silence appended to the clip, so that what outlasts it is heard.
+    #[serde(default)]
+    tail_s: f64,
+    /// Plain text under the heading: what was played, what to listen for.
+    note: Option<String>,
+}
+
+/// How the page embeds a render; see `Manifest::output_format`.
+#[derive(Clone, Copy)]
+enum Encoding {
+    Float32,
+    Pcm16,
+    Flac,
 }
 
 struct Check {
@@ -121,12 +148,13 @@ pub fn build_page(manifest_path: &Path) -> Result<String, String> {
         }
     }
 
-    let pcm16 = match manifest.output_format.as_deref() {
-        None | Some("float32") => false,
-        Some("pcm16") => true,
+    let encoding = match manifest.output_format.as_deref() {
+        None | Some("float32") => Encoding::Float32,
+        Some("pcm16") => Encoding::Pcm16,
+        Some("flac") => Encoding::Flac,
         Some(other) => {
             return Err(format!(
-                "output_format '{other}' is not one of \"float32\", \"pcm16\""
+                "output_format '{other}' is not one of \"float32\", \"pcm16\", \"flac\""
             ))
         }
     };
@@ -142,7 +170,7 @@ pub fn build_page(manifest_path: &Path) -> Result<String, String> {
     let tmp = tempfile::tempdir().map_err(|e| format!("cannot create temp dir: {e}"))?;
     let mut rendered = Vec::new();
     for (i, case) in manifest.case.iter().enumerate() {
-        rendered.push(render_case(case, base, tmp.path(), i, pcm16)?);
+        rendered.push(render_case(case, base, tmp.path(), i, encoding)?);
     }
 
     let mut responses = Vec::new();
@@ -150,11 +178,11 @@ pub fn build_page(manifest_path: &Path) -> Result<String, String> {
         responses.push(render_response(r)?);
     }
 
-    let page = page_html(&rendered, &responses);
+    let page = page_html(&rendered, &responses, manifest.attribution.as_deref());
     if page.len() > MAX_PAGE_BYTES {
         return Err(format!(
             "page is {} bytes, over the {MAX_PAGE_BYTES} byte limit for an artifact page; \
-             use shorter clips, fewer cases or output_format = \"pcm16\"",
+             use shorter clips, fewer cases or output_format = \"flac\"",
             page.len()
         ));
     }
@@ -189,7 +217,10 @@ fn render_response(r: &Response) -> Result<RenderedResponse, String> {
 
 struct Rendered {
     name: String,
+    note: Option<String>,
     settings: String,
+    /// The pedal presses, for the pedal drone.
+    presses: Vec<Press>,
     output: Media,
     reference: Option<(String, Media)>,
     /// The trace plot as PNG, for cases with `trace = true`.
@@ -205,7 +236,8 @@ impl Rendered {
 
 /// A clip as the page shows it: the embedded file, and its two plots.
 struct Media {
-    wav: Vec<u8>,
+    bytes: Vec<u8>,
+    mime: &'static str,
     waveform: String,
     spectrogram_png: Vec<u8>,
     seconds: f64,
@@ -221,7 +253,7 @@ fn path_str(p: &Path) -> Result<&str, String> {
 }
 
 /// Read a 48 kHz clip, naming the case and field on failure.
-fn read_clip(case: &str, field: &str, path: &Path) -> Result<Vec<f32>, String> {
+fn read_clip(case: &str, field: &str, path: &Path) -> Result<Vec<Frame>, String> {
     let p = path_str(path)?;
     if !path.is_file() {
         return Err(format!(
@@ -237,7 +269,7 @@ fn read_clip(case: &str, field: &str, path: &Path) -> Result<Vec<f32>, String> {
             spec.sample_rate
         ));
     }
-    Ok(frames.iter().map(|f| f[0]).collect())
+    Ok(frames)
 }
 
 fn render_case(
@@ -245,13 +277,14 @@ fn render_case(
     base: &Path,
     tmp: &Path,
     index: usize,
-    pcm16: bool,
+    encoding: Encoding,
 ) -> Result<Rendered, String> {
     let name = &case.name;
     let processor = case.processor.as_deref().unwrap_or("asperitas");
-    if !matches!(processor, "asperitas" | "resonator") {
+    if !matches!(processor, "asperitas" | "resonator" | "pedal-drone") {
         return Err(format!(
-            "case '{name}': processor '{processor}' is not one of \"asperitas\", \"resonator\""
+            "case '{name}': processor '{processor}' is not one of \"asperitas\", \"resonator\", \
+             \"pedal-drone\""
         ));
     }
     if case.trace && processor != "resonator" {
@@ -259,16 +292,33 @@ fn render_case(
             "case '{name}': trace needs processor \"resonator\", not '{processor}'"
         ));
     }
-    let clip_path = resolve(base, &case.clip);
-    let dry = read_clip(name, "clip", &clip_path)?;
+    if !(0.0..=MAX_TAIL_S).contains(&case.tail_s) {
+        return Err(format!(
+            "case '{name}': tail_s {} is not between 0 and {MAX_TAIL_S}",
+            case.tail_s
+        ));
+    }
+    let mut clip_path = resolve(base, &case.clip);
+    let mut dry = read_clip(name, "clip", &clip_path)?;
+    if case.tail_s > 0.0 {
+        let tail = (case.tail_s * f64::from(REQUIRED_RATE)).round() as usize;
+        dry.resize(dry.len() + tail, [0.0; 2]);
+        clip_path = tmp.join(format!("case-{index}-clip.wav"));
+        wav_io::write_wav(path_str(&clip_path)?, REQUIRED_RATE, &dry)?;
+    }
 
-    let automation_text = match &case.automation {
-        Some(a) => {
-            if !case.params.is_empty() {
-                return Err(format!(
-                    "case '{name}': automation and params both set knobs; use one"
-                ));
-            }
+    let knob_sources = [
+        case.automation.is_some(),
+        case.script.is_some(),
+        !case.params.is_empty(),
+    ];
+    if knob_sources.iter().filter(|set| **set).count() > 1 {
+        return Err(format!(
+            "case '{name}': automation, script and params all set knobs; use one"
+        ));
+    }
+    let automation_path = match (&case.automation, &case.script) {
+        (Some(a), _) => {
             let p = resolve(base, a);
             if !p.is_file() {
                 return Err(format!(
@@ -276,34 +326,34 @@ fn render_case(
                     p.display()
                 ));
             }
-            Some(
-                std::fs::read_to_string(&p)
-                    .map_err(|e| format!("case '{name}': cannot read automation: {e}"))?,
-            )
+            Some(p)
         }
+        (None, Some(script)) => {
+            let p = tmp.join(format!("case-{index}-script.txt"));
+            std::fs::write(&p, script)
+                .map_err(|e| format!("case '{name}': cannot write script: {e}"))?;
+            Some(p)
+        }
+        (None, None) => None,
+    };
+    let automation_text = match &automation_path {
+        Some(p) => Some(
+            std::fs::read_to_string(p)
+                .map_err(|e| format!("case '{name}': cannot read automation: {e}"))?,
+        ),
         None => None,
     };
-
-    let reference = match case.reference.as_deref() {
-        None => None,
-        Some("dry") => Some(("dry (input clip)".to_string(), clip_path.clone())),
-        Some(p) => {
-            let path = resolve(base, p);
-            read_clip(name, "reference", &path)?;
-            Some((format!("reference {p}"), path))
-        }
-    };
+    let automation = automation_path
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned());
 
     let out_path = tmp.join(format!("case-{index}.wav"));
-    run_process(&ProcessArgs {
+    let presses = run_process(&ProcessArgs {
         input_path: path_str(&clip_path)?.to_string(),
         output_path: path_str(&out_path)?.to_string(),
         processor_name: processor.to_string(),
         params: case.params.clone(),
-        automation: case
-            .automation
-            .as_ref()
-            .map(|a| resolve(base, a).to_string_lossy().into_owned()),
+        automation: automation.clone(),
     })
     .map_err(|e| format!("case '{name}': {e}"))?;
 
@@ -312,10 +362,7 @@ fn render_case(
             input: path_str(&clip_path)?.to_string(),
             output_prefix: String::new(),
             params: case.params.clone(),
-            automation: case
-                .automation
-                .as_ref()
-                .map(|a| resolve(base, a).to_string_lossy().into_owned()),
+            automation,
         })
         .map_err(|e| format!("case '{name}': trace: {e}"))?;
         Some(crate::trace::plot_png(&run).map_err(|e| format!("case '{name}': trace: {e}"))?)
@@ -323,51 +370,61 @@ fn render_case(
         None
     };
 
-    let out_path_s = path_str(&out_path)?;
-    let (_, out_frames) = wav_io::read_wav(out_path_s)?;
-    let (left, right): (Vec<f32>, Vec<f32>) = out_frames.iter().map(|f| (f[0], f[1])).unzip();
-    let wav = if pcm16 {
-        pcm16_wav(&left, &right)
+    let (_, out) = wav_io::read_wav(path_str(&out_path)?)?;
+    let output = match encoding {
+        Encoding::Float32 => file_media(name, &out_path, &out)?,
+        Encoding::Pcm16 => media(pcm16_wav(&out), "audio/wav", &out)?,
+        Encoding::Flac => media(flac(&out)?, "audio/flac", &out)?,
+    };
+
+    let mut checks = level_checks(&out);
+    checks.push(if processor == "pedal-drone" {
+        pad_clicks(&out, &dry)
     } else {
-        std::fs::read(&out_path).map_err(|e| format!("case '{name}': {e}"))?
-    };
-    let output = media(wav, &left)?;
-
-    let step_frames = match &automation_text {
-        Some(text) if processor == "resonator" => {
-            Automation::<ResonatorControls>::parse_for(text, REQUIRED_RATE)
+        let step_frames = match &automation_text {
+            Some(text) if processor == "resonator" => {
+                Automation::<ResonatorControls>::parse_for(text, REQUIRED_RATE)
+                    .map_err(|e| format!("case '{name}': {e}"))?
+                    .step_frames()
+            }
+            Some(text) => Automation::parse(text, REQUIRED_RATE)
                 .map_err(|e| format!("case '{name}': {e}"))?
-                .step_frames()
-        }
-        Some(text) => Automation::parse(text, REQUIRED_RATE)
-            .map_err(|e| format!("case '{name}': {e}"))?
-            .step_frames(),
-        None => Vec::new(),
-    };
-    let checks = run_checks(&left, &right, &dry, &step_frames);
+                .step_frames(),
+            None => Vec::new(),
+        };
+        parameter_steps(&left(&out), &left(&dry), &step_frames)
+    });
 
-    let reference = match reference {
+    let reference = match case.reference.as_deref() {
         None => None,
-        Some((label, path)) => {
-            let samples = read_clip(name, "reference", &path)?;
-            let bytes = std::fs::read(&path).map_err(|e| format!("case '{name}': {e}"))?;
-            Some((label, media(bytes, &samples)?))
+        Some(r) => {
+            let (label, path, frames) = if r == "dry" {
+                ("dry (input clip)".to_string(), clip_path, dry)
+            } else {
+                let path = resolve(base, r);
+                let frames = read_clip(name, "reference", &path)?;
+                (format!("reference {r}"), path, frames)
+            };
+            let m = match encoding {
+                Encoding::Flac => media(flac(&frames)?, "audio/flac", &frames)?,
+                Encoding::Float32 | Encoding::Pcm16 => file_media(name, &path, &frames)?,
+            };
+            Some((label, m))
         }
     };
 
-    let settings = match (&automation_text, case.params.is_empty()) {
-        (Some(text), _) => format!(
-            "automation {}:\n{}",
-            case.automation.as_deref().unwrap_or(""),
-            text
-        ),
-        (None, true) => "defaults (every knob at its default)".to_string(),
-        (None, false) => format!("params: {}", case.params.join(" ")),
+    let settings = match (&automation_text, &case.automation) {
+        (Some(text), Some(path)) => format!("automation {path}:\n{text}"),
+        (Some(text), None) => format!("script:\n{text}"),
+        (None, _) if case.params.is_empty() => "defaults (every knob at its default)".to_string(),
+        (None, _) => format!("params: {}", case.params.join(" ")),
     };
 
     Ok(Rendered {
         name: name.clone(),
+        note: case.note.clone(),
         settings,
+        presses,
         output,
         reference,
         trace_png,
@@ -375,22 +432,86 @@ fn render_case(
     })
 }
 
-/// Detector events at scripted steps are expected, so they are not counted against the render. The
-/// detector measures level only, so an event is excused by its time alone: it cannot say which
-/// parameter moved.
-fn run_checks(left: &[f32], right: &[f32], dry: &[f32], step_frames: &[u64]) -> Vec<Check> {
-    let peak = left.iter().chain(right).fold(0.0f32, |p, s| p.max(s.abs()));
-    let clipped = left
-        .iter()
-        .chain(right)
-        .filter(|s| s.abs() >= CLIP_LEVEL)
-        .count();
+fn left(frames: &[Frame]) -> Vec<f32> {
+    frames.iter().map(|f| f[0]).collect()
+}
+
+fn level_checks(out: &[Frame]) -> Vec<Check> {
+    let samples = || out.iter().flatten();
+    let peak = samples().fold(0.0f32, |p, s| p.max(s.abs()));
+    let clipped = samples().filter(|s| s.abs() >= CLIP_LEVEL).count();
     let peak_db = if peak > 0.0 {
         format!("{:.1} dBFS", 20.0 * f64::from(peak).log10())
     } else {
         "silence".to_string()
     };
+    vec![
+        Check {
+            name: "peak level",
+            value: peak_db,
+            pass: true,
+        },
+        Check {
+            name: "clipping",
+            value: format!("{clipped} sample(s) at or above {CLIP_LEVEL} full scale"),
+            pass: clipped == 0,
+        },
+    ]
+}
 
+/// Look for a jump in the pad alone, the output minus the dry clip. A jump is one second
+/// difference far above the rest, whatever the pad's pitch and level, where a level detector needs
+/// a window longer than a cycle of the root and then sees the swell as a step. A cut that happens to
+/// fall near a zero crossing passes.
+fn pad_clicks(out: &[Frame], dry: &[Frame]) -> Check {
+    // (ratio, frame) of the sharpest corner over both channels.
+    let mut worst: Option<(f32, usize)> = None;
+    for channel in 0..2 {
+        let pad: Vec<f32> = out
+            .iter()
+            .zip(dry)
+            .map(|(o, d)| o[channel] - d[channel])
+            .collect();
+        let bends: Vec<(f32, usize)> = pad
+            .windows(3)
+            .enumerate()
+            .filter(|(_, w)| w.iter().any(|v| *v != 0.0))
+            .map(|(n, w)| ((w[0] - 2.0 * w[1] + w[2]).abs(), n + 1))
+            .collect();
+        let mut sizes: Vec<f32> = bends.iter().map(|b| b.0).collect();
+        sizes.sort_by(f32::total_cmp);
+        let Some(&typical) = sizes.get(sizes.len() * 99 / 100) else {
+            continue;
+        };
+        for (size, n) in bends {
+            let ratio = size / typical;
+            if worst.is_none_or(|(w, _)| ratio > w) {
+                worst = Some((ratio, n));
+            }
+        }
+    }
+    let (value, pass) = match worst {
+        None => ("no pad".to_string(), true),
+        Some((ratio, n)) => (
+            format!(
+                "sharpest corner of the pad is {ratio:.1} times its 99th percentile, limit \
+                 {MAX_PAD_CORNER}; at {:.3} s",
+                n as f64 / f64::from(REQUIRED_RATE)
+            ),
+            ratio <= MAX_PAD_CORNER,
+        ),
+    };
+    Check {
+        name: "pad clicks",
+        value,
+        pass,
+    }
+}
+
+/// Detector events at scripted steps are expected, so they are not counted against the render. The
+/// detector measures level only, so an event is excused by its time alone: it cannot say which
+/// parameter moved.
+fn parameter_steps(left: &[f32], dry: &[f32], step_frames: &[u64]) -> Check {
     let window = asperitas_measure::thresholds::PARAM_STEP_MUSIC_WINDOW_SAMPLES;
     let steps = detect_param_steps_windowed(left, window);
     let dry_steps = detect_param_steps_windowed(dry, window).count;
@@ -429,28 +550,41 @@ fn run_checks(left: &[f32], right: &[f32], dry: &[f32], step_frames: &[u64]) -> 
         }
     );
 
-    vec![
-        Check {
-            name: "peak level",
-            value: peak_db,
-            pass: true,
-        },
-        Check {
-            name: "clipping",
-            value: format!("{clipped} sample(s) at or above {CLIP_LEVEL} full scale"),
-            pass: clipped == 0,
-        },
-        Check {
-            name: "parameter steps",
-            value: steps_value,
-            pass: steps_pass,
-        },
-    ]
+    Check {
+        name: "parameter steps",
+        value: steps_value,
+        pass: steps_pass,
+    }
 }
 
-/// A stereo 16-bit PCM WAV at the review rate, samples rounded and clamped.
-fn pcm16_wav(left: &[f32], right: &[f32]) -> Vec<u8> {
-    let data_len = (left.len() * 4) as u32;
+/// Interleaved 16-bit samples, rounded and clamped.
+fn pcm16(frames: &[Frame]) -> Vec<i16> {
+    frames
+        .iter()
+        .flatten()
+        .map(|s| (s.clamp(-1.0, 1.0) * 32767.0).round() as i16)
+        .collect()
+}
+
+/// A stereo FLAC file at the review rate, holding exactly the samples of [`pcm16`].
+fn flac(frames: &[Frame]) -> Result<Vec<u8>, String> {
+    let samples: Vec<i32> = pcm16(frames).into_iter().map(i32::from).collect();
+    let config = flacenc::config::Encoder::default()
+        .into_verified()
+        .map_err(|(_, e)| format!("flac config: {e}"))?;
+    let source = flacenc::source::MemSource::from_samples(&samples, 2, 16, REQUIRED_RATE as usize);
+    let stream = flacenc::encode_with_fixed_block_size(&config, source, config.block_size)
+        .map_err(|e| format!("flac encode: {e}"))?;
+    let mut sink = flacenc::bitsink::ByteSink::new();
+    stream
+        .write(&mut sink)
+        .map_err(|e| format!("flac write: {e}"))?;
+    Ok(sink.as_slice().to_vec())
+}
+
+/// A stereo 16-bit PCM WAV at the review rate, holding the samples of [`pcm16`].
+fn pcm16_wav(frames: &[Frame]) -> Vec<u8> {
+    let data_len = (frames.len() * 4) as u32;
     let mut w = Vec::with_capacity(44 + data_len as usize);
     w.extend_from_slice(b"RIFF");
     w.extend_from_slice(&(36 + data_len).to_le_bytes());
@@ -464,22 +598,28 @@ fn pcm16_wav(left: &[f32], right: &[f32]) -> Vec<u8> {
     w.extend_from_slice(&16u16.to_le_bytes());
     w.extend_from_slice(b"data");
     w.extend_from_slice(&data_len.to_le_bytes());
-    for (l, r) in left.iter().zip(right) {
-        for s in [l, r] {
-            let q = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
-            w.extend_from_slice(&q.to_le_bytes());
-        }
+    for s in pcm16(frames) {
+        w.extend_from_slice(&s.to_le_bytes());
     }
     w
 }
 
-fn media(wav: Vec<u8>, mono: &[f32]) -> Result<Media, String> {
+/// The plots show the left channel.
+fn media(bytes: Vec<u8>, mime: &'static str, frames: &[Frame]) -> Result<Media, String> {
+    let mono = left(frames);
     Ok(Media {
-        wav,
-        waveform: waveform_svg(mono),
-        spectrogram_png: spectrogram_png(mono)?,
+        bytes,
+        mime,
+        waveform: waveform_svg(&mono),
+        spectrogram_png: spectrogram_png(&mono)?,
         seconds: mono.len() as f64 / f64::from(REQUIRED_RATE),
     })
+}
+
+/// A WAV file embedded as it is.
+fn file_media(case: &str, path: &Path, frames: &[Frame]) -> Result<Media, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("case '{case}': {e}"))?;
+    media(bytes, "audio/wav", frames)
 }
 
 /// Min/max envelope, one vertical stroke per pixel column.
@@ -571,20 +711,33 @@ fn b64(bytes: &[u8]) -> String {
 fn media_html(id: &str, label: &str, m: &Media) -> String {
     format!(
         "<div class=\"clip\"><h3>{}</h3>\
-         <audio id=\"{id}\" controls preload=\"metadata\" src=\"data:audio/wav;base64,{}\"></audio>\
+         <audio id=\"{id}\" controls preload=\"metadata\" src=\"data:{};base64,{}\"></audio>\
          <div class=\"plot\">{}</div>\
          <img class=\"spec\" alt=\"spectrogram\" src=\"data:image/png;base64,{}\">\
          <p class=\"note\">{:.2} s. Waveform: min/max per column. Spectrogram: 0 Hz at the \
          bottom to 24 kHz at the top, 0 dBFS (bright) to -100 dBFS (black).</p></div>",
         escape(label),
-        b64(&m.wav),
+        m.mime,
+        b64(&m.bytes),
         m.waveform,
         b64(&m.spectrogram_png),
         m.seconds
     )
 }
 
-fn page_html(cases: &[Rendered], responses: &[RenderedResponse]) -> String {
+/// A press in the summary table: the note the pad took and where it came from, or `silent`.
+fn root_label(press: &Press) -> String {
+    match press.root() {
+        Some(root) => format!("{} ({})", pitch_class(root.hz), source_name(root.source)),
+        None => "silent".to_string(),
+    }
+}
+
+fn page_html(
+    cases: &[Rendered],
+    responses: &[RenderedResponse],
+    attribution: Option<&str>,
+) -> String {
     let mut h = String::new();
     h.push_str(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
@@ -623,12 +776,25 @@ fn page_html(cases: &[Rendered], responses: &[RenderedResponse]) -> String {
          font-weight:600}\
          </style></head><body><main><h1>Asperitas review</h1>",
     );
-    h.push_str("<table><tr><th>Case</th><th>Result</th></tr>");
+    let any_presses = cases.iter().any(|c| !c.presses.is_empty());
+    h.push_str("<table><tr><th>Case</th>");
+    if any_presses {
+        h.push_str("<th>Detected root</th>");
+    }
+    h.push_str("<th>Result</th></tr>");
     for (i, c) in cases.iter().enumerate() {
         let _ = write!(
             h,
-            "<tr><td><a href=\"#case-{i}\">{}</a></td><td class=\"{}\">{}</td></tr>",
-            escape(&c.name),
+            "<tr><td><a href=\"#case-{i}\">{}</a></td>",
+            escape(&c.name)
+        );
+        if any_presses {
+            let roots: Vec<String> = c.presses.iter().map(root_label).collect();
+            let _ = write!(h, "<td>{}</td>", roots.join(", "));
+        }
+        let _ = write!(
+            h,
+            "<td class=\"{}\">{}</td></tr>",
             if c.failed() { "bad" } else { "ok" },
             if c.failed() { "FAILED" } else { "passed" }
         );
@@ -655,13 +821,23 @@ fn page_html(cases: &[Rendered], responses: &[RenderedResponse]) -> String {
     for (i, c) in cases.iter().enumerate() {
         let _ = write!(
             h,
-            "<section id=\"case-{i}\"><h2>{} <span class=\"{}\">{}</span></h2>\
-             <h3>Settings</h3><pre>{}</pre>",
+            "<section id=\"case-{i}\"><h2>{} <span class=\"{}\">{}</span></h2>",
             escape(&c.name),
             if c.failed() { "bad" } else { "ok" },
-            if c.failed() { "FAILED" } else { "passed" },
-            escape(&c.settings)
+            if c.failed() { "FAILED" } else { "passed" }
         );
+        if let Some(note) = &c.note {
+            let _ = write!(h, "<p>{}</p>", escape(note));
+        }
+        if !c.presses.is_empty() {
+            let lines: Vec<String> = c.presses.iter().map(Press::to_string).collect();
+            let _ = write!(
+                h,
+                "<h3>Detected root</h3><pre>{}</pre>",
+                escape(&lines.join("\n"))
+            );
+        }
+        let _ = write!(h, "<h3>Settings</h3><pre>{}</pre>", escape(&c.settings));
         h.push_str(&media_html(&format!("case-{i}-out"), "Output", &c.output));
         h.push_str(&compare_html(i, cases));
         if let Some((label, m)) = &c.reference {
@@ -690,6 +866,13 @@ fn page_html(cases: &[Rendered], responses: &[RenderedResponse]) -> String {
             );
         }
         h.push_str("</table></section>");
+    }
+    if let Some(text) = attribution {
+        let _ = write!(
+            h,
+            "<section id=\"attribution\"><h2>Attribution</h2><p>{}</p></section>",
+            escape(text)
+        );
     }
     h.push_str("</main><script>");
     h.push_str(COMPARE_SCRIPT);
@@ -927,10 +1110,7 @@ mod tests {
     fn steps_check(drops: &[usize], step_frames: &[u64]) -> Check {
         let out = tone_with_drops(drops);
         let dry = tone_with_drops(&[]);
-        run_checks(&out, &out, &dry, step_frames)
-            .into_iter()
-            .find(|c| c.name == "parameter steps")
-            .unwrap()
+        parameter_steps(&out, &dry, step_frames)
     }
 
     #[test]
@@ -1111,5 +1291,215 @@ mod tests {
             assert!(dir.join(&c.clip).is_file(), "{}", c.clip);
             parse_resonator_controls(&c.params).unwrap();
         }
+    }
+
+    /// The clip lengths printed under the players, in page order.
+    fn seconds_shown(page: &str) -> Vec<&str> {
+        page.split("<p class=\"note\">")
+            .skip(1)
+            .filter_map(|t| t.split(" s. Waveform").next())
+            .filter(|t| t.len() < 10)
+            .collect()
+    }
+
+    #[test]
+    fn a_pedal_drone_case_shows_its_presses_and_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        write_clip(&dir.path().join("a.wav"), 48_000, 0.5);
+        let page = page_for(
+            dir.path(),
+            "[[case]]\nname=\"held\"\nclip=\"a.wav\"\nprocessor=\"pedal-drone\"\n\
+             script=\"0.3 gate=1\"\n\
+             [[case]]\nname=\"early\"\nclip=\"a.wav\"\nprocessor=\"pedal-drone\"\n\
+             params=[\"gate=1\"]\n",
+        )
+        .unwrap();
+        assert!(page.contains("press at 0.300 s: A from a chord"));
+        assert!(page.contains("script:\n0.3 gate=1"));
+        assert!(page.contains("<th>Detected root</th>"));
+        assert!(page.contains("<td>A (chord)</td>") && page.contains("<td>silent</td>"));
+        assert!(page.contains("pad clicks") && !page.contains("parameter steps"));
+        assert!(!page.contains("FAILED"));
+
+        let plain = page_for(dir.path(), "[[case]]\nname=\"x\"\nclip=\"a.wav\"\n").unwrap();
+        assert!(!plain.contains("Detected root"));
+    }
+
+    #[test]
+    fn a_tail_lengthens_output_and_dry_alike() {
+        let dir = tempfile::tempdir().unwrap();
+        write_clip(&dir.path().join("a.wav"), 48_000, 0.5);
+        let case = "[[case]]\nname=\"x\"\nclip=\"a.wav\"\nreference=\"dry\"\n";
+        let page = page_for(dir.path(), case).unwrap();
+        assert_eq!(seconds_shown(&page), ["0.50", "0.50"]);
+        for format in ["float32", "pcm16", "flac"] {
+            let page = page_for(
+                dir.path(),
+                &format!("output_format=\"{format}\"\n{case}tail_s=1.25\n"),
+            )
+            .unwrap();
+            assert_eq!(seconds_shown(&page), ["1.75", "1.75"], "{format}");
+        }
+        for bad in ["-1.0", "nan", "inf", "30.1"] {
+            let err = page_for(dir.path(), &format!("{case}tail_s={bad}\n")).unwrap_err();
+            assert!(err.contains("'x'") && err.contains("tail_s"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_script_excludes_automation_and_params_and_its_errors_name_the_case() {
+        let dir = tempfile::tempdir().unwrap();
+        write_clip(&dir.path().join("a.wav"), 48_000, 0.5);
+        std::fs::write(dir.path().join("k.txt"), "0 gain_db=0\n").unwrap();
+        let case = "[[case]]\nname=\"x\"\nclip=\"a.wav\"\nscript=\"0 gain_db=-3\"\n";
+        assert!(page_for(dir.path(), case).is_ok());
+        for other in ["automation=\"k.txt\"", "params=[\"gain_db=0\"]"] {
+            let err = page_for(dir.path(), &format!("{case}{other}\n")).unwrap_err();
+            assert!(err.contains("'x'") && err.contains("use one"), "{err}");
+        }
+        let err = page_for(dir.path(), &case.replace("gain_db", "bogus")).unwrap_err();
+        assert!(err.contains("'x'") && err.contains("bogus"), "{err}");
+    }
+
+    #[test]
+    fn notes_and_attribution_are_shown_escaped() {
+        let dir = tempfile::tempdir().unwrap();
+        write_clip(&dir.path().join("a.wav"), 48_000, 0.5);
+        let page = page_for(
+            dir.path(),
+            "attribution=\"by <A> & B\"\n\
+             [[case]]\nname=\"x\"\nclip=\"a.wav\"\nnote=\"soft <i>touch</i>\"\n",
+        )
+        .unwrap();
+        assert!(page.contains("<p>soft &lt;i&gt;touch&lt;/i&gt;</p>"));
+        assert!(page.contains("<h2>Attribution</h2><p>by &lt;A&gt; &amp; B</p>"));
+    }
+
+    #[test]
+    fn flac_decodes_to_the_pcm16_samples() {
+        // Different channels, values past full scale, and a length that is no whole FLAC block.
+        let mut frames: Vec<Frame> = to_stereo(&generate_pluck(48_000, 0.7, 220.0));
+        for (n, f) in frames.iter_mut().enumerate() {
+            f[1] = 0.5 - f[0] * 3.0;
+            f[0] += (n as f32 * 0.01).sin() * 0.2;
+        }
+        let want: Vec<i32> = pcm16(&frames).into_iter().map(i32::from).collect();
+        assert!(want.contains(&32_767) && want.contains(&-32_767));
+        let bytes = flac(&frames).unwrap();
+        let mut reader = claxon::FlacReader::new(&bytes[..]).unwrap();
+        let info = reader.streaminfo();
+        assert_eq!(
+            (info.channels, info.bits_per_sample, info.sample_rate),
+            (2, 16, REQUIRED_RATE)
+        );
+        let got: Vec<i32> = reader.samples().map(Result::unwrap).collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_flac_page_embeds_flac_for_output_and_reference() {
+        let dir = tempfile::tempdir().unwrap();
+        write_clip(&dir.path().join("a.wav"), 48_000, 0.5);
+        let page = page_for(
+            dir.path(),
+            "output_format=\"flac\"\n\
+             [[case]]\nname=\"x\"\nclip=\"a.wav\"\nreference=\"dry\"\n",
+        )
+        .unwrap();
+        assert_eq!(page.matches("data:audio/flac;base64,").count(), 2);
+        assert!(!page.contains("data:audio/wav"));
+    }
+
+    /// The pad of a default drone on `root_hz`, held from the start, over a silent clip.
+    fn low_pad(root_hz: f32) -> Vec<Frame> {
+        use asperitas_dsp::drone::{Drone, DroneParams};
+        use asperitas_dsp::processor::Processor as _;
+        let params = DroneParams {
+            root_hz,
+            gate: true,
+            swell_ms: 300.0,
+            ..DroneParams::default()
+        };
+        let mut pad = vec![[0.0; 2]; 96_000];
+        Drone::new(48_000.0, &params).process_block(&mut pad);
+        pad
+    }
+
+    #[test]
+    fn pad_clicks_passes_a_clean_low_pad_and_fails_a_cut_one() {
+        let dry = to_stereo(&generate_pluck(48_000, 2.0, 220.0));
+        let over_dry = |pad: &[Frame]| -> Vec<Frame> {
+            pad.iter()
+                .zip(&dry)
+                .map(|(p, d)| [p[0] + d[0], p[1] + d[1]])
+                .collect()
+        };
+        let mut pad = low_pad(82.4);
+        let clean = pad_clicks(&over_dry(&pad), &dry);
+        assert!(clean.pass, "{}", clean.value);
+
+        // Cut where the pad is furthest from zero within a cycle.
+        let cut = (72_000..72_600)
+            .max_by(|a, b| pad[*a][0].abs().total_cmp(&pad[*b][0].abs()))
+            .unwrap();
+        pad[cut..].fill([0.0; 2]);
+        let clicked = pad_clicks(&over_dry(&pad), &dry);
+        assert!(!clicked.pass, "{}", clicked.value);
+
+        let none = pad_clicks(&dry, &dry);
+        assert!(none.pass && none.value == "no pad", "{}", none.value);
+    }
+
+    /// The notes on the page speak of these roots.
+    #[test]
+    fn the_committed_drone_manifest_takes_the_roots_its_notes_name() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../audio/review");
+        let text = std::fs::read_to_string(dir.join("drone.toml")).unwrap();
+        let m: Manifest = toml::from_str(&text).unwrap();
+        let credit = m.attribution.unwrap();
+        assert!(credit.contains("GuitarSet") && credit.contains("CC BY 4.0"));
+
+        let got: Vec<(&str, String)> = m
+            .case
+            .iter()
+            .map(|c| {
+                let mut frames = read_clip(&c.name, "clip", &dir.join(&c.clip)).unwrap();
+                let tail = (c.tail_s * f64::from(REQUIRED_RATE)) as usize;
+                frames.resize(frames.len() + tail, [0.0; 2]);
+                let script =
+                    Automation::parse_for(c.script.as_deref().unwrap(), REQUIRED_RATE).unwrap();
+                let presses = crate::pedal_drone::render(&script, REQUIRED_RATE, &mut frames);
+                assert_eq!(
+                    frames.last(),
+                    Some(&[0.0; 2]),
+                    "{}: the tail ends before the fade",
+                    c.name
+                );
+                let roots: Vec<String> = presses.iter().map(root_label).collect();
+                (c.name.as_str(), roots.join(", "))
+            })
+            .collect();
+        let want = [
+            ("single note, soft", "A (note)"),
+            ("single note, pressed at once", "A (note)"),
+            ("single note, pressed late", "A (note)"),
+            ("fast run, held from the first note", "A (note)"),
+            ("fast run, two presses", "D (note), G# (note)"),
+            ("chord, octave mandolin", "D (chord)"),
+            ("G# major, pressed at 0.1 s", "G# (chord)"),
+            ("G# major, pressed at 1.0 s", "G# (chord)"),
+            ("F minor, inverted", "F (chord)"),
+            ("D# minor, pressed at 0.25 s", "D# (chord)"),
+            ("D# minor, pressed at 0.6 s (wrong root)", "A (chord)"),
+            ("F# minor 7 (wrong root)", "A (chord)"),
+            ("G# 7 (stays silent)", "silent"),
+            ("voicing: dark", "D (chord)"),
+            ("voicing: bright", "D (chord)"),
+            ("voicing: resonant", "D (chord)"),
+            ("voicing: wide", "D (chord)"),
+            ("voicing: quick", "D (chord)"),
+            ("voicing: slow", "D (chord)"),
+        ];
+        assert_eq!(got, want.map(|(name, root)| (name, root.to_string())));
     }
 }

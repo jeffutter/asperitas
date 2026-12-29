@@ -1,0 +1,276 @@
+# Pedal drone review manifest; see docs/reference/review.md (Drone review).
+# Render and open:
+#   cargo run --release -p asperitas-cli -- review audio/review/drone.toml /private/tmp/drone-review.html
+#   open /private/tmp/drone-review.html
+# Paths resolve relative to this file. The roots the notes speak of are pinned by a test in
+# crates/asperitas-cli/src/review.rs.
+
+output_format = "flac"
+# From audio/README.md, section Attribution: required on any page with these clips.
+attribution = """
+The guitar clips are adapted from GuitarSet by Qingyang Xi, Rachel M. Bittner, Johan Pauwels, \
+Xuzhou Ye and Juan P. Bello, https://doi.org/10.5281/zenodo.3371780, licensed under CC BY 4.0, \
+https://creativecommons.org/licenses/by/4.0/. Changes made: cut to single strums, resampled \
+from 44.1 to 48 kHz, one gain applied, short fades added, chords relabelled. The renders on \
+this page add a synthesized pad to them."""
+
+[[case]]
+name = "single note, soft"
+clip = "../instruments/mandolin_single_note_soft.wav"
+processor = "pedal-drone"
+tail_s = 2.9
+reference = "dry"
+note = """
+Mandolin, open A picked softly. Pressed at 0.6 s, held 3 s. The basic gesture with the default \
+voicing: listen to the swell, the level against the note, and the fade."""
+script = """
+0.6 gate=1
+3.6 gate=0
+"""
+
+[[case]]
+name = "single note, pressed at once"
+clip = "../instruments/octave_mandolin_single_note_hard.wav"
+processor = "pedal-drone"
+tail_s = 2.4
+reference = "dry"
+note = """
+Octave mandolin, open A picked hard. Pressed 50 ms in, before the root is known, so the pad \
+waits for it (about 0.2 s). Listen for whether the wait is felt."""
+script = """
+0.05 gate=1
+3.05 gate=0
+"""
+
+[[case]]
+name = "single note, pressed late"
+clip = "../instruments/octave_mandolin_single_note_soft.wav"
+processor = "pedal-drone"
+tail_s = 4.8
+reference = "dry"
+note = """
+Octave mandolin, open A picked softly. Pressed at 2.5 s, when the note has nearly died away."""
+script = """
+2.5 gate=1
+5.5 gate=0
+"""
+
+[[case]]
+name = "fast run, held from the first note"
+clip = "../instruments/mandolin_fast_run.wav"
+processor = "pedal-drone"
+tail_s = 3.2
+reference = "dry"
+note = """
+Mandolin scale from A up to A (A melodic minor). Pressed on the first note and held 3 s: the \
+pad stays on A while the scale runs on over it."""
+script = """
+0.05 gate=1
+3.05 gate=0
+"""
+
+[[case]]
+name = "fast run, two presses"
+clip = "../instruments/mandolin_fast_run.wav"
+processor = "pedal-drone"
+tail_s = 3.6
+note = """
+The same run. Pressed on its fourth note (D), released at 0.8 s, and pressed again on its \
+seventh (G#) while the pad still fades. Listen for the glide to the new root."""
+script = """
+0.46 gate=1
+0.8 gate=0
+0.94 gate=1
+3.5 gate=0
+"""
+
+[[case]]
+name = "chord, octave mandolin"
+clip = "../instruments/octave_mandolin_chord.wav"
+processor = "pedal-drone"
+tail_s = 2.9
+reference = "dry"
+note = """
+A strummed chord, pressed at 0.6 s, default voicing. The clip has no chord label; the detected \
+root is what the pad took. The voicing cases further down use the same clip and press, so \
+switch between them with the compare row."""
+script = """
+0.6 gate=1
+3.6 gate=0
+"""
+
+[[case]]
+name = "G# major, pressed at 0.1 s"
+clip = "../chords/01_Gs_maj_p02.wav"
+processor = "pedal-drone"
+tail_s = 4.4
+reference = "dry"
+note = """
+Guitar strum labelled G# major. Pressed 0.1 s in, so the pad waits for the root."""
+script = """
+0.1 gate=1
+3.1 gate=0
+"""
+
+[[case]]
+name = "G# major, pressed at 1.0 s"
+clip = "../chords/01_Gs_maj_p02.wav"
+processor = "pedal-drone"
+tail_s = 5.3
+note = """
+The same strum, pressed as it ends. The pad carries on alone."""
+script = """
+1 gate=1
+4 gate=0
+"""
+
+[[case]]
+name = "F minor, inverted"
+clip = "../chords/08_F_min_p02.wav"
+processor = "pedal-drone"
+tail_s = 5.1
+reference = "dry"
+note = """
+Guitar strum labelled F minor with C in the bass. The pad takes the root F, not the bass, and F \
+sits near the bottom of its range: listen for whether it is too low or muddy."""
+script = """
+0.6 gate=1
+3.6 gate=0
+"""
+
+[[case]]
+name = "D# minor, pressed at 0.25 s"
+clip = "../chords/07_Ds_min_p02.wav"
+processor = "pedal-drone"
+tail_s = 4.5
+reference = "dry"
+note = """
+Guitar strum labelled D# minor. An early press takes the right root."""
+script = """
+0.25 gate=1
+3.25 gate=0
+"""
+
+[[case]]
+name = "D# minor, pressed at 0.6 s (wrong root)"
+clip = "../chords/07_Ds_min_p02.wav"
+processor = "pedal-drone"
+tail_s = 4.9
+note = """
+KNOWN MISS. The same strum pressed later: the pad takes A, not D#, because a sound in the \
+damped tail of the strum counts as a new strum. Compare it with the case above."""
+script = """
+0.6 gate=1
+3.6 gate=0
+"""
+
+[[case]]
+name = "F# minor 7 (wrong root)"
+clip = "../chords/20_Fs_min7_p03.wav"
+processor = "pedal-drone"
+tail_s = 4.9
+reference = "dry"
+note = """
+KNOWN MISS. Guitar strum labelled F# minor 7. The pad takes A, the third of the chord: listen \
+for how wrong that sounds."""
+script = """
+0.6 gate=1
+3.6 gate=0
+"""
+
+[[case]]
+name = "G# 7 (stays silent)"
+clip = "../chords/16_Gs_7_p04.wav"
+processor = "pedal-drone"
+tail_s = 1.0
+note = """
+KNOWN MISS. Guitar strum labelled G# 7. No root is found, so the press gives no pad. The output \
+is the dry clip."""
+script = """
+0.6 gate=1
+1.6 gate=0
+"""
+
+[[case]]
+name = "voicing: dark"
+clip = "../instruments/octave_mandolin_chord.wav"
+processor = "pedal-drone"
+tail_s = 2.9
+note = """
+Low, flat filter. Same clip and press as 'chord, octave mandolin', which has the default \
+voicing."""
+script = """
+0 cutoff_hz=350 resonance=0.1
+0.6 gate=1
+3.6 gate=0
+"""
+
+[[case]]
+name = "voicing: bright"
+clip = "../instruments/octave_mandolin_chord.wav"
+processor = "pedal-drone"
+tail_s = 2.9
+note = """
+Open filter, 3 dB quieter. Same clip and press as 'chord, octave mandolin', which has the \
+default voicing."""
+script = """
+0 cutoff_hz=3000 resonance=0.15 level_db=-15
+0.6 gate=1
+3.6 gate=0
+"""
+
+[[case]]
+name = "voicing: resonant"
+clip = "../instruments/octave_mandolin_chord.wav"
+processor = "pedal-drone"
+tail_s = 2.9
+note = """
+Strong peak at the cutoff. Same clip and press as 'chord, octave mandolin', which has the \
+default voicing."""
+script = """
+0 cutoff_hz=700 resonance=0.7
+0.6 gate=1
+3.6 gate=0
+"""
+
+[[case]]
+name = "voicing: wide"
+clip = "../instruments/octave_mandolin_chord.wav"
+processor = "pedal-drone"
+tail_s = 2.9
+note = """
+More detune between the voices. Same clip and press as 'chord, octave mandolin', which has the \
+default voicing."""
+script = """
+0 detune_cents=18
+0.6 gate=1
+3.6 gate=0
+"""
+
+[[case]]
+name = "voicing: quick"
+clip = "../instruments/octave_mandolin_chord.wav"
+processor = "pedal-drone"
+tail_s = 1.5
+note = """
+Fast swell and fade. Same clip and press as 'chord, octave mandolin', which has the default \
+voicing."""
+script = """
+0 swell_ms=300 fade_ms=600
+0.6 gate=1
+3.6 gate=0
+"""
+
+[[case]]
+name = "voicing: slow"
+clip = "../instruments/octave_mandolin_chord.wav"
+processor = "pedal-drone"
+tail_s = 3.9
+note = """
+Slow swell and fade; the pad reaches full level only at the release. Same clip and press as \
+'chord, octave mandolin', which has the default voicing."""
+script = """
+0 swell_ms=3000 fade_ms=3000
+0.6 gate=1
+3.6 gate=0
+"""

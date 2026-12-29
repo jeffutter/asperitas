@@ -35,6 +35,14 @@ pub fn pitch_class(hz: f32) -> &'static str {
     PITCH_CLASSES[note.rem_euclid(12) as usize]
 }
 
+/// What the root was taken from, in a word.
+pub fn source_name(source: RootSource) -> &'static str {
+    match source {
+        RootSource::Note => "note",
+        RootSource::Chord => "chord",
+    }
+}
+
 impl fmt::Display for Press {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "press at {:.3} s: ", self.at_s)?;
@@ -43,10 +51,7 @@ impl fmt::Display for Press {
                 f,
                 "{} from a {}, pad at {:.1} Hz, confidence {:.2}",
                 pitch_class(root.hz),
-                match root.source {
-                    RootSource::Note => "note",
-                    RootSource::Chord => "chord",
-                },
+                source_name(root.source),
                 root.hz,
                 root.confidence
             ),

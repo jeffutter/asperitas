@@ -47,6 +47,8 @@ One line per press says what the pad took, or why it stayed silent. The script g
 [automation.md](automation.md#pedal-drone-keys). On the desktop in real time the pedal is the space
 bar: [asperitas-live.md](asperitas-live.md#pedal-drone).
 
+A page of rendered takes to listen to: [review.md](review.md#drone-review).
+
 ## How the root is found
 
 1. **Onset.** The level of the input above 1.5 kHz has to rise 6 dB within 21 ms. The high-pass shows

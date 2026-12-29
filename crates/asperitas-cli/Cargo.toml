@@ -17,6 +17,7 @@ asperitas-stimulus = { path = "../asperitas-stimulus", features = ["std"] }
 base64 = "0.23.1"
 clap = { version = "4", features = ["derive"] }
 csv = "1.4.0"
+flacenc = { version = "0.5.1", default-features = false }
 hound = "3.5"
 png = "0.18.1"
 rustfft = "6.4.1"
@@ -27,3 +28,6 @@ toml = "1.2.1"
 # Inherit the workspace rustdoc denies (see root Cargo.toml).
 [lints]
 workspace = true
+
+[dev-dependencies]
+claxon = "0.4.3"

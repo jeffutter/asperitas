@@ -195,6 +195,6 @@ repository. Purging old blobs from history needs the owner.
 `prepare_corpus.py` (for `instruments/`) and `prepare_chords.py` (for `chords/`) are one-off asset
 tools, not part of the build or the Nix dev shell. They need `python3` and `numpy` only.
 
-## `review/` - review page example
+## `review/` - review page manifests
 
-`review/example.toml` is the example manifest for `asperitas-cli review`, run on the corpus clips above; format in [docs/reference/review.md](../docs/reference/review.md).
+`review/example.toml` is the example manifest for `asperitas-cli review`, run on the corpus clips above; format in [docs/reference/review.md](../docs/reference/review.md). `resonator.toml`, `modulation.toml` and `drone.toml` are the listening pages described there. `drone.toml` uses clips from `chords/`, so its page carries the [attribution](#attribution).
