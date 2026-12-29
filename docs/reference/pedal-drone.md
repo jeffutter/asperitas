@@ -28,7 +28,7 @@ The output is dry plus pad and is not clamped. While the pad is silent it is the
 ## Controls
 
 Those of the [drone](drone.md#controls) without `root_hz`, which is an error here: `level_db`,
-`cutoff_hz`, `resonance`, `gate` (the pedal), `swell_ms`, `fade_ms`, `detune_cents`. Ranges and
+`cutoff_hz`, `resonance`, `gate` (the pedal), `swell_ms`, `fade_ms`, `detune_cents`, `saw`. Ranges and
 defaults are the drone's own table.
 
 ## Command line

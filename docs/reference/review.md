@@ -167,5 +167,10 @@ cargo run --release -p asperitas-cli -- review audio/review/drone.toml /private/
 open /private/tmp/drone-review.html
 ```
 
-The page is about 13 MB, close to the limit, and deterministic. It contains GuitarSet audio, so keep its
-attribution wherever it is published.
+[audio/review/drone-tone.toml](../../audio/review/drone-tone.toml) compares voicings instead: a full
+saw with a 1.5 s swell (named "current pad"), the default voicing (named "NEW DEFAULT"), more and less
+`saw`, and on the chord other swells and a darker full saw, with the same press on three takes. Build it
+the same way.
+
+The first page is about 12 MB, close to the limit, and the second about 9 MB; both are deterministic. They
+contain GuitarSet audio, so keep the attribution wherever they are published.

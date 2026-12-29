@@ -25,7 +25,8 @@ enum EffectArg {
     /// `spread`, `excitation_preset`, `follower_depth`, `walk_depth`, `root_source`, ...).
     Resonator,
     /// The dry signal and a synth drone on the root of what was just played, held with the space
-    /// bar (`level_db`, `cutoff_hz`, `resonance`, `swell_ms`, `fade_ms`, `detune_cents`).
+    /// bar (`level_db`, `cutoff_hz`, `resonance`, `swell_ms`, `fade_ms`, `detune_cents`,
+    /// `saw`).
     PedalDrone,
 }
 

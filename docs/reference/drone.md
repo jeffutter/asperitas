@@ -9,7 +9,7 @@ root of what was played, and adding the dry signal, are the caller's job. The
 ## Signal path
 
 ```
-5 saws -> pan -> stereo sum -> resonant low-pass -> soft limiter -> swell/fade -> level
+5 voices -> pan -> stereo sum -> resonant low-pass -> soft limiter -> swell/fade -> level
 ```
 
 | voice | pitch | mix | pan |
@@ -20,8 +20,23 @@ root of what was played, and adding the dry signal, are the caller's job. The
 | 4 | one octave up | 0.4 | 0.25 left |
 | 5 | three octaves up | 0.12 | 0.25 right |
 
-- **Voices.** Saws, because a rich spectrum gives the low-pass something to move over. The jump is
-  rounded off with polyBLEP, the usual two-sample correction, to keep aliasing low.
+- **Voices.** Each is a mix of a saw and a near-sine (two parabolas) with the same fundamental.
+  `saw` sets the mix: 1 is the saw, 0 almost a sine, and the fundamental stays the same between. The
+  saw's jump is rounded off with polyBLEP, the usual two-sample correction, to keep aliasing low.
+
+  | `saw` | 2nd harmonic | 3rd harmonic |
+  | --- | --- | --- |
+  | 1 | -6 dB | -10 dB |
+  | 0.6 | -11 dB | -13 dB |
+  | 0.35 | -15 dB | -17 dB |
+  | 0.1 | -26 dB | -24 dB |
+
+  Against the fundamental of one voice, before the filter.
+- **Beating.** The three voices at the root drift through each other, so a held pad's level moves. The
+  fewer harmonics, the deeper: over a minute at one root, the 95th percentile of the level (in 0.1 s
+  windows) is 3.0 to 3.5 times the 5th at the defaults, and about 2 times with `saw=1`
+  `cutoff_hz=900` `resonance=0.25` `detune_cents=7`. `detune_cents` sets how fast it moves, not how
+  far: down to 0 the drift alone still does it.
 - **Drift.** Each voice has a `RandomWalk` for pitch (up to 4 cents, 0.15 Hz) and one for pan (up to
   0.2, 0.1 Hz). The walks are seeded, so a render repeats exactly.
 - **Filter.** A two-pole state-variable low-pass in trapezoidal form, which stays stable while the
@@ -37,15 +52,16 @@ root of what was played, and adding the dry signal, are the caller's job. The
 | --- | --- | --- | --- |
 | `root_hz` | 27.5 to 440 Hz | log | 110 |
 | `level_db` | -60 to 0 dB | linear | -12 |
-| `cutoff_hz` | 60 to 12000 Hz | log | 900 |
-| `resonance` | 0 to 1 | linear | 0.25 |
+| `cutoff_hz` | 60 to 12000 Hz | log | 700 |
+| `resonance` | 0 to 1 | linear | 0.15 |
 | `gate` | 0 released, 1 held | step only | 0 |
-| `swell_ms` | 10 to 10000 ms | log | 1500 |
+| `swell_ms` | 10 to 10000 ms | log | 600 |
 | `fade_ms` | 10 to 10000 ms | log | 2000 |
-| `detune_cents` | 0 to 30 cents | linear | 7 |
+| `detune_cents` | 0 to 30 cents | linear | 3 |
+| `saw` | 0 to 1 | linear | 0.35 |
 
 `DroneControls` holds them as knob positions and `params()` gives the `DroneParams`. The root glides
-with a 50 ms time constant; level, cutoff, resonance and detune with 20 ms.
+with a 50 ms time constant; level, cutoff, resonance, detune and saw with 20 ms.
 
 ## Behaviour
 

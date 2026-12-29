@@ -66,8 +66,8 @@ enum Command {
         device: DeviceArg,
         /// Knob id (decimal, as in the firmware knob table) or a parameter name: `cutoff_hz`,
         /// `gain_db` (patch), `root_hz`, `structure`, `damping`, `spread`, `excitation_preset`
-        /// (resonator) or `level_db`, `resonance`, `gate`, `swell_ms`, `fade_ms`, `detune_cents`
-        /// (pedal drone). `cutoff_hz` is the patch's; the drone's is id 1.
+        /// (resonator) or `level_db`, `resonance`, `gate`, `swell_ms`, `fade_ms`, `detune_cents`,
+        /// `saw` (pedal drone). `cutoff_hz` is the patch's; the drone's is id 1.
         #[arg(long)]
         knob: String,
         /// Hold the knob at this level, 0..=1, for the whole duration.
@@ -117,7 +117,7 @@ enum Command {
         /// Knob id (decimal) or parameter name of the selected effect. Patch: 0 `cutoff_hz`,
         /// 1 `gain_db`. Resonator: 0 `root_hz`, 1 `structure`, 2 `damping`, 3 `spread`,
         /// 4 `excitation_preset`. Pedal drone: 0 `level_db`, 1 `cutoff_hz`, 2 `resonance`, 3 `gate`
-        /// (the pedal), 4 `swell_ms`, 5 `fade_ms`, 6 `detune_cents`. Levels are normalised 0..=1 on every knob. Required for sweep,
+        /// (the pedal), 4 `swell_ms`, 5 `fade_ms`, 6 `detune_cents`, 7 `saw`. Levels are normalised 0..=1 on every knob. Required for sweep,
         /// soak and hold, whose levels mean different things on each knob so there is no safe
         /// default; refused for `automation`, whose file names its knobs.
         #[arg(long)]

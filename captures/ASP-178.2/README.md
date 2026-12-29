@@ -32,6 +32,10 @@ Slot 0 holds the single note, 2 the run and 3 the strum.
   first and the last, `asperitas-rig override --knob 3 --value 1 --duration 5` pressed the pedal.
 - `rig-stack.txt.zst`: stack use of the drone `rig` build, logged the same way during `run-press.txt`.
 
+`asperitas-measure analyze` works out its reference from the drone's current controls and defaults. The
+drone runs here set seven knobs and used an earlier voicing, so it cannot judge them: retake them with
+the firmware and the tool from the same commit.
+
 ## Repeating them with a signal
 
 Connect one Pod output jack to the input jack with a stereo 3.5 mm cable. For each slot, build as above,

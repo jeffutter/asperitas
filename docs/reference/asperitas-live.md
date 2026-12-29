@@ -92,9 +92,9 @@ signal ([pedal-drone.md](pedal-drone.md)). The view says which of two ways the k
 - **Toggled** in any other: press for down, press again for up. Auto-repeat looks like more presses
   there, so a press within 600 ms of the one before is ignored; wait that long between two presses.
 
-The other keys are `q`/`a` level, `w`/`s` cutoff, `e`/`d` resonance, `r`/`f` swell, `t`/`g` fade and
-`y`/`h` detune. `--params` takes `level_db`, `cutoff_hz`, `resonance`, `swell_ms`, `fade_ms` and
-`detune_cents`. Without a terminal there is no pedal. The view does not show the captured root.
+The other keys are `q`/`a` level, `w`/`s` cutoff, `e`/`d` resonance, `r`/`f` swell, `t`/`g` fade,
+`y`/`h` detune and `u`/`j` saw. `--params` takes `level_db`, `cutoff_hz`, `resonance`, `swell_ms`, `fade_ms`,
+`detune_cents` and `saw`. Without a terminal there is no pedal. The view does not show the captured root.
 
 The output is bit for bit that of `asperitas-cli process --processor pedal-drone` for the same
 controls, at every host buffer size and with no added delay, line-in included: the stage counts samples

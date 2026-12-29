@@ -15,8 +15,8 @@
 //! `CTL SET k=<2 hex> v=<4 hex>` / `CTL REL k=<2 hex>` override a knob of the selected stage: patch
 //! knob 0 (filter cutoff) or 1 (output gain); resonator knobs 0 to 12 in `ResonatorControls` order (root, structure, damping, spread,
 //! excitation preset, follower depth, walk depth, follower attack, follower release, walk rate,
-//! root source, root offset semitones, root offset cents); pedal drone knobs 0 to 6 in
-//! `PEDAL_DRONE_PARAMS` order (level, cutoff, resonance, the pedal, swell, fade, detune), through `host_control`'s override table, the one the shipped firmware uses. Unlike `FX` it is accepted while a capture is armed, so `asperitas-rig`'s override sweep
+//! root source, root offset semitones, root offset cents); pedal drone knobs 0 to 7 in
+//! `PEDAL_DRONE_PARAMS` order (level, cutoff, resonance, the pedal, swell, fade, detune, saw), through `host_control`'s override table, the one the shipped firmware uses. Unlike `FX` it is accepted while a capture is armed, so `asperitas-rig`'s override sweep
 //! moves the effect mid-capture. Each callback merges the overrides over the patch's default knob
 //! positions (the "pot reading") and calls `ReplayFx::set_knobs`, which acts only when the merged
 //! positions changed; the override therefore enters UPSTREAM of the effect's smoothing, exactly where

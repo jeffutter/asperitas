@@ -751,7 +751,7 @@ mod drone {
             cutoff.min * 0.5..=cutoff.max * 2.0,
             -0.2f32..=1.2,
             gate,
-            (0.0f32..=50.0, 0.0f32..=50.0, -5.0f32..=40.0),
+            (0.0f32..=50.0, 0.0f32..=50.0, -5.0f32..=40.0, -0.2f32..=1.2),
         )
             .prop_map(
                 |(
@@ -760,7 +760,7 @@ mod drone {
                     cutoff_hz,
                     resonance,
                     gate,
-                    (swell_ms, fade_ms, detune_cents),
+                    (swell_ms, fade_ms, detune_cents, saw),
                 )| DroneParams {
                     root_hz,
                     level_db,
@@ -770,14 +770,22 @@ mod drone {
                     swell_ms,
                     fade_ms,
                     detune_cents,
+                    saw,
                 },
             )
     }
 
     fn arb_hostile_params() -> impl Strategy<Value = DroneParams> {
         let h = arb_hostile_f32;
-        (h(), h(), h(), h(), any::<bool>(), (h(), h(), h())).prop_map(
-            |(root_hz, level_db, cutoff_hz, resonance, gate, (swell_ms, fade_ms, detune_cents))| {
+        (h(), h(), h(), h(), any::<bool>(), (h(), h(), h(), h())).prop_map(
+            |(
+                root_hz,
+                level_db,
+                cutoff_hz,
+                resonance,
+                gate,
+                (swell_ms, fade_ms, detune_cents, saw),
+            )| {
                 DroneParams {
                     root_hz,
                     level_db,
@@ -787,6 +795,7 @@ mod drone {
                     swell_ms,
                     fade_ms,
                     detune_cents,
+                    saw,
                 }
             },
         )
@@ -828,9 +837,10 @@ mod drone {
             0.0f32..=0.3,
             10.0f32..=60.0,
             10.0f32..=60.0,
+            0.0f32..=1.0,
         )
             .prop_map(
-                |(root_hz, level_db, cutoff_hz, resonance, swell_ms, fade_ms)| DroneParams {
+                |(root_hz, level_db, cutoff_hz, resonance, swell_ms, fade_ms, saw)| DroneParams {
                     root_hz,
                     level_db,
                     cutoff_hz,
@@ -838,6 +848,7 @@ mod drone {
                     gate: true,
                     swell_ms,
                     fade_ms,
+                    saw,
                     ..DroneParams::default()
                 },
             )
@@ -890,7 +901,7 @@ mod drone {
             faded in 0.05f32..0.95,
         ) {
             let louder = bound(&a, 0.0).max(bound(&b, 0.0));
-            // The roughest a held drone gets: the edges of all five saws, a jump of about 1
+            // The roughest a held drone gets: the edges of five full saws, a jump of about 1
             // together, landing on one sample of a two-pole low-pass at the highest cutoff the
             // drift reaches. Calculated, because the edges take minutes to line up in a render.
             let cutoff = a.cutoff_hz.max(b.cutoff_hz) * 2f32.powf(0.25);
@@ -954,7 +965,7 @@ mod pedal_drone {
     fn arb_controls(
         gate: impl Strategy<Value = bool>,
     ) -> impl Strategy<Value = PedalDroneControls> {
-        (prop::array::uniform7(-0.2f32..=1.2), gate).prop_map(|(mut positions, gate)| {
+        (prop::array::uniform8(-0.2f32..=1.2), gate).prop_map(|(mut positions, gate)| {
             let pedal = PEDAL_DRONE_PARAMS
                 .iter()
                 .position(|p| p.name == "gate")
@@ -965,7 +976,7 @@ mod pedal_drone {
     }
 
     fn arb_hostile_controls() -> impl Strategy<Value = PedalDroneControls> {
-        prop::array::uniform7(arb_hostile_f32())
+        prop::array::uniform8(arb_hostile_f32())
             .prop_map(|positions| PedalDroneControls { positions })
     }
 

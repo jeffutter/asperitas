@@ -495,12 +495,12 @@ board: button 1, the knobs, and the sound of the pad.
 | Encoder turn | `resonance`, 5 % of its range per detent, stopping at the ends |
 | Encoder click, button 2 | Nothing |
 
-`swell_ms`, `fade_ms` and `detune_cents` stay at their defaults. The host can override every control
+`swell_ms`, `fade_ms`, `detune_cents` and `saw` stay at their defaults. The host can override every control
 (`CTL SET`), with these ids:
 
-| Id | 0 | 1 | 2 | 3 | 4 | 5 | 6 |
-|---|---|---|---|---|---|---|---|
-| Control | `level_db` | `cutoff_hz` | `resonance` | `gate` | `swell_ms` | `fade_ms` | `detune_cents` |
+| Id | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---|---|---|---|---|---|---|
+| Control | `level_db` | `cutoff_hz` | `resonance` | `gate` | `swell_ms` | `fade_ms` | `detune_cents` | `saw` |
 
 There are no presets, and `display` is ignored.
 
@@ -570,7 +570,7 @@ From press to pad, in parts:
 | Note or strum to pad, pressed before the root is known | 191 ms (note), 188 ms (strum) after the clip's first sample | block of `DRONEPAD did=sounding` times 0.667 ms |
 | - of that, until the 180 ms window is full | 185.4 and 182.8 ms | first sample where the offline render, which analyses in no time, differs from the clip. The 3 to 5 ms over 180 are the clip's own start and the onset detector |
 | - of that, the analysis and the wait for the next block | 5.2 ms | the difference; the analysis itself logged 5.3 ms |
-| Swell | `swell_ms`, 1500 ms by default | the control's value, not measured |
+| Swell | `swell_ms`, 600 ms by default | the control's value, not measured |
 | Converters, in and out together | 81 samples, 1.7 ms | the loop delay of [earlier captures](asperitas-rig.md) |
 
 So a press after the note has rung for 0.2 s starts the swell within about 6 ms, and a press together with

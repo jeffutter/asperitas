@@ -87,6 +87,7 @@ impl ViewSurface for PedalDroneControls {
         ("swell", 'r', 'f'),
         ("fade", 't', 'g'),
         ("detune", 'y', 'h'),
+        ("saw", 'u', 'j'),
     ];
     const PEDAL: Option<usize> = Some(3);
 

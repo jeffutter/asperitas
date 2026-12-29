@@ -6,7 +6,7 @@
 //! - an encoder turn moves the resonance by [`RESONANCE_STEP`] per detent;
 //! - the encoder click and button 2 do nothing.
 //!
-//! Swell, fade and detune have no control here and stay at their defaults, unless a host override
+//! Swell, fade, detune and saw have no control here and stay at their defaults, unless a host override
 //! merged in downstream of [`DroneSurface::positions`] sets them.
 
 use crate::encoder::ControlEvent;
@@ -172,7 +172,14 @@ mod tests {
     #[test]
     fn everything_else_stays_at_its_default_and_the_other_inputs_do_nothing() {
         let default = DroneSurface::default();
-        for name in ["swell_ms", "fade_ms", "detune_cents", "resonance", "gate"] {
+        for name in [
+            "swell_ms",
+            "fade_ms",
+            "detune_cents",
+            "saw",
+            "resonance",
+            "gate",
+        ] {
             let i = PEDAL_DRONE_PARAMS
                 .iter()
                 .position(|p| p.name == name)

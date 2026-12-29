@@ -1450,17 +1450,16 @@ mod tests {
         assert!(none.pass && none.value == "no pad", "{}", none.value);
     }
 
-    /// The notes on the page speak of these roots.
-    #[test]
-    fn the_committed_drone_manifest_takes_the_roots_its_notes_name() {
+    /// The name and the roots of each case of a committed pedal drone manifest, one root per press.
+    /// Panics if a pad outlasts its case or the page lacks the credit its clips need.
+    fn committed_drone_roots(manifest: &str) -> Vec<(String, String)> {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../audio/review");
-        let text = std::fs::read_to_string(dir.join("drone.toml")).unwrap();
+        let text = std::fs::read_to_string(dir.join(manifest)).unwrap();
         let m: Manifest = toml::from_str(&text).unwrap();
         let credit = m.attribution.unwrap();
         assert!(credit.contains("GuitarSet") && credit.contains("CC BY 4.0"));
 
-        let got: Vec<(&str, String)> = m
-            .case
+        m.case
             .iter()
             .map(|c| {
                 let mut frames = read_clip(&c.name, "clip", &dir.join(&c.clip)).unwrap();
@@ -1476,9 +1475,14 @@ mod tests {
                     c.name
                 );
                 let roots: Vec<String> = presses.iter().map(root_label).collect();
-                (c.name.as_str(), roots.join(", "))
+                (c.name.clone(), roots.join(", "))
             })
-            .collect();
+            .collect()
+    }
+
+    /// The notes on the page speak of these roots.
+    #[test]
+    fn the_committed_drone_manifest_takes_the_roots_its_notes_name() {
         let want = [
             ("single note, soft", "A (note)"),
             ("single note, pressed at once", "A (note)"),
@@ -1500,6 +1504,27 @@ mod tests {
             ("voicing: quick", "D (chord)"),
             ("voicing: slow", "D (chord)"),
         ];
-        assert_eq!(got, want.map(|(name, root)| (name, root.to_string())));
+        let want = want.map(|(name, root)| (name.to_string(), root.to_string()));
+        assert_eq!(committed_drone_roots("drone.toml"), want);
+    }
+
+    /// The page compares voicings, so every case of a take has to sound the same root.
+    #[test]
+    fn the_committed_tone_manifest_has_one_root_per_take() {
+        let cases = committed_drone_roots("drone-tone.toml");
+        for (take, root, count) in [
+            ("single note: ", "A (note)", 4),
+            ("chord: ", "D (chord)", 7),
+            ("low root: ", "F (chord)", 4),
+        ] {
+            let of_take: Vec<_> = (cases.iter())
+                .filter(|(name, _)| name.starts_with(take))
+                .collect();
+            assert_eq!(of_take.len(), count, "{take}");
+            for (name, got) in of_take {
+                assert_eq!(got, root, "{name}");
+            }
+        }
+        assert_eq!(cases.len(), 15);
     }
 }

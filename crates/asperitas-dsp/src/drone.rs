@@ -1,4 +1,4 @@
-//! A synth drone: five detuned saw voices through a drifting low-pass that sound while a gate is
+//! A synth drone: five detuned voices through a drifting low-pass that sound while a gate is
 //! held.
 //!
 //! The drone is driven only by its params. [`Processor::tick`] ignores its input and returns the
@@ -6,8 +6,10 @@
 //!
 //! # Signal path
 //!
-//! 1. Five band-limited (polyBLEP) saws: the root, two copies detuned either way, and the root one
-//!    and three octaves up. Each has a slow random drift in pitch and in pan.
+//! 1. Five voices: the root, two copies detuned either way, and the root one and three octaves up.
+//!    Each has a slow random drift in pitch and in pan. The waveform is a band-limited (polyBLEP)
+//!    saw mixed with a near-sine that has the saw's fundamental, so `saw` scales the harmonics and
+//!    leaves the fundamental alone.
 //! 2. The panned voices are summed to stereo and scaled.
 //! 3. A resonant two-pole low-pass per channel, both on the same coefficients, with a slow random
 //!    drift in cutoff. It is the trapezoidal (zero-delay) state-variable form. With no input, each
@@ -37,7 +39,7 @@ use core::f32::consts::{LN_2, PI, SQRT_2};
 use libm::{ceilf, expf as exp, logf as ln, powf, sqrtf, tanf};
 
 /// Number of controls in [`DRONE_PARAMS`].
-pub const DRONE_KNOB_COUNT: usize = 8;
+pub const DRONE_KNOB_COUNT: usize = 9;
 
 /// Parameter table for [`Drone`]; the only source of its ranges, tapers and defaults. `gate` is a
 /// switch: 1 is held, 0 is released.
@@ -64,7 +66,7 @@ pub const DRONE_PARAMS: [ParamSpec; DRONE_KNOB_COUNT] = [
         min: 60.0,
         max: 12_000.0,
         taper: Taper::Log,
-        default: 900.0,
+        default: 700.0,
     },
     ParamSpec {
         name: "resonance",
@@ -72,7 +74,7 @@ pub const DRONE_PARAMS: [ParamSpec; DRONE_KNOB_COUNT] = [
         min: 0.0,
         max: 1.0,
         taper: Taper::Linear,
-        default: 0.25,
+        default: 0.15,
     },
     ParamSpec {
         name: "gate",
@@ -88,7 +90,7 @@ pub const DRONE_PARAMS: [ParamSpec; DRONE_KNOB_COUNT] = [
         min: 10.0,
         max: 10_000.0,
         taper: Taper::Log,
-        default: 1500.0,
+        default: 600.0,
     },
     ParamSpec {
         name: "fade_ms",
@@ -104,7 +106,15 @@ pub const DRONE_PARAMS: [ParamSpec; DRONE_KNOB_COUNT] = [
         min: 0.0,
         max: 30.0,
         taper: Taper::Linear,
-        default: 7.0,
+        default: 3.0,
+    },
+    ParamSpec {
+        name: "saw",
+        unit: "",
+        min: 0.0,
+        max: 1.0,
+        taper: Taper::Linear,
+        default: 0.35,
     },
 ];
 
@@ -116,6 +126,7 @@ const GATE: usize = 4;
 const SWELL: usize = 5;
 const FADE: usize = 6;
 const DETUNE: usize = 7;
+const SAW: usize = 8;
 
 /// How one voice relates to the root.
 struct Voicing {
@@ -169,7 +180,7 @@ const VOICES: [Voicing; 5] = [
 ];
 
 /// Scales the voice sum so the default voicing stays in the limiter's linear half.
-const SUM_GAIN: f32 = 0.18;
+const SUM_GAIN: f32 = 0.25;
 
 const PITCH_DRIFT_CENTS: f32 = 4.0;
 const PITCH_DRIFT_HZ: f32 = 0.15;
@@ -185,7 +196,7 @@ const PAN_SEED: u32 = 0x200;
 const CUTOFF_SEED: u32 = 0x300;
 
 const ROOT_SMOOTH_MS: f32 = 50.0;
-/// Level, cutoff, resonance and detune.
+/// Level, cutoff, resonance, detune and saw.
 const SMOOTH_MS: f32 = 20.0;
 
 /// Range the cutoff is held in after the drift: Hz, and a fraction of the sample rate.
@@ -217,6 +228,8 @@ pub struct DroneParams {
     pub fade_ms: f32,
     /// How far the two copies of the root sit either side of it.
     pub detune_cents: f32,
+    /// How much of a saw's harmonics the voices have: 1 is a saw, 0 almost a sine.
+    pub saw: f32,
 }
 
 impl Default for DroneParams {
@@ -237,6 +250,7 @@ impl DroneParams {
             swell_ms: v[SWELL],
             fade_ms: v[FADE],
             detune_cents: v[DETUNE],
+            saw: v[SAW],
         }
     }
 }
@@ -291,6 +305,24 @@ fn poly_blep(p: f32, dt: f32) -> f32 {
     }
 }
 
+/// Scales the parabola `x * (1 - |x|)` so that its fundamental equals that of the saw `x`, which is
+/// `2 / PI`.
+const ROUND: f32 = PI * PI / 4.0;
+
+/// One voice at phase `p` with a phase step of `dt` per sample: a saw with its harmonics scaled by
+/// about `saw`.
+///
+/// The other part of the mix is two parabolas, a near-sine: its odd harmonics fall as the cube of
+/// their number and it has no even ones. Every harmonic has the sign of the saw's, so no mix of the
+/// two cancels one, as a triangle would the third. Its slope has no jump, so it needs no polyBLEP.
+#[inline]
+fn waveform(p: f32, dt: f32, saw: f32) -> f32 {
+    let x = 2.0 * p - 1.0;
+    let round = ROUND * x * (1.0 - x.abs());
+    // In this form `saw` = 1 is the saw to the last bit.
+    saw * (x - poly_blep(p, dt)) + (1.0 - saw) * round
+}
+
 /// The drone synth. See the module docs.
 pub struct Drone {
     sample_rate_hz: f32,
@@ -304,6 +336,7 @@ pub struct Drone {
     damping: LogGlide,
     ln_cutoff: Smoother,
     detune: Smoother,
+    saw: Smoother,
     /// Linear output level.
     level: Smoother,
     /// The two states of each channel's low-pass.
@@ -332,6 +365,7 @@ impl Default for Drone {
             damping: LogGlide::new(SMOOTH_MS, FS),
             ln_cutoff: Smoother::new(0.0, SMOOTH_MS, FS),
             detune: Smoother::new(0.0, SMOOTH_MS, FS),
+            saw: Smoother::new(0.0, SMOOTH_MS, FS),
             level: Smoother::new(0.0, SMOOTH_MS, FS),
             filter: [[0.0; 2]; 2],
             position: 0,
@@ -371,6 +405,7 @@ impl Drone {
         self.damping.ln.snap();
         self.ln_cutoff.snap();
         self.detune.snap();
+        self.saw.snap();
         self.level.snap();
         self.filter = [[0.0; 2]; 2];
         for (voice, v) in self.voices.iter_mut().zip(&VOICES) {
@@ -384,6 +419,7 @@ impl Drone {
         const CENTS: f32 = LN_2 / 1200.0;
         let root_step = self.root.advance() / self.sample_rate_hz;
         let detune = self.detune.advance();
+        let saw = self.saw.advance();
         let mut sum = [0.0f32; 2];
         for (voice, v) in self.voices.iter_mut().zip(&VOICES) {
             let cents = v.detune * detune + PITCH_DRIFT_CENTS * voice.pitch_drift.tick();
@@ -393,10 +429,10 @@ impl Drone {
             if voice.phase >= 1.0 {
                 voice.phase -= 1.0;
             }
-            let saw = v.mix * (2.0 * voice.phase - 1.0 - poly_blep(voice.phase, dt));
+            let y = v.mix * waveform(voice.phase, dt, saw);
             let pan = (v.pan + PAN_DRIFT * voice.pan_drift.tick()).clamp(-MAX_PAN, MAX_PAN);
-            sum[0] += saw * sqrtf(0.5 * (1.0 - pan));
-            sum[1] += saw * sqrtf(0.5 * (1.0 + pan));
+            sum[0] += y * sqrtf(0.5 * (1.0 - pan));
+            sum[1] += y * sqrtf(0.5 * (1.0 + pan));
         }
         sum
     }
@@ -440,7 +476,12 @@ impl Processor for Drone {
         self.cutoff_drift.set_sample_rate(hz);
         self.root.ln.update_sample_rate(ROOT_SMOOTH_MS, hz);
         self.damping.ln.update_sample_rate(SMOOTH_MS, hz);
-        for s in [&mut self.ln_cutoff, &mut self.detune, &mut self.level] {
+        for s in [
+            &mut self.ln_cutoff,
+            &mut self.detune,
+            &mut self.saw,
+            &mut self.level,
+        ] {
             s.update_sample_rate(SMOOTH_MS, hz);
         }
         self.update_envelope_steps();
@@ -456,6 +497,7 @@ impl Processor for Drone {
             swell_ms: clean(params.swell_ms, &DRONE_PARAMS[SWELL]),
             fade_ms: clean(params.fade_ms, &DRONE_PARAMS[FADE]),
             detune_cents: clean(params.detune_cents, &DRONE_PARAMS[DETUNE]),
+            saw: clean(params.saw, &DRONE_PARAMS[SAW]),
         };
         self.root.ln.set_target(ln(p.root_hz));
         self.level.set_target(powf(10.0, p.level_db / 20.0));
@@ -464,6 +506,7 @@ impl Processor for Drone {
         let ln_damping = ln(SQRT_2) - p.resonance * ln(MAX_Q * SQRT_2);
         self.damping.ln.set_target(ln_damping);
         self.detune.set_target(p.detune_cents);
+        self.saw.set_target(p.saw);
         self.params = p;
         self.update_envelope_steps();
     }
@@ -590,7 +633,12 @@ mod tests {
     fn voices_sit_at_the_root_its_detuned_copies_and_the_octaves() {
         for fs in [44_100.0, 48_000.0, 96_000.0] {
             for root_hz in [55.0, 220.0] {
-                let hz = voice_hz(fs, &DroneParams { root_hz, ..held() }, 10.0);
+                let p = DroneParams {
+                    root_hz,
+                    detune_cents: 7.0,
+                    ..held()
+                };
+                let hz = voice_hz(fs, &p, 10.0);
                 for (hz, (ratio, offset)) in
                     hz.iter()
                         .zip([(1.0, 0.0), (1.0, -7.0), (1.0, 7.0), (2.0, 0.0), (8.0, 0.0)])
@@ -651,6 +699,7 @@ mod tests {
         let p = DroneParams {
             cutoff_hz: 12_000.0,
             resonance: 0.0,
+            saw: 1.0,
             ..held()
         };
         let y = run(&mut Drone::new(FS, &p), 10 * FS as usize);
@@ -663,6 +712,45 @@ mod tests {
         // both is the voice three octaves up.
         assert!(at(8.0) > 1.2 * at(7.0), "{} {}", at(8.0), at(7.0));
         assert!(at(8.0) > 1.2 * at(9.0));
+    }
+
+    #[test]
+    fn a_full_saw_is_the_band_limited_saw() {
+        for dt in [0.001, 0.02, 0.3] {
+            for i in 0..1000 {
+                let p = i as f32 / 1000.0;
+                assert_eq!(waveform(p, dt, 1.0), 2.0 * p - 1.0 - poly_blep(p, dt));
+            }
+        }
+    }
+
+    #[test]
+    fn less_saw_lowers_the_harmonics_and_not_the_fundamental() {
+        // 100 whole cycles, so the harmonics are orthogonal.
+        const PERIOD: usize = 480;
+        let harmonic_db = |saw: f32, n: usize| {
+            let (mut re, mut im) = (0.0f64, 0.0f64);
+            for i in 0..100 * PERIOD {
+                let p = (i % PERIOD) as f32 / PERIOD as f32;
+                let y = f64::from(waveform(p, 1.0 / PERIOD as f32, saw));
+                let a = std::f64::consts::TAU * (n * i % PERIOD) as f64 / PERIOD as f64;
+                re += y * a.cos();
+                im += y * a.sin();
+            }
+            10.0 * (re * re + im * im).log10()
+        };
+        let full = harmonic_db(1.0, 1);
+        let mut last = [f64::INFINITY; 2];
+        for saw in [1.0, 0.6, 0.35, 0.1, 0.0] {
+            let fundamental = harmonic_db(saw, 1);
+            assert!((fundamental - full).abs() < 0.5, "{saw}: {fundamental}");
+            let above = [2, 3].map(|n| harmonic_db(saw, n) - fundamental);
+            println!("saw {saw}: 2nd and 3rd {above:.1?} dB");
+            for (now, before) in above.iter().zip(last) {
+                assert!(*now < before - 2.0, "{saw}: {above:?} after {last:?}");
+            }
+            last = above;
+        }
     }
 
     #[test]
@@ -679,6 +767,13 @@ mod tests {
         assert!(power(&shut, 1760.0) < 0.01 * power(&open, 1760.0));
         let (flat, peaked) = (render(880.0, 0.0), render(880.0, 1.0));
         assert!(power(&peaked, 880.0) > 10.0 * power(&flat, 880.0));
+    }
+
+    #[test]
+    fn the_default_is_softer_than_a_saw_and_swells_in_under_a_second() {
+        let p = DroneParams::default();
+        assert!(p.saw < 1.0, "{}", p.saw);
+        assert!((400.0..=800.0).contains(&p.swell_ms), "{}", p.swell_ms);
     }
 
     #[test]
