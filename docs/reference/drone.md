@@ -3,7 +3,8 @@
 A synth pad that sounds while a gate (a held pedal) is on: `Drone` in
 `crates/asperitas-dsp/src/drone.rs`, behind the cargo feature `drone` (implied by `std`). It is
 driven only by its params and ignores its audio input. Its output is the pad alone: finding the
-root of what was played, and adding the dry signal, are the caller's job.
+root of what was played, and adding the dry signal, are the caller's job. The
+[pedal drone](pedal-drone.md) is that caller.
 
 ## Signal path
 

@@ -1,6 +1,7 @@
 pub use asperitas_dsp::automation;
 pub mod analyze;
 pub mod chord_report;
+pub mod pedal_drone;
 pub mod pitch_report;
 mod plot;
 pub mod process;

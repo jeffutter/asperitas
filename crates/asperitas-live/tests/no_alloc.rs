@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use asperitas_dsp::asperitas::Controls;
+use asperitas_dsp::pedal_drone::PedalDroneControls;
 use asperitas_dsp::resonator_controls::ResonatorControls;
 use asperitas_live::{ControlSlot, EffectKind, Engine, LoopSource, Source};
 
@@ -97,4 +98,33 @@ fn resonator_render_does_not_allocate() {
         live.render(&input, &mut out);
     }
     assert_eq!(ALLOCS.with(|c| c.get()), before);
+}
+
+/// Notes that start and stop, so onsets are found and windows analysed, under a moving pedal.
+#[test]
+fn pedal_drone_render_does_not_allocate() {
+    let slot = Arc::new(ControlSlot::new(&PedalDroneControls::default()));
+    let mut clip = pitched(24_000);
+    clip.extend(vec![[0.0; 2]; 9_600]);
+    let mut looped = Engine::with_effect(
+        EffectKind::PedalDrone,
+        Source::Loop(LoopSource::new(clip.clone())),
+        slot.clone(),
+    );
+    let mut live = Engine::with_effect(EffectKind::PedalDrone, Source::External, slot.clone());
+    let mut out = vec![[0.0f32; 2]; 480];
+    let mut pad_heard = false;
+
+    let before = ALLOCS.with(|c| c.get());
+    for (i, input) in clip.chunks(480).cycle().take(400).enumerate() {
+        let mut controls = PedalDroneControls::default();
+        controls.positions[1] = (i % 10) as f32 / 10.0;
+        controls.positions[3] = f32::from(u8::from(i % 60 >= 30));
+        slot.write(&controls);
+        looped.render(&[], &mut out);
+        live.render(input, &mut out);
+        pad_heard |= out[0] != input[0];
+    }
+    assert_eq!(ALLOCS.with(|c| c.get()), before);
+    assert!(pad_heard);
 }

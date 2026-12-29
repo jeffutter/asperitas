@@ -30,6 +30,9 @@ The drone synth in `asperitas-dsp` (five voices, filter, envelope, controls, bou
 
 The monophonic pitch estimator in `asperitas-dsp` (method, accuracy, latency, rejection and cost) is in
 [docs/reference/pitch-tracker.md](docs/reference/pitch-tracker.md).
+
+The drone behind a pedal, which takes the root of what was just played, is in
+[docs/reference/pedal-drone.md](docs/reference/pedal-drone.md).
 The chord root analyzer for strums the tracker rejects (method, accuracy report `asperitas-cli chord-corpus`, limits) is in
 [docs/reference/chord-root.md](docs/reference/chord-root.md).
 

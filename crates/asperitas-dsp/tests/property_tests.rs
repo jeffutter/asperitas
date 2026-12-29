@@ -942,6 +942,69 @@ mod drone {
 }
 
 // ---------------------------------------------------------------------------
+// Drone behind a pedal
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "pedal-drone")]
+mod pedal_drone {
+    use super::*;
+    use asperitas_dsp::{PedalDrone, PedalDroneControls, PEDAL_DRONE_PARAMS};
+
+    /// Positions in and a little beyond knob travel, with the pedal at `gate`.
+    fn arb_controls(
+        gate: impl Strategy<Value = bool>,
+    ) -> impl Strategy<Value = PedalDroneControls> {
+        (prop::array::uniform7(-0.2f32..=1.2), gate).prop_map(|(mut positions, gate)| {
+            let pedal = PEDAL_DRONE_PARAMS
+                .iter()
+                .position(|p| p.name == "gate")
+                .unwrap();
+            positions[pedal] = f32::from(u8::from(gate));
+            PedalDroneControls { positions }
+        })
+    }
+
+    fn arb_hostile_controls() -> impl Strategy<Value = PedalDroneControls> {
+        prop::array::uniform7(arb_hostile_f32())
+            .prop_map(|positions| PedalDroneControls { positions })
+    }
+
+    // With the pedal up nothing but the dry signal may pass.
+    processor_laws!(
+        pedal_up_laws,
+        PedalDrone,
+        params: arb_controls(Just(false)),
+        hostile: arb_hostile_controls(),
+        bound: |_: &PedalDroneControls, peak| peak,
+        tail: |_: &PedalDroneControls| 1,
+    );
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// A plucked note and then any moves of the pedal and knobs: the pad stays below full
+        /// scale over the dry signal.
+        #[test]
+        fn a_sounding_pad_is_bounded(
+            hz in 80.0f32..1000.0,
+            steps in prop::collection::vec(arb_controls(any::<bool>()), 1..100),
+        ) {
+            let mut stage = PedalDrone::default();
+            let note: Vec<Frame> = (0..12_000)
+                .map(|n| [0.5 * (std::f32::consts::TAU * ((hz * n as f32 / RATE) % 1.0)).sin(); 2])
+                .collect();
+            prop_assert_eq!(render_block(&mut stage, &note), note);
+            for controls in &steps {
+                stage.set_params(controls);
+                for f in render_block(&mut stage, &[Frame::default(); 256]) {
+                    prop_assert!(f.iter().all(|v| v.is_finite() && v.abs() <= 1.0), "{:?}", f);
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Chord root analyzer
 // ---------------------------------------------------------------------------
 

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use asperitas_cli::wav_io::read_wav;
 use asperitas_dsp::asperitas::{Asperitas, Controls};
+use asperitas_dsp::pedal_drone::{PedalDrone, PedalDroneControls};
 use asperitas_dsp::processor::{Frame, Processor};
 use asperitas_dsp::resonator_controls::ResonatorControls;
 use asperitas_dsp::tracked_resonator::TrackedResonator;
@@ -64,7 +65,8 @@ pub enum Source {
 }
 
 /// Which effect the engine runs. The slot it reads holds that effect's control surface:
-/// [`Controls`] for `Asperitas`, [`ResonatorControls`] for `Resonator`.
+/// [`Controls`] for `Asperitas`, [`ResonatorControls`] for `Resonator`, [`PedalDroneControls`] for
+/// `PedalDrone`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EffectKind {
     /// The low-pass and gain patch.
@@ -72,11 +74,14 @@ pub enum EffectKind {
     Asperitas,
     /// The resonator bank with modulation and the tracked root (the CLI's `TrackedResonator`).
     Resonator,
+    /// The dry signal and a synth drone on the root of what was just played, held by a pedal.
+    PedalDrone,
 }
 
 enum Effect {
     Asperitas(Asperitas),
     Resonator(Box<ResonatorStage>),
+    PedalDrone(Box<PedalDrone>),
 }
 
 /// The tracked resonator and the staging that lets it run on whole blocks whatever the host
@@ -202,6 +207,10 @@ impl Engine {
                 sample_rate,
                 &slot.read::<ResonatorControls>(),
             ))),
+            EffectKind::PedalDrone => Effect::PedalDrone(Box::new(PedalDrone::new(
+                sample_rate,
+                &slot.read::<PedalDroneControls>(),
+            ))),
         };
         Self {
             effect,
@@ -236,8 +245,10 @@ impl Engine {
         while done < out.len() {
             let into_block = (self.frame % BLOCK_FRAMES as u64) as usize;
             if into_block == 0 {
-                if let Effect::Asperitas(fx) = &mut self.effect {
-                    fx.set_controls(&self.slot.read::<Controls>());
+                match &mut self.effect {
+                    Effect::Asperitas(fx) => fx.set_controls(&self.slot.read::<Controls>()),
+                    Effect::PedalDrone(fx) => fx.set_params(&self.slot.read()),
+                    Effect::Resonator(_) => unreachable!("rendered above"),
                 }
             }
             let n = (BLOCK_FRAMES - into_block).min(out.len() - done);
@@ -246,8 +257,10 @@ impl Engine {
                 Source::Loop(clip) => clip.fill(segment),
                 Source::External => segment.copy_from_slice(&external[done..done + n]),
             }
-            if let Effect::Asperitas(fx) = &mut self.effect {
-                fx.process_block(segment);
+            match &mut self.effect {
+                Effect::Asperitas(fx) => fx.process_block(segment),
+                Effect::PedalDrone(fx) => fx.process_block(segment),
+                Effect::Resonator(_) => unreachable!("rendered above"),
             }
             self.frame += n as u64;
             done += n;

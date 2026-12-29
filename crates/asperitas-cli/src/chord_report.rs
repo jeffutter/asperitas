@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const RATE: u32 = 48_000;
-const PITCH_CLASSES: [&str; 12] = [
+pub(crate) const PITCH_CLASSES: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
 ];
 /// Where the window starts, in milliseconds into the clip. The first is the one scored in detail;

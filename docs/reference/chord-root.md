@@ -3,8 +3,8 @@
 `chord_root` in `crates/asperitas-dsp/src/chord.rs` finds the root of a strummed chord in one
 buffered window and says how clearly it won. It is `no_std` and allocation-free, behind the `chord`
 cargo feature (`std` implies it; off by default so firmware images that do not use it do not shift).
-It exists because [`PitchTracker`](pitch-tracker.md) rejects chords. Nothing calls it yet except the
-accuracy report below.
+It exists because [`PitchTracker`](pitch-tracker.md) rejects chords. The [pedal drone](pedal-drone.md)
+takes its root from it.
 
 ## API
 

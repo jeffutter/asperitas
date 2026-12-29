@@ -8,6 +8,7 @@
 use crate::asperitas::{Asperitas, Controls, ASPERITAS_PARAMS, BLOCK_FRAMES};
 use crate::drone::{Drone, DroneControls, DRONE_PARAMS};
 use crate::param::ParamSpec;
+use crate::pedal_drone::{PedalDroneControls, PEDAL_DRONE_PARAMS};
 use crate::processor::{Frame, Processor};
 use crate::resonator_bank::Resonator;
 use crate::resonator_controls::{ResonatorControls, RESONATOR_CONTROL_PARAMS};
@@ -101,34 +102,60 @@ impl ControlSurface for DroneControls {
     }
 
     fn from_real_values(values: &[(&str, f32)]) -> Result<Self, String> {
-        let mut controls = Self::default();
-        for &(key, value) in values {
-            let index = DRONE_PARAMS
-                .iter()
-                .position(|spec| spec.name == key)
-                .ok_or_else(|| format!("unknown parameter key for drone: {key}"))?;
-            let spec = &DRONE_PARAMS[index];
-            // NaN is in no range.
-            if !(spec.min..=spec.max).contains(&value) {
-                return Err(format!(
-                    "{key} out of range for drone: {value} (allowed {}..={} {})",
-                    spec.min, spec.max, spec.unit
-                ));
-            }
-            if Self::is_discrete(index) && value.fract() != 0.0 {
-                return Err(format!(
-                    "{key} must be a whole number from {} to {}, got {value}",
-                    spec.min, spec.max
-                ));
-            }
-            controls.positions[index] = spec.to_normalised(value);
-        }
-        Ok(controls)
+        set_positions::<Self>("drone", values)
     }
 
     fn is_discrete(index: usize) -> bool {
         crate::drone::is_discrete(index)
     }
+}
+
+impl ControlSurface for PedalDroneControls {
+    const PARAMS: &'static [ParamSpec] = &PEDAL_DRONE_PARAMS;
+
+    fn positions(&self) -> &[f32] {
+        &self.positions
+    }
+
+    fn positions_mut(&mut self) -> &mut [f32] {
+        &mut self.positions
+    }
+
+    fn from_real_values(values: &[(&str, f32)]) -> Result<Self, String> {
+        set_positions::<Self>("pedal-drone", values)
+    }
+
+    fn is_discrete(index: usize) -> bool {
+        crate::drone::is_discrete(index + 1)
+    }
+}
+
+/// The defaults of `C` with `values` set, refusing unknown keys and values outside the table.
+/// `processor` names the surface in the error text.
+fn set_positions<C: ControlSurface>(processor: &str, values: &[(&str, f32)]) -> Result<C, String> {
+    let mut controls = C::default();
+    for &(key, value) in values {
+        let index = C::PARAMS
+            .iter()
+            .position(|spec| spec.name == key)
+            .ok_or_else(|| format!("unknown parameter key for {processor}: {key}"))?;
+        let spec = &C::PARAMS[index];
+        // NaN is in no range.
+        if !(spec.min..=spec.max).contains(&value) {
+            return Err(format!(
+                "{key} out of range for {processor}: {value} (allowed {}..={} {})",
+                spec.min, spec.max, spec.unit
+            ));
+        }
+        if C::is_discrete(index) && value.fract() != 0.0 {
+            return Err(format!(
+                "{key} must be a whole number from {} to {}, got {value}",
+                spec.min, spec.max
+            ));
+        }
+        controls.positions_mut()[index] = spec.to_normalised(value);
+    }
+    Ok(controls)
 }
 
 /// A parsed automation file: per knob, breakpoints sorted by frame. `C` is the control surface
@@ -193,6 +220,21 @@ impl Automation<ResonatorControls> {
 }
 
 impl<C: ControlSurface> Automation<C> {
+    /// A script that holds `controls` from the first frame on.
+    pub fn holding(controls: &C) -> Self {
+        let hold = |&position: &f32| {
+            vec![Breakpoint {
+                frame: 0,
+                position,
+                ramp: false,
+            }]
+        };
+        Self {
+            knobs: controls.positions().iter().map(hold).collect(),
+            surface: PhantomData,
+        }
+    }
+
     /// Parse `text` for the control surface `C`, converting each time in seconds to the nearest
     /// frame at `sample_rate`. Every problem is an error naming the line; nothing is clamped or
     /// skipped. A `ramp` on a discrete knob is an error.

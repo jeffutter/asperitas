@@ -14,6 +14,8 @@ pub mod gain;
 pub mod modulated_resonator;
 pub mod param;
 pub mod pcm;
+#[cfg(feature = "pedal-drone")]
+pub mod pedal_drone;
 #[cfg(feature = "pitch")]
 pub mod pitch;
 pub mod processor;
@@ -21,6 +23,8 @@ pub mod random_walk;
 pub mod resonator;
 pub mod resonator_bank;
 pub mod resonator_controls;
+#[cfg(feature = "pedal-drone")]
+pub mod root_capture;
 pub mod root_follow;
 mod smooth;
 #[cfg(feature = "pitch")]
@@ -42,6 +46,10 @@ pub use modulated_resonator::{
     MODULATION_WALK_SEED, ROOT_CENTS_SPAN,
 };
 pub use param::{ParamSpec, Taper};
+#[cfg(feature = "pedal-drone")]
+pub use pedal_drone::{
+    PedalDrone, PedalDroneControls, PedalState, PEDAL_DRONE_KNOB_COUNT, PEDAL_DRONE_PARAMS,
+};
 #[cfg(feature = "pitch")]
 pub use pitch::{PitchParams, PitchTracker, PITCH_HOP, PITCH_PARAMS};
 pub use processor::{Frame, Processor};
@@ -51,6 +59,8 @@ pub use resonator_bank::{Resonator, ResonatorParams, BANK_GAIN, RESONATOR_PARAMS
 pub use resonator_controls::{
     ResonatorControls, ResonatorControlsError, RESONATOR_CONTROL_PARAMS, RESONATOR_KNOB_COUNT,
 };
+#[cfg(feature = "pedal-drone")]
+pub use root_capture::{CapturedRoot, RootCapture, RootSource};
 pub use root_follow::{
     RootFollow, RootFollowParams, CONFIDENCE_THRESHOLD, GLIDE_MS, LOW_CONFIDENCE_HOLDS,
     ROOT_FOLLOW_PARAMS, SNAP_SEMITONES,

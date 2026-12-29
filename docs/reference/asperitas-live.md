@@ -1,7 +1,7 @@
 # asperitas-live: the effect in real time on the desktop
 
 `asperitas-live` (crate `crates/asperitas-live`) runs `asperitas_dsp::asperitas::Asperitas` (or, with
-`--effect resonator`, the resonator bank) on the default audio devices through `cpal`, so sound design needs no flash cycle. It plays a looping WAV
+`--effect resonator`, the resonator bank, or with `--effect pedal-drone`, the pedal drone) on the default audio devices through `cpal`, so sound design needs no flash cycle. It plays a looping WAV
 (the corpus clips in `audio/instruments`) or live line-in from the default input device.
 
 ## Usage
@@ -15,8 +15,8 @@ cargo run -p asperitas-live --release -- --line-in --params cutoff_hz=800 gain_d
 |---|---|
 | `--input <wav>` | 48 kHz WAV clip, played in a loop. Exactly one of `--input` and `--line-in` is required. |
 | `--line-in` | Use the default input device (first channel, treated as mono). macOS asks the terminal for microphone permission on first use. Use headphones: a microphone next to speakers feeds back. |
-| `--effect <asperitas\|resonator>` | The effect to run; default `asperitas`, so no selector runs the low-pass and gain patch as before. |
-| `--params k=v ...` | Starting knob values in real units, the same syntax and translation as `asperitas-cli process` for the selected effect (`cutoff_hz`, `gain_db` for `asperitas`; the keys below for `resonator`). The knob view moves them afterwards. A key of the other effect is an error naming the key and the effect. |
+| `--effect <asperitas\|resonator\|pedal-drone>` | The effect to run; default `asperitas`, so no selector runs the low-pass and gain patch as before. |
+| `--params k=v ...` | Starting knob values in real units, the same syntax and translation as `asperitas-cli process` for the selected effect (`cutoff_hz`, `gain_db` for `asperitas`; the keys below for `resonator` and `pedal-drone`). The knob view moves them afterwards. A key of the other effect is an error naming the key and the effect. |
 | `--buffer <frames>` | Host buffer size, default 128; `0` takes the device default. Clamped to the device's range. |
 | `--record <wav>` | Also write what is sent to the output device, after the clamp, to a 48 kHz stereo 32-bit float WAV (overwritten). Works with `--input` and `--line-in`. |
 | `--seconds <n>` | Stop after `n` seconds. Without it the stream runs until esc (knob view) or Enter (no terminal). |
@@ -78,6 +78,29 @@ The tracker runs whether or not the root is tracked, so "off" already includes i
 Percentages are of the callback budget. The maximum is host scheduling noise and moved between
 runs; the mean and p99 are the figures to read. Modulation costs about 23 us per callback and
 tracking almost nothing beyond the always-running tracker.
+
+## Pedal drone
+
+```
+cargo run -p asperitas-live --release -- --effect pedal-drone --line-in --params cutoff_hz=600 swell_ms=800
+```
+
+Play, then press the **space bar**: a pad swells on the root of what you just played, under the dry
+signal ([pedal-drone.md](pedal-drone.md)). The view says which of two ways the key works:
+
+- **Held**, like a pedal, in a terminal that reports key releases (the kitty keyboard protocol).
+- **Toggled** in any other: press for down, press again for up. Auto-repeat looks like more presses
+  there, so a press within 600 ms of the one before is ignored; wait that long between two presses.
+
+The other keys are `q`/`a` level, `w`/`s` cutoff, `e`/`d` resonance, `r`/`f` swell, `t`/`g` fade and
+`y`/`h` detune. `--params` takes `level_db`, `cutoff_hz`, `resonance`, `swell_ms`, `fade_ms` and
+`detune_cents`. Without a terminal there is no pedal. The view does not show the captured root.
+
+The output is bit for bit that of `asperitas-cli process --processor pedal-drone` for the same
+controls, at every host buffer size and with no added delay, line-in included: the stage counts samples
+and needs no whole blocks (`crates/asperitas-live/tests/equivalence_pedal_drone.rs`; `no_alloc.rs`
+covers it too). The chord analysis runs in the callback, up to twice per note or strum, at about
+0.35 ms each on the host.
 
 ## Recording
 

@@ -2,18 +2,25 @@
 //! fallback when stdout is not a terminal.
 
 use std::io::{self, IsTerminal, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crossterm::cursor::{Hide, MoveToColumn, MoveUp, Show};
-use crossterm::event::{self, Event};
+use crossterm::event::{
+    self, Event, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
+};
 use crossterm::terminal::{self, Clear, ClearType};
 use crossterm::{queue, ExecutableCommand};
 
-use asperitas_live::view::{handle_key, render_view, Action, ViewSurface};
+use asperitas_live::view::{handle_key, render_view, Action, PedalKey, ViewSurface};
 use asperitas_live::ControlSlot;
 
 /// How long one wait for a key lasts; it bounds how late `--seconds` can end the session.
 const POLL: Duration = Duration::from_millis(50);
+
+/// Whether the terminal has been asked to report key releases, which [`restore`] must undo.
+static REPORTS_RELEASES: AtomicBool = AtomicBool::new(false);
 
 /// Raw mode with a hidden cursor for as long as the guard lives. Dropping it restores both,
 /// which covers normal return, `?` early return and unwinding.
@@ -28,17 +35,38 @@ impl RawGuard {
     }
 }
 
+/// Ask the terminal to report key releases, through the kitty keyboard protocol, and return how the
+/// space bar can work a pedal. Needs raw mode.
+fn enable_pedal_key() -> PedalKey {
+    let flags = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+        | KeyboardEnhancementFlags::REPORT_EVENT_TYPES;
+    let asked = terminal::supports_keyboard_enhancement().unwrap_or(false) && {
+        REPORTS_RELEASES.store(true, Ordering::Relaxed);
+        io::stdout()
+            .execute(PushKeyboardEnhancementFlags(flags))
+            .is_ok()
+    };
+    if asked {
+        PedalKey::Hold
+    } else {
+        PedalKey::Toggle { last: None }
+    }
+}
+
 impl Drop for RawGuard {
     fn drop(&mut self) {
         restore();
     }
 }
 
-/// Leave raw mode and show the cursor. Idempotent; errors are ignored because it runs while
+/// Leave raw mode, stop release reports and show the cursor. Idempotent; errors are ignored because it runs while
 /// already failing or unwinding.
 fn restore() {
-    let _ = terminal::disable_raw_mode();
     let mut out = io::stdout();
+    if REPORTS_RELEASES.swap(false, Ordering::Relaxed) {
+        let _ = out.execute(PopKeyboardEnhancementFlags);
+    }
+    let _ = terminal::disable_raw_mode();
     let _ = out.execute(Show);
     let _ = out.flush();
 }
@@ -102,12 +130,17 @@ pub fn wait<C: ViewSurface>(
 
     install_panic_hook();
     let _guard = RawGuard::enter().map_err(|e| format!("cannot enter raw mode: {e}"))?;
+    let mut pedal = if C::PEDAL.is_some() {
+        enable_pedal_key()
+    } else {
+        PedalKey::Toggle { last: None }
+    };
     let mut out = io::stdout();
     let mut controls = initial.clone();
     let mut shown = error();
     draw(
         &mut out,
-        &render_view(&controls, source, shown.as_deref()),
+        &render_view(&controls, source, shown.as_deref(), pedal),
         false,
     )
     .map_err(|e| e.to_string())?;
@@ -118,7 +151,7 @@ pub fn wait<C: ViewSurface>(
         let mut redraw = false;
         if event::poll(POLL).map_err(|e| e.to_string())? {
             if let Event::Key(key) = event::read().map_err(|e| e.to_string())? {
-                match handle_key(&controls, key) {
+                match handle_key(&controls, key, &mut pedal, Instant::now()) {
                     Action::Quit => return Ok(()),
                     Action::None => {}
                     Action::Set(next) => {
@@ -137,7 +170,7 @@ pub fn wait<C: ViewSurface>(
         if redraw {
             draw(
                 &mut out,
-                &render_view(&controls, source, shown.as_deref()),
+                &render_view(&controls, source, shown.as_deref(), pedal),
                 true,
             )
             .map_err(|e| e.to_string())?;

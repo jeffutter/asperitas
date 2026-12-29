@@ -6,8 +6,10 @@
 use asperitas_dsp::asperitas::Controls;
 use asperitas_dsp::automation::ControlSurface;
 use asperitas_dsp::excitation::EXCITATION_PRESETS;
+use asperitas_dsp::pedal_drone::PedalDroneControls;
 use asperitas_dsp::resonator_controls::ResonatorControls;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use std::time::{Duration, Instant};
 
 /// Knob step per key press. 0.05 makes 20 presses from end to end, coarse enough to sweep a
 /// knob quickly and fine enough to hear each step.
@@ -23,6 +25,10 @@ const BAR_WIDTH: usize = 10;
 pub trait ViewSurface: ControlSurface {
     /// Knob label and the (raise, lower) keys, in knob order.
     const KEYS: &'static [(&'static str, char, char)];
+
+    /// The knob that is a pedal, if there is one. The space bar works it (see [`PedalKey`]) and
+    /// its entry in [`KEYS`](Self::KEYS) gives only the label.
+    const PEDAL: Option<usize> = None;
 
     /// The real-unit value of every knob, in table order.
     fn real_values(&self) -> Vec<f32>;
@@ -72,6 +78,65 @@ impl ViewSurface for ResonatorControls {
     }
 }
 
+impl ViewSurface for PedalDroneControls {
+    const KEYS: &'static [(&'static str, char, char)] = &[
+        ("level", 'q', 'a'),
+        ("cutoff", 'w', 's'),
+        ("resonance", 'e', 'd'),
+        ("pedal", ' ', ' '),
+        ("swell", 'r', 'f'),
+        ("fade", 't', 'g'),
+        ("detune", 'y', 'h'),
+    ];
+    const PEDAL: Option<usize> = Some(3);
+
+    fn real_values(&self) -> Vec<f32> {
+        (Self::PARAMS.iter().zip(&self.positions))
+            .map(|(spec, position)| spec.from_normalised(*position))
+            .collect()
+    }
+}
+
+/// How the space bar works a pedal.
+#[derive(Clone, Copy, Debug)]
+pub enum PedalKey {
+    /// The terminal reports key releases: the pedal is down while the space bar is.
+    Hold,
+    /// It does not: each press of the space bar moves the pedal. Auto-repeat then looks like more
+    /// presses, so one that comes within [`REPEAT_GAP`] of the one before is ignored.
+    Toggle { last: Option<Instant> },
+}
+
+/// Longer than the usual delay before a held key starts to repeat.
+pub const REPEAT_GAP: Duration = Duration::from_millis(600);
+
+impl PedalKey {
+    /// Where one event of the space bar at `now` puts the pedal, now at `down`.
+    fn moved(&mut self, down: bool, kind: KeyEventKind, now: Instant) -> bool {
+        match (self, kind) {
+            (_, KeyEventKind::Repeat) => down,
+            (Self::Hold, kind) => kind == KeyEventKind::Press,
+            (Self::Toggle { .. }, KeyEventKind::Release) => down,
+            (Self::Toggle { last }, KeyEventKind::Press) => {
+                let repeat = last.is_some_and(|t| now.duration_since(t) < REPEAT_GAP);
+                *last = Some(now);
+                if repeat {
+                    down
+                } else {
+                    !down
+                }
+            }
+        }
+    }
+
+    fn help(self) -> &'static str {
+        match self {
+            Self::Hold => " space = pedal, down while held",
+            Self::Toggle { .. } => " space = pedal, press for down, press again for up",
+        }
+    }
+}
+
 /// What a key press asks the view to do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action<C> {
@@ -83,10 +148,26 @@ pub enum Action<C> {
     None,
 }
 
-/// Translate one key event into an [`Action`] given the current knob positions. A continuous
-/// knob moves by [`COARSE_STEP`] (or [`FINE_STEP`] when shifted) and clamps to `[0, 1]`; a
-/// discrete knob moves one setting per press whatever the step.
-pub fn handle_key<C: ViewSurface>(controls: &C, key: KeyEvent) -> Action<C> {
+/// Translate one key event at `now` into an [`Action`] given the current knob positions. A
+/// continuous knob moves by [`COARSE_STEP`] (or [`FINE_STEP`] when shifted) and clamps to `[0, 1]`;
+/// a discrete knob moves one setting per press whatever the step. The space bar works the pedal of
+/// a surface that has one.
+pub fn handle_key<C: ViewSurface>(
+    controls: &C,
+    key: KeyEvent,
+    pedal: &mut PedalKey,
+    now: Instant,
+) -> Action<C> {
+    if let (Some(knob), KeyCode::Char(' ')) = (C::PEDAL, key.code) {
+        let down = controls.positions()[knob] >= 0.5;
+        let moved = pedal.moved(down, key.kind, now);
+        if moved == down {
+            return Action::None;
+        }
+        let mut next = controls.clone();
+        next.positions_mut()[knob] = f32::from(u8::from(moved));
+        return Action::Set(next);
+    }
     if key.kind == KeyEventKind::Release {
         return Action::None;
     }
@@ -139,6 +220,10 @@ fn format_value(value: f32, unit: &str) -> String {
 pub fn readout_line<C: ViewSurface>(controls: &C, knob: usize) -> String {
     let (label, up, down) = C::KEYS[knob];
     let position = controls.positions()[knob].clamp(0.0, 1.0);
+    if C::PEDAL == Some(knob) {
+        let state = if position >= 0.5 { "DOWN" } else { "up" };
+        return format!("{label:<9} [space]  {state}");
+    }
     let filled = (position * BAR_WIDTH as f32).round() as usize;
     let bar: String = (0..BAR_WIDTH)
         .map(|i| if i < filled { '#' } else { '.' })
@@ -170,10 +255,18 @@ fn status_line(error: Option<&str>) -> String {
 
 /// The whole view as lines, with no line terminators. The last line is the latest stream error,
 /// blank when there is none, so the line count is constant.
-pub fn render_view<C: ViewSurface>(controls: &C, source: &str, error: Option<&str>) -> Vec<String> {
+pub fn render_view<C: ViewSurface>(
+    controls: &C,
+    source: &str,
+    error: Option<&str>,
+    pedal: PedalKey,
+) -> Vec<String> {
     let mut lines = vec![format!(" asperitas-live  src: {source}"), String::new()];
     lines.extend((0..C::KEYS.len()).map(|k| format!(" {}", readout_line(controls, k))));
     lines.push(String::new());
+    if C::PEDAL.is_some() {
+        lines.push(pedal.help().to_string());
+    }
     lines.push(" shift = fine step   esc = quit".to_string());
     lines.push(status_line(error));
     lines
@@ -183,6 +276,15 @@ pub fn render_view<C: ViewSurface>(controls: &C, source: &str, error: Option<&st
 mod tests {
     use super::*;
     use asperitas_dsp::asperitas::ASPERITAS_PARAMS;
+
+    /// [`super::handle_key`] where neither the pedal mode nor the time matters.
+    fn handle_key<C: ViewSurface>(controls: &C, key: KeyEvent) -> Action<C> {
+        super::handle_key(controls, key, &mut PedalKey::Hold, Instant::now())
+    }
+
+    fn render_view<C: ViewSurface>(c: &C, source: &str, error: Option<&str>) -> Vec<String> {
+        super::render_view(c, source, error, PedalKey::Hold)
+    }
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, modifiers)
@@ -454,5 +556,100 @@ mod tests {
         assert!(!line.contains(['\n', '\r']));
         assert!(line.chars().count() <= STATUS_WIDTH, "{line}");
         assert!(line.starts_with(" first second"));
+    }
+
+    fn space(kind: KeyEventKind) -> KeyEvent {
+        KeyEvent::new_with_kind(KeyCode::Char(' '), KeyModifiers::NONE, kind)
+    }
+
+    /// Send `events` of the space bar, each at its time in ms, and return where each leaves the
+    /// pedal.
+    fn pedal(mut mode: PedalKey, events: &[(u64, KeyEventKind)]) -> Vec<bool> {
+        let start = Instant::now();
+        let mut controls = PedalDroneControls::default();
+        events
+            .iter()
+            .map(|&(ms, kind)| {
+                let now = start + Duration::from_millis(ms);
+                match super::handle_key(&controls, space(kind), &mut mode, now) {
+                    Action::Set(next) => controls = next,
+                    Action::None => {}
+                    Action::Quit => panic!("quit"),
+                }
+                controls.positions[3] == 1.0
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_pedal_is_down_while_the_space_bar_is_held() {
+        use KeyEventKind::{Press, Release, Repeat};
+        let events = [
+            (0, Press),
+            (500, Repeat),
+            (530, Repeat),
+            (600, Release),
+            (650, Press),
+            (700, Release),
+        ];
+        assert_eq!(
+            pedal(PedalKey::Hold, &events),
+            [true, true, true, false, true, false]
+        );
+    }
+
+    #[test]
+    fn without_releases_each_press_moves_the_pedal_and_auto_repeat_does_not() {
+        use KeyEventKind::Press;
+        // Held for a second with auto-repeat, then pressed again after a pause, twice.
+        let mut events = vec![(0, Press), (500, Press)];
+        events.extend((1..=10).map(|i| (500 + 50 * i, Press)));
+        events.extend([(1700, Press), (2400, Press)]);
+        let down = pedal(PedalKey::Toggle { last: None }, &events);
+        assert_eq!(down[..12], [true; 12]);
+        assert_eq!(down[12..], [false, true]);
+    }
+
+    #[test]
+    fn the_space_bar_does_nothing_without_a_pedal() {
+        assert_eq!(handle_key(&Controls::default(), press(' ')), Action::None);
+        assert_eq!(
+            handle_key(&ResonatorControls::default(), press(' ')),
+            Action::None
+        );
+    }
+
+    #[test]
+    fn pedal_drone_keys_are_distinct_and_the_view_shows_the_pedal() {
+        assert_eq!(
+            PedalDroneControls::KEYS.len(),
+            PedalDroneControls::PARAMS.len()
+        );
+        assert_eq!(PedalDroneControls::PARAMS[3].name, "gate");
+        let c = PedalDroneControls::default();
+        let mut seen = std::collections::HashSet::new();
+        for (i, &(label, up, down)) in PedalDroneControls::KEYS.iter().enumerate() {
+            assert!(label.len() <= 9, "{label}");
+            if PedalDroneControls::PEDAL == Some(i) {
+                continue;
+            }
+            assert!(seen.insert(up) && seen.insert(down), "{label}: key reused");
+            let Action::Set(next) = handle_key(&c, press(up)) else {
+                panic!("{label}: {up} did nothing");
+            };
+            assert!(next.positions[i] > c.positions[i], "{label}");
+        }
+        assert!(readout_line(&c, 3).ends_with("[space]  up"));
+        let Action::Set(held) = handle_key(&c, press(' ')) else {
+            panic!("space did nothing");
+        };
+        assert!(readout_line(&held, 3).ends_with("[space]  DOWN"));
+        let toggle = PedalKey::Toggle { last: None };
+        assert!(super::render_view(&c, "x", None, toggle)
+            .iter()
+            .any(|l| l.contains("press again")));
+        assert!(render_view(&c, "x", None)
+            .iter()
+            .any(|l| l.contains("while held")));
     }
 }

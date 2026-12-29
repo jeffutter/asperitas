@@ -6,6 +6,7 @@ use asperitas_dsp::drone::{Drone, DroneControls};
 use asperitas_dsp::filter::{FilterParams, OnePoleLowPass, FILTER_PARAMS};
 use asperitas_dsp::gain::{Gain, GainParams, GAIN_PARAMS};
 use asperitas_dsp::param::ParamSpec;
+use asperitas_dsp::pedal_drone::PedalDroneControls;
 use asperitas_dsp::processor::Frame;
 use asperitas_dsp::processor::Processor;
 use asperitas_dsp::resonator_controls::ResonatorControls;
@@ -20,8 +21,8 @@ pub struct ProcessArgs {
     pub output_path: String,
     pub processor_name: String,
     pub params: Vec<String>,
-    /// Path of a knob automation file; only the `asperitas`, `resonator` and
-    /// `drone` processors have knobs to move.
+    /// Path of a knob automation file; only the `asperitas`, `resonator`, `drone` and
+    /// `pedal-drone` processors have knobs to move.
     pub automation: Option<String>,
 }
 
@@ -36,11 +37,11 @@ pub fn run_process(args: &ProcessArgs) -> Result<(), String> {
     if args.automation.is_some()
         && !matches!(
             args.processor_name.as_str(),
-            "asperitas" | "resonator" | "drone"
+            "asperitas" | "resonator" | "drone" | "pedal-drone"
         )
     {
         return Err(format!(
-            "--automation needs the asperitas, resonator or drone processor; '{}' has no knobs",
+            "--automation needs the asperitas, resonator, drone or pedal-drone processor; '{}' has no knobs",
             args.processor_name
         ));
     }
@@ -89,10 +90,24 @@ pub fn run_process(args: &ProcessArgs) -> Result<(), String> {
                 }
             }
         }
+        "pedal-drone" => {
+            let automation = match Drive::<PedalDroneControls>::load(
+                &pairs,
+                args.automation.as_deref(),
+                spec.sample_rate,
+            )? {
+                Drive::Fixed(controls) => Automation::holding(&controls),
+                Drive::Script(automation) => automation,
+            };
+            for press in crate::pedal_drone::render(&automation, spec.sample_rate, &mut frames) {
+                println!("{press}");
+            }
+        }
         other => {
             return Err(format!(
-                "unknown processor '{other}'; supported: gain, filter, asperitas, resonator, drone"
-            ))
+            "unknown processor '{other}'; supported: gain, filter, asperitas, resonator, drone, \
+                 pedal-drone"
+        ))
         }
     }
 
@@ -203,6 +218,12 @@ fn controls_from_pairs<C: ControlSurface>(pairs: &[(String, String)]) -> Result<
 /// As [`parse_asperitas_controls`], for the resonator's controls (real units, as
 /// `--params root_hz=220 damping=0.4`).
 pub fn parse_resonator_controls(raw: &[String]) -> Result<ResonatorControls, String> {
+    controls_from_pairs(&parse_param_pairs(raw)?)
+}
+
+/// As [`parse_asperitas_controls`], for the pedal drone (real units, as
+/// `--params cutoff_hz=600 swell_ms=800`).
+pub fn parse_pedal_drone_controls(raw: &[String]) -> Result<PedalDroneControls, String> {
     controls_from_pairs(&parse_param_pairs(raw)?)
 }
 
