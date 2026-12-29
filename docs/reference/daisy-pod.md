@@ -480,7 +480,7 @@ button 1, and a pad swells on its root. It replaces the default patch, and enabl
 `resonator` is a compile error.
 
 `cd firmware && make build BINARY=main FEATURES="seed3 drone" LAYOUT=bootloaded` (164,604 bytes against
-491,520). The RTT-only internal build fits too, at 111,160 bytes of 131,072.
+491,520). The RTT-only internal build fits too, at 111,984 bytes of 131,072.
 
 The mapping and the LEDs are host-tested (`asperitas_pod::drone_surface`). On a board, `main` enumerates,
 its audio keeps running (`AUDIO_EXIT` 0), and a press sent by the host turns LED 2 blue with nothing
