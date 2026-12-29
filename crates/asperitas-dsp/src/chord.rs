@@ -17,8 +17,9 @@
 //! 2. The tonality gate: the share of the energy held by the eight strongest semitones. A strum
 //!    puts nearly all of it there and white noise spreads it out. The template match cannot do
 //!    this job, because some template always fits noise well.
-//! 3. Each semitone loses what the notes below it explain as harmonics 2 to 6, only local maxima
-//!    stay, and the rest folds into twelve pitch classes.
+//! 3. Each semitone loses what the notes below it explain as harmonics 2 to 6. One that only
+//!    holds the leak of a louder neighbour goes: it is strongest at the tuning nearest that
+//!    neighbour and well below it. The rest folds into twelve pitch classes.
 //! 4. The cosine match of those against every [`ChordQuality`] on every root, less a little per
 //!    template note so that a richer chord has to earn its extra notes, plus a little when the
 //!    root is the lowest note. That bonus decides between chords made of the same notes, C6 and
@@ -71,6 +72,8 @@ const NOTE_FLOOR: f32 = 0.06;
 const BASS_FLOOR: f32 = 0.15;
 const BASS_NARROW: f32 = 0.65;
 const BASS_BONUS: f32 = 0.05;
+/// The most of a louder neighbour's level that its leak reaches, unless the tone lies about halfway.
+const LEAK_MOST: f32 = 0.6;
 /// Match lost per template note.
 const SIZE_PENALTY: f32 = 0.02;
 /// Margin over the next root that counts as certain.
@@ -178,9 +181,12 @@ pub fn chord_root(window: &[f32], rate_hz: f32) -> ChordEstimate {
     }
 
     let mut level = [0.0f32; NOTES];
-    for (i, l) in level.iter_mut().enumerate() {
+    // Which of `TUNINGS` each level was read at.
+    let mut tuning = [0.0f32; NOTES];
+    for i in 0..NOTES {
         let hz = TUNINGS.map(|t| note_hz((LOW_NOTE + i) as f32 + t));
-        *l = strongest_tone(centred(), window.len(), rate_hz, hz);
+        let (amplitude, at) = strongest_tone(centred(), window.len(), rate_hz, hz);
+        (level[i], tuning[i]) = (amplitude, TUNINGS[at]);
     }
 
     let energy = |l: &[f32]| l.iter().map(|v| v * v).sum::<f32>();
@@ -191,11 +197,8 @@ pub fn chord_root(window: &[f32], rate_hz: f32) -> ChordEstimate {
         return ChordEstimate::NOTHING;
     }
 
-    let neighbour = |i: usize| {
-        let below = if i > 0 { level[i - 1] } else { 0.0 };
-        let above = if i + 1 < NOTES { level[i + 1] } else { 0.0 };
-        below.max(above)
-    };
+    let below = |i: usize| if i > 0 { level[i - 1] } else { 0.0 };
+    let above = |i: usize| if i + 1 < NOTES { level[i + 1] } else { 0.0 };
     // What each semitone holds once the notes below it have claimed their harmonics. Upwards, so
     // a harmonic that has been explained away does not claim harmonics of its own.
     let mut note = level;
@@ -208,8 +211,20 @@ pub fn chord_root(window: &[f32], rate_hz: f32) -> ChordEstimate {
             }
         }
     }
+    // One tone reads in the semitones beside its own too. Such a leak is strongest at the tuning
+    // nearest the louder neighbour and well below it. A struck note beside a louder one is
+    // strongest nearer its own pitch, or nearly as loud.
+    let outer = TUNINGS[TUNINGS.len() - 1];
+    // `lean` is the neighbour's tuning, positive towards semitone `i`.
+    let leaked = |i: usize, neighbour: f32, lean: f32| {
+        // Halfway between two semitones a tone is equally strong in both.
+        let most = if lean >= outer { 1.0 } else { LEAK_MOST };
+        level[i] < neighbour && level[i] <= most * neighbour
+    };
     for (i, n) in note.iter_mut().enumerate() {
-        if level[i] < neighbour(i) {
+        let from_below = i > 0 && tuning[i] == -outer && leaked(i, below(i), tuning[i - 1]);
+        let from_above = i + 1 < NOTES && tuning[i] == outer && leaked(i, above(i), -tuning[i + 1]);
+        if from_below || from_above {
             *n = 0.0;
         }
     }
@@ -224,7 +239,9 @@ pub fn chord_root(window: &[f32], rate_hz: f32) -> ChordEstimate {
     }
     let norm = sqrtf(energy(&chroma));
     let bass = (0..NOTES)
-        .find(|&i| note[i] > BASS_FLOOR * loudest && neighbour(i) < BASS_NARROW * level[i])
+        .find(|&i| {
+            note[i] > BASS_FLOOR * loudest && below(i).max(above(i)) < BASS_NARROW * level[i]
+        })
         .map(|i| (LOW_NOTE + i) % 12);
 
     let best_on = |root: usize| {
@@ -272,13 +289,14 @@ fn note_hz(note: f32) -> f32 {
     440.0 * exp2f((note - 69.0) / 12.0)
 }
 
-/// The largest amplitude `samples` (`len` of them) hold at any of `hz`, under a Hann window.
+/// The largest amplitude `samples` (`len` of them) hold at any of `hz`, under a Hann window, and
+/// the index of that frequency.
 fn strongest_tone(
     samples: impl Iterator<Item = f32>,
     len: usize,
     rate_hz: f32,
     hz: [f32; 3],
-) -> f32 {
+) -> (f32, usize) {
     // The Hann window's cosine, by rotation: one sine and cosine per call and no table.
     let step = 2.0 * PI / len as f32;
     let (step_sin, step_cos) = (sinf(step), cosf(step));
@@ -297,10 +315,14 @@ fn strongest_tone(
             s1[t] = s;
         }
     }
-    let power = (0..3).fold(0.0f32, |m, t| {
-        m.max(s1[t] * s1[t] + s2[t] * s2[t] - k[t] * s1[t] * s2[t])
-    });
-    2.0 * sqrtf(power) / len as f32
+    let (mut power, mut strongest) = (0.0f32, 0);
+    for t in 0..3 {
+        let p = s1[t] * s1[t] + s2[t] * s2[t] - k[t] * s1[t] * s2[t];
+        if p > power {
+            (power, strongest) = (p, t);
+        }
+    }
+    (2.0 * sqrtf(power) / len as f32, strongest)
 }
 
 /// Streams audio down to the analyzer's rate: a fourth-order Butterworth low-pass at 1.5 kHz,
@@ -349,20 +371,28 @@ mod tests {
     use super::*;
 
     const RATE: f32 = 6_000.0;
+    /// Phase steps between strings for [`strum_with`].
+    const SPREADS: [f32; 6] = [0.0, 0.6, 1.7, 2.9, 4.1, 5.3];
 
-    /// A strum of plucked strings, `cents` off A440: eight harmonics each, upper ones decaying
-    /// faster.
+    /// A strum of equally loud plucked strings, `cents` off A440.
     fn strum(notes: &[usize], cents: f32) -> [f32; CHORD_WINDOW] {
+        let notes: Vec<(usize, f32)> = notes.iter().map(|n| (*n, 1.0)).collect();
+        strum_with(&notes, cents, 1.7)
+    }
+
+    /// A strum of `(note, gain)` strings: eight harmonics each, upper ones decaying faster. Each
+    /// string starts `spread` radians after the one before, which sets how close tones beat.
+    fn strum_with(notes: &[(usize, f32)], cents: f32, spread: f32) -> [f32; CHORD_WINDOW] {
         core::array::from_fn(|n| {
             let t = n as f32 / RATE;
             let mut x = 0.0;
-            for (j, note) in notes.iter().enumerate() {
+            for (j, (note, gain)) in notes.iter().enumerate() {
                 let f = note_hz(*note as f32 + cents / 100.0);
                 for k in 1..=8 {
                     let k = k as f32;
                     if f * k < 0.45 * RATE {
-                        let phase = 1.7 * j as f32 + 0.9 * k;
-                        x += 0.1 / k
+                        let phase = spread * j as f32 + 0.9 * k;
+                        x += gain * 0.1 / k
                             * libm::expf(-t * (1.5 + 0.8 * k))
                             * sinf(2.0 * PI * ((f * k * t) % 1.0) + phase);
                     }
@@ -411,6 +441,35 @@ mod tests {
                     let got = chord_root(&strum(&notes, 0.0), RATE);
                     assert_eq!(got.root, Some((root % 12) as u8), "{notes:?}: {got:?}");
                     assert_eq!(got.bass, Some((notes[0] % 12) as u8), "{notes:?}: {got:?}");
+                }
+            }
+        }
+    }
+
+    /// The seventh a semitone under the root, and louder than it.
+    #[test]
+    fn a_root_beside_a_louder_seventh_is_kept() {
+        // Softer than this and further off pitch, the root can pass for a leak.
+        let far = [(1.0, -20.0), (1.0, 20.0), (0.8, -20.0), (0.8, 20.0)];
+        let near = [1.0, 0.8, 0.6].map(|gain| [-10.0, 0.0, 10.0].map(|cents| (gain, cents)));
+        for (gain, cents) in near.into_iter().flatten().chain(far) {
+            for spread in SPREADS {
+                let notes = [(59, 1.0), (60, gain), (64, 1.0), (67, 1.0)];
+                let got = chord_root(&strum_with(&notes, cents, spread), RATE);
+                assert_eq!(got.root, Some(0), "{gain} {cents} c {spread}: {got:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_major_seventh_with_adjacent_notes_keeps_its_root() {
+        for root in 48..60 {
+            for shape in [[-1, 0, 4, 7], [4, 7, 11, 12], [7, 11, 12, 16]] {
+                for spread in SPREADS {
+                    let notes = shape.map(|k: i32| ((root + k) as usize, 1.0));
+                    let got = chord_root(&strum_with(&notes, 0.0, spread), RATE);
+                    let want = Some((root % 12) as u8);
+                    assert_eq!(got.root, want, "{shape:?} on {root} {spread}: {got:?}");
                 }
             }
         }

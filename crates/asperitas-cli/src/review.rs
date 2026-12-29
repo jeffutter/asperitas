@@ -1492,7 +1492,7 @@ mod tests {
             ("D# minor, pressed at 0.25 s", "D# (chord)"),
             ("D# minor, pressed at 0.6 s (wrong root)", "A (chord)"),
             ("F# minor 7 (wrong root)", "A (chord)"),
-            ("G# 7 (stays silent)", "silent"),
+            ("G# 7 (wrong root)", "F# (chord)"),
             ("voicing: dark", "D (chord)"),
             ("voicing: bright", "D (chord)"),
             ("voicing: resonant", "D (chord)"),

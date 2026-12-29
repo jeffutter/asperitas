@@ -42,7 +42,7 @@ defaults are the drone's own table.
 ```
 asperitas-cli process audio/chords/01_Gs_maj_p02.wav out.wav \
     --processor pedal-drone --automation press.txt
-press at 0.600 s: G# from a chord, pad at 103.8 Hz, confidence 0.94
+press at 0.600 s: G# from a chord, pad at 103.8 Hz, confidence 0.92
 ```
 
 One line per press says what the pad took, or why it stayed silent. The script grammar is in
@@ -94,15 +94,16 @@ per clip.
 | press at 0.25 s | 20 of 22 | 15 of 15 |
 | press at 0.6 s | 18 of 22 | 13 of 15 |
 | press at 1.0 s | 19 of 22 | 12 of 15 |
-| `chord_root` alone, window at the onset | 20 of 22 | 15 of 15 |
+| `chord_root` alone, window at the onset | 21 of 22 | 15 of 15 |
 
 Constants were tuned on `dev` and the instrument clips only. `holdout` was scored once they were
-frozen and nothing changed because of it.
+frozen, and again when the analyzer's leak rule changed (see [chord-root.md](chord-root.md#constants)).
+Nothing changed because of it.
 
 | Misses | Pad | Cause |
 |---|---|---|
 | `20_Fs_min7_p03`, all presses | A | the analyzer's own miss, see [chord-root.md](chord-root.md#misses-with-the-root-played) |
-| `16_Gs_7_p04`, 0.25 and 0.6 s | silent | the analyzer has no answer at 180 ms, and an onset in the tail at 0.29 s cuts the window short of 341 ms |
+| `16_Gs_7_p04`, 0.25 and 0.6 s | F# | the analyzer takes the seventh at 180 ms, with a confidence of 0.13, and an onset in the tail at 0.29 s cuts the window short of 341 ms |
 | `07_Ds_min_p02`, `19_Ds_min7_p03` (0.6 and 1.0 s) | A or G#, G# | an onset in the damped tail, 7 and 9.5 dB below the strum, counts as a new strum |
 | `10_As_min_p05` (1.0 s), `15_Ds_5_p01`, `24_Cs_maj7_p05` (0.6 and 1.0 s) | E, G#, A | right at 0.25 s and wrong later, so probably the same; not looked into, being holdout |
 

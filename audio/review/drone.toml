@@ -179,13 +179,12 @@ script = """
 """
 
 [[case]]
-name = "G# 7 (stays silent)"
+name = "G# 7 (wrong root)"
 clip = "../chords/16_Gs_7_p04.wav"
 processor = "pedal-drone"
-tail_s = 1.0
+tail_s = 2.9
 note = """
-KNOWN MISS. Guitar strum labelled G# 7. No root is found, so the press gives no pad. The output \
-is the dry clip."""
+KNOWN MISS. Guitar strum labelled G# 7. The pad takes F#, the seventh of the chord."""
 script = """
 0.6 gate=1
 1.6 gate=0
