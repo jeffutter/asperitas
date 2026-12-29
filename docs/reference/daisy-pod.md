@@ -567,7 +567,13 @@ fast run misses one limit for a reason outside the drone
 | Root analysis, 180 ms window | 6.8 to 10.2 ms | `rig: root analysis ... us=`: wall time in thread mode, with the audio callbacks that preempt it. The longest are while a pad sounds |
 | Root analysis, 341 ms window | 16.8 to 24.9 ms | the same |
 
-`main` also has its controls and LEDs to serve, which `rig` does not.
+`main` also has its controls and LEDs to serve, which `rig` does not. Its load with the drone, logged once a
+second by a temporary build ([how](../../captures/ASP-178.2/README.md)):
+
+| `main`, `seed3 drone` | Callback | Thread mode idle |
+|---|---:|---:|
+| Pad silent | 5 to 11 % of the block | about 91 % (76 to 89 % in a second that takes a press) |
+| Pad sounding or fading | 51 to 53 %, worst 54 % (360 us) | 45 to 46 % |
 
 From press to pad, in parts:
 

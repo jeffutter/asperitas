@@ -25,6 +25,9 @@ Slot 0 holds the single note, 2 the run and 3 the strum.
 - `main-before`, `main-press`, `main-after`: `main` with `seed3 drone` at `4b7cf8c` plus
   `main-instrumentation.diff`, which logs `AUDIO_EXIT`, the LED 2 pins and the stack use. Between the
   first and the last, `asperitas-rig override --knob 3 --value 1 --duration 5` pressed the pedal.
+- `main-load`: the processor load of `main` with `seed3 drone` at `e213026` plus
+  `main-load-instrumentation.diff`, which logs the load once a second, adds a quiet 220 Hz test note every
+  8 s and holds the pedal from 9 s to 13 s of every 16 s. It was taken with the loopback connected.
 - `rig-stack.txt.zst`: stack use of the drone `rig` build, logged the same way during `run-press.txt`.
 
 The `main-*` captures are firmware `4b7cf8c`.

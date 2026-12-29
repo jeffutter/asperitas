@@ -1,0 +1,55 @@
+diff --git a/firmware/src/drone.rs b/firmware/src/drone.rs
+index 659d63e..f10f856 100644
+--- a/firmware/src/drone.rs
++++ b/firmware/src/drone.rs
+@@ -87,6 +87,18 @@ impl AudioProcessor for DroneChain {
+         let peak = frames
+             .iter()
+             .fold(0.0f32, |m, f| m.max(f[0].abs()).max(f[1].abs()));
++        {
++            static N: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
++            let b = N.fetch_add(1, Ordering::Relaxed);
++            if b % 12000 < 450 {
++                for (i, f) in frames.iter_mut().enumerate() {
++                    let t = (b % 12000) as usize * BLOCK_LENGTH + i;
++                    let x = if (t * 220 * 2 / 48000) % 2 == 0 { 0.02 } else { -0.02 };
++                    f[0] += x;
++                    f[1] += x;
++                }
++            }
++        }
+         let before = self.effect.state();
+         self.analysis.process(&mut self.effect, &mut frames);
+         encode_block(&frames, output);
+@@ -181,7 +193,14 @@ pub async fn drone_control_task(
+ 
+     loop {
+         controls.poll(|event| surface.apply_event(event));
+-        POSITIONS.write(surface.positions(knob_state.read()));
++        {
++            let mut p = surface.positions(knob_state.read());
++            let t = Instant::now().as_millis() % 16000;
++            if (9000..13000).contains(&t) {
++                p[3] = 1.0;
++            }
++            POSITIONS.write(p);
++        }
+ 
+         if let Some(new) = STATUS.try_take() {
+             status = new;
+@@ -205,6 +224,15 @@ pub async fn drone_control_task(
+                 block_period_cycles,
+                 audio::AUDIO_EXIT.load(Ordering::Relaxed) != 0,
+             );
++            if refreshes % 20 == 0 {
++                info!(
++                    "LOAD last={} worst={} idle={} sounding={}",
++                    load.last_pct.unwrap_or(999),
++                    load.worst_pct.unwrap_or(999),
++                    load.idle_pct.unwrap_or(999),
++                    matches!(status.state, PedalState::Sounding(_)) as u8
++                );
++            }
+             let shown = led2_colour(status.state, peak, load.low(), refreshes);
+             peak = 0.0;
+             if last_led2 != Some(shown) {
