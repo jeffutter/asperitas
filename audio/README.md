@@ -3,6 +3,7 @@
 ```
 audio/
 ├── instruments/   recorded test corpus — the reference material for golden tests and ear checks
+├── chords/        labelled strummed chords, the test set for finding a chord's root
 ├── goldens/       frozen processor output, regenerated only on purpose
 └── tools/         one-off asset preparation
 ```
@@ -50,6 +51,61 @@ step and its reasoning.
 
 **The conversion is lossy and one-way, and the original takes are not in this repo.**
 Keep them archived elsewhere; they cannot be recovered from these files.
+
+## `chords/` - labelled strums
+
+43 clips, **mono 48 kHz 16-bit PCM**, up to 2 s each, with their truth in `chords/labels.csv`.
+33 are cut from GuitarSet (six players, hexaphonic-pickup guitar recorded with a microphone) and
+10 are synthesized open-position shapes that GuitarSet has too few of. They live apart from
+`instruments/` because the pitch tracker harness reads every file there.
+
+| Label | dev | holdout |
+|-------|----:|--------:|
+| `maj` | 3 + 5 synthetic | 3 |
+| `min` | 2 + 2 synthetic | 2 |
+| `5` (root and fifth only) | 2 + 1 synthetic | 3 |
+| `7` | 1 + 1 synthetic | 2 |
+| `min7` | 2 | 2 |
+| `maj7` | 1 | 2 |
+| `hdim7` | 1 + 1 synthetic | 1 |
+| rootless (`min7`, `hdim7`, `7`, `maj7`) | 3 | 3 |
+
+Columns of `labels.csv` (some `performed` values contain commas and are quoted):
+
+- `root`, `quality`: the chord, named with sharps. For a clip with its root played, `quality` is
+  the exact set of struck pitch classes, not the lead sheet's chord, and `root` agrees with
+  GuitarSet's own transcription of the performance.
+- `bass`, `inverted`: the lowest struck note, and whether it differs from the root.
+- `root_played`: `false` means no string plays the root. **The root cannot be found from such a
+  strum**: the notes often spell another chord outright (`28_As_min7_rootless_p03` is a C# major
+  triad). Root and quality then come from the transcription alone. Score these clips separately.
+- `split`: `dev` clips are for tuning, `holdout` clips only for reporting. The split is by
+  player (dev 02, 03, 04; holdout 00, 01, 05), so no player is in both. Synthetic clips are `dev`.
+- `player`, `source`, `start`, `length`: where the clip was cut, in seconds; `source` is the
+  GuitarSet take, or `synthetic`.
+- `notes`: the struck notes as MIDI numbers. `performed`: GuitarSet's transcription, verbatim. It
+  can cover several strums, so its quality may differ from this strum's.
+
+A strum qualifies only if nothing else is struck for 0.8 s, no foreign note rings into it, and the
+audio carries the annotated notes. The thresholds and reasons are in
+[`tools/prepare_chords.py`](tools/prepare_chords.py). The recorded clips share one global gain, so
+quiet players stay quiet; do not normalize them one by one.
+
+**Size policy.** The directory is about 5.5 MB. Keep it under 8 MB; `--check` fails above that.
+
+```bash
+python3 audio/tools/prepare_chords.py --check   # verify clips against labels, no download
+python3 audio/tools/prepare_chords.py           # rebuild; downloads about 700 MB to ~/.cache once
+```
+
+### Attribution
+
+The recorded clips are adapted from *GuitarSet* by Qingyang Xi, Rachel M. Bittner, Johan Pauwels,
+Xuzhou Ye and Juan P. Bello, [doi:10.5281/zenodo.3371780](https://doi.org/10.5281/zenodo.3371780),
+licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes made: cut to
+single strums, resampled from 44.1 to 48 kHz, one gain applied, short fades added, chords
+relabelled. **Anything that republishes these clips, or audio rendered from them, must carry this
+attribution.**
 
 ## `goldens/` — frozen processor output
 
@@ -130,8 +186,8 @@ repository. Purging old blobs from history needs the owner.
 
 ## `tools/`
 
-`prepare_corpus.py` is a one-off asset tool, not part of the build or the Nix dev shell.
-It needs `python3` and `numpy` only.
+`prepare_corpus.py` (for `instruments/`) and `prepare_chords.py` (for `chords/`) are one-off asset
+tools, not part of the build or the Nix dev shell. They need `python3` and `numpy` only.
 
 ## `review/` - review page example
 

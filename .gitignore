@@ -19,3 +19,6 @@
 # `rig.bin`). The bare `firmware.bin` is the name every image used before ASP-38.28.
 /firmware/*.bin
 firmware.bin
+
+# Python bytecode from audio/tools
+__pycache__/

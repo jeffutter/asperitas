@@ -1,0 +1,44 @@
+file,root,quality,bass,inverted,root_played,split,player,source,start,length,notes,performed
+01_Gs_maj_p02.wav,G#,maj,G#,false,true,dev,02,02_Jazz2-110-Bb_comp,19.679,1.031,44 51 56 60,G#:maj/1
+02_Cs_maj_p03.wav,C#,maj,C#,false,true,dev,03,03_SS1-100-C#_comp,27.564,1.216,49 56 61 65,C#:maj6(#9)/b3
+03_C_maj_p02.wav,C,maj,C,false,true,dev,02,02_SS2-88-F_comp,14.780,0.931,48 55 60 64,C:maj/1
+04_C_maj_p00.wav,C,maj,C,false,true,holdout,00,00_Funk1-97-C_comp,28.391,1.277,48 55 60 64 72,C:maj/1
+05_Cs_maj_p05.wav,C#,maj,F,true,true,holdout,05,05_Funk1-114-Ab_comp,8.920,1.070,65 68 73,C#:maj(#9)/b3
+06_D_maj_p01.wav,D,maj,D,false,true,holdout,01,01_BN3-119-G_comp,31.016,1.227,62 66 69,D:maj/1
+07_Ds_min_p02.wav,D#,min,D#,false,true,dev,02,02_Jazz2-110-Bb_comp,18.592,1.088,51 58 63 66,D#:min/1
+08_F_min_p02.wav,F,min,C,true,true,dev,02,02_SS2-88-F_comp,42.084,0.853,48 53 56 60,F:min/1
+09_D_min_p05.wav,D,min,D,false,true,holdout,05,05_Rock2-142-D_comp,25.352,1.670,50 57 62 65 69,D:min/1
+10_As_min_p05.wav,A#,min,A#,false,true,holdout,05,05_Funk3-112-C#_comp,5.880,1.595,58 61 65 70,A#:min/1
+11_Gs_5_p02.wav,G#,5,G#,false,true,dev,02,02_Funk1-114-Ab_comp,24.203,1.035,44 51 56,"G#:(1,5)/1"
+12_F_5_p03.wav,F,5,C,true,true,dev,03,03_Rock2-85-F_comp,43.373,1.133,48 53 60 65,"F:(1,5)/1"
+13_F_5_p05.wav,F,5,F,false,true,holdout,05,05_Rock2-85-F_comp,42.328,1.417,41 48 53 60 65,"F:(1,5)/1"
+14_B_5_p00.wav,B,5,B,false,true,holdout,00,00_BN2-131-B_comp,27.992,1.294,47 54 59,B:min/1
+15_Ds_5_p01.wav,D#,5,D#,false,true,holdout,01,01_Jazz2-110-Bb_comp,0.013,0.830,51 58,D#:min/1
+16_Gs_7_p04.wav,G#,7,G#,false,true,dev,04,04_Funk3-112-C#_comp,33.209,1.056,44 54 60 63,G#:7/1
+17_Gs_7_p05.wav,G#,7,F#,true,true,holdout,05,05_Funk1-114-Ab_comp,7.857,1.062,54 60 63 68,G#:maj/1
+18_G_7_p05.wav,G,7,G,false,true,holdout,05,05_Funk2-119-G_comp,15.612,1.495,55 62 65 71,G:min/1
+19_Ds_min7_p03.wav,D#,min7,D#,false,true,dev,03,03_Jazz2-110-Bb_comp,0.519,0.914,51 61 66 70,D#:min7/1
+20_Fs_min7_p03.wav,F#,min7,F#,false,true,dev,03,03_Jazz2-187-F#_comp,9.482,1.053,42 52 57 61,F#:min7/1
+21_C_min7_p00.wav,C,min7,G,true,true,holdout,00,00_Jazz3-137-Eb_comp,17.883,0.905,55 58 63 67 72,C:min7/1
+22_F_min7_p05.wav,F,min7,F,false,true,holdout,05,05_Funk3-112-C#_comp,8.021,1.589,53 60 63 68 72,F:min7/1
+23_Cs_maj7_p03.wav,C#,maj7,C#,false,true,dev,03,03_Jazz2-110-Bb_comp,21.808,1.442,49 60 65 68,C#:maj7/1
+24_Cs_maj7_p05.wav,C#,maj7,C#,false,true,holdout,05,05_Funk3-112-C#_comp,12.298,1.071,49 56 60 65 68,C#:maj7/1
+25_Fs_maj7_p05.wav,F#,maj7,C#,true,true,holdout,05,05_Funk2-108-Eb_comp,5.253,0.858,61 66 70 77,F#:maj7/5
+26_Gs_hdim7_p03.wav,G#,hdim7,G#,false,true,dev,03,03_Jazz2-187-F#_comp,5.631,0.990,44 54 59 62,G#:hdim7/1
+27_F_hdim7_p05.wav,F,hdim7,F,false,true,holdout,05,05_Funk2-108-Eb_comp,28.020,1.113,53 59 63 68,F:hdim7/1
+28_As_min7_rootless_p03.wav,A#,min7,G#,true,false,dev,03,03_Funk3-112-C#_comp,4.253,0.820,56 61 65,A#:min7/b7
+29_C_hdim7_rootless_p04.wav,C,hdim7,F,true,false,dev,04,04_Jazz2-110-Bb_comp,10.682,1.137,53 63 68,C:hdim7(11)/1
+30_B_7_rootless_p03.wav,B,7,A,true,false,dev,03,03_Jazz1-200-B_comp,0.295,1.147,57 63 68,"B:7(13,*5)/b7"
+31_B_7_rootless_p00.wav,B,7,A,true,false,holdout,00,00_BN3-154-E_comp,1.777,0.981,57 63 68,"B:7(13,*5)/1"
+32_G_min7_rootless_p05.wav,G,min7,F,true,false,holdout,05,05_Funk2-119-G_comp,30.963,1.280,65 70 74,G:min7(*1)/b7
+33_Fs_maj7_rootless_p05.wav,F#,maj7,F,true,false,holdout,05,05_Funk3-112-C#_comp,14.155,1.098,53 58 61,F#:maj7(*1)/7
+34_E_maj_synthetic.wav,E,maj,E,false,true,dev,,synthetic,0.000,2.000,40 47 52 56 59 64,
+35_A_maj_synthetic.wav,A,maj,A,false,true,dev,,synthetic,0.000,2.000,45 52 57 61 64,
+36_D_maj_synthetic.wav,D,maj,D,false,true,dev,,synthetic,0.000,2.000,50 57 62 66,
+37_G_maj_synthetic.wav,G,maj,G,false,true,dev,,synthetic,0.000,2.000,43 47 50 55 59 67,
+38_C_maj_synthetic.wav,C,maj,C,false,true,dev,,synthetic,0.000,2.000,48 52 55 60 64,
+39_E_min_synthetic.wav,E,min,E,false,true,dev,,synthetic,0.000,2.000,40 47 52 55 59 64,
+40_A_min_synthetic.wav,A,min,A,false,true,dev,,synthetic,0.000,2.000,45 52 57 60 64,
+41_E_5_synthetic.wav,E,5,E,false,true,dev,,synthetic,0.000,2.000,40 47 52,
+42_E_7_synthetic.wav,E,7,E,false,true,dev,,synthetic,0.000,2.000,40 47 50 56 59 64,
+43_B_hdim7_synthetic.wav,B,hdim7,B,false,true,dev,,synthetic,0.000,2.000,47 53 57 62,
