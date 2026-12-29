@@ -1,0 +1,28 @@
+{
+  "attach_prefix_bytes": 65,
+  "automation": "0     swell_ms=300 fade_ms=300\n0.25  gate=1\n0.3   ramp cutoff_hz=3000\n1.0   ramp cutoff_hz=300\n1.6   ramp cutoff_hz=2000\n",
+  "capture": "captures/ASP-178.2/2026-12-29-rig-run-press.console.zst",
+  "comparison": {
+    "dc_lsb": -0.44825102949019724,
+    "delay_samples": 230,
+    "gain_deviation_db": -93.33077639344538,
+    "loop_gain_db": -93.74077639344537,
+    "reference_peak_lsb": 0.22592539344858828,
+    "reference_rms_lsb": 0.04060704795092572,
+    "residual_peak_at": 8005,
+    "residual_peak_db": 32.53171856877784,
+    "residual_peak_lsb": 9.56204923867634,
+    "residual_rms_db": 38.17449140691754,
+    "residual_rms_lsb": 3.290985650477405,
+    "samples": 95156
+  },
+  "excerpt": "audio/instruments/octave_mandolin_fast_run.wav",
+  "failures": [
+    "outside tolerance: residual RMS 38.2 dB > -25.0 dB; residual peak 32.5 dB > -15.0 dB; loop gain -93.741 dB deviates -93.331 dB from baseline"
+  ],
+  "fx": {
+    "code": 3,
+    "knobs": []
+  },
+  "pass": false
+}

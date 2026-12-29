@@ -479,12 +479,13 @@ Building `main` with the feature `drone` runs the [pedal drone](pedal-drone.md):
 button 1, and a pad swells on its root. It replaces the default patch, and enabling it together with
 `resonator` is a compile error.
 
-`cd firmware && make build BINARY=main FEATURES="seed3 drone" LAYOUT=bootloaded` (163,964 bytes against
+`cd firmware && make build BINARY=main FEATURES="seed3 drone" LAYOUT=bootloaded` (164,604 bytes against
 491,520). The RTT-only internal build fits too, at 111,160 bytes of 131,072.
 
-**It has not been tried on a board.** The mapping and the LEDs are host-tested
-(`asperitas_pod::drone_surface`). The analysis time, the callback cost and the time from press to pad are
-not measured.
+The mapping and the LEDs are host-tested (`asperitas_pod::drone_surface`). On a board, `main` enumerates,
+its audio keeps running (`AUDIO_EXIT` 0), and a press sent by the host turns LED 2 blue with nothing
+played, and off again on release (read from the LED's GPIO output registers, not by eye). Not tried on a
+board: button 1, the knobs, and the sound of the pad.
 
 | Input | Control |
 |---|---|
@@ -529,12 +530,47 @@ Pedal released after 12 ms, before a root was known
 
 ### Where the drone's work runs
 
-The callback never runs the root analysis. `firmware/src/drone.rs` copies the window to a task in thread
-mode, below audio and the controls, which run on the same interrupt executors as in the resonator build.
+The callback never runs the root analysis. `firmware/src/root_analysis.rs`, which the measurement firmware
+`rig` uses too, copies the window to a task in thread mode, below audio and the controls, which run on the same interrupt executors as in the resonator build.
 While an analysis runs, the console and the LED blink wait for it.
 
-Statics take 34,636 bytes of DTCM, 8 KB of it the copy of the window. That leaves 96,436 bytes for the
-stack, whose use is not measured for this build.
+Statics take 34,684 bytes of DTCM, 8 KB of it the copy of the window. That leaves 96,388 bytes for the
+stack. `main` used 39,344 of them, measured as under [stack headroom](#stack-headroom-and-overruns) with
+nothing played, so without a root analysis. The `rig` build with the drone, which did run analyses, used
+50,944 of its 78,432.
+
+### Drone cost and timing on the board
+
+Measured 2026-12-29 with `rig` and the features `seed3 stim-excerpt drone`, which runs the same drone and
+the same hand-over as `main` on a clip from flash, pressed by a script
+([asperitas-rig.md](asperitas-rig.md#the-pedal-drone-stage)). Six runs over a single note, a fast run and
+a strum; captures and scripts in [`captures/ASP-178.2/`](../../captures/ASP-178.2/README.md). Every run had
+`overrun=0`, `audio_exit=0` and `underruns=0`. The loopback cable was not passing signal, so **the captures
+carry no audio verdict**: the figures below come from the device's own records.
+
+| Figure | Value | How |
+|---|---|---|
+| Worst audio block | 337 to 350 us of 667 | `CAPSTAT max_block_us`: the whole callback, so clip playback, drone and conversion. The highest is the fast run with the filter moving under a held pad |
+| Root analysis, 180 ms window | 5.1 to 7.6 ms | `rig: root analysis ... us=`: wall time in thread mode, with the audio callbacks that preempt it |
+| Root analysis, 341 ms window | 9.7 to 14.2 ms | the same |
+
+Both analysis times are longer while a pad sounds, because the callback then takes more of the processor.
+`main` also has its controls and LEDs to serve, which `rig` does not.
+
+From press to pad, in parts:
+
+| Part | Time | How |
+|---|---|---|
+| Button 1 debounce | about 5 ms | not measured: 5 equal readings at 1 kHz (`DEBOUNCE_TICKS`, `crates/asperitas-pod/src/encoder.rs`). A host press has none |
+| Press to pad, root already known | same block | no `DRONEPAD did=waiting` came before `did=sounding` in the three runs that pressed late |
+| Note or strum to pad, pressed before the root is known | 191 ms (note), 188 ms (strum) after the clip's first sample | block of `DRONEPAD did=sounding` times 0.667 ms |
+| - of that, until the 180 ms window is full | 185.4 and 182.8 ms | first sample where the offline render, which analyses in no time, differs from the clip. The 3 to 5 ms over 180 are the clip's own start and the onset detector |
+| - of that, the analysis and the wait for the next block | 5.2 ms | the difference; the analysis itself logged 5.3 ms |
+| Swell | `swell_ms`, 1500 ms by default | the control's value, not measured |
+| Converters, in and out together | 81 samples, 1.7 ms | the loop delay of [earlier captures](asperitas-rig.md) |
+
+So a press after the note has rung for 0.2 s starts the swell within about 6 ms, and a press together with
+the note about 0.19 s after it. The swell itself is by far the longest part.
 
 ## No Pod support exists in daisy-embassy
 

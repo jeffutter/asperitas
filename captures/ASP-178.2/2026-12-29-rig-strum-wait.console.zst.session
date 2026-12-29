@@ -1,0 +1,14 @@
+asperitas-session v1
+fx_f=3
+fx_v=0
+mode=automation
+from=0
+to=0
+duration_s=0.1
+start_after_arm_s=0
+snaps=
+snap_level=0
+automation_crc32=bf479a68
+automation=0     swell_ms=300 fade_ms=300\n0.1   gate=1\n
+arm_t_ms=2309
+first_set_t_ms=1210

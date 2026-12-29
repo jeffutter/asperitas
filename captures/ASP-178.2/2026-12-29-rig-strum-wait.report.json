@@ -1,0 +1,28 @@
+{
+  "attach_prefix_bytes": 123,
+  "automation": "0     swell_ms=300 fade_ms=300\n0.1   gate=1\n",
+  "capture": "captures/ASP-178.2/2026-12-29-rig-strum-wait.console.zst",
+  "comparison": {
+    "dc_lsb": -0.4443610445815687,
+    "delay_samples": 241,
+    "gain_deviation_db": -101.57633826232333,
+    "loop_gain_db": -101.98633826232333,
+    "reference_peak_lsb": 0.12708564617790358,
+    "reference_rms_lsb": 0.027376954266719152,
+    "residual_peak_at": 7993,
+    "residual_peak_db": 37.51471442685613,
+    "residual_peak_lsb": 9.546237233601962,
+    "residual_rms_db": 41.580484797271055,
+    "residual_rms_lsb": 3.2840470483593567,
+    "samples": 49487
+  },
+  "excerpt": "audio/chords/01_Gs_maj_p02.wav",
+  "failures": [
+    "outside tolerance: residual RMS 41.6 dB > -25.0 dB; residual peak 37.5 dB > -15.0 dB; loop gain -101.986 dB deviates -101.576 dB from baseline"
+  ],
+  "fx": {
+    "code": 3,
+    "knobs": []
+  },
+  "pass": false
+}

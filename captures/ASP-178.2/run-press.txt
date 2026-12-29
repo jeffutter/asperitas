@@ -1,0 +1,5 @@
+0     swell_ms=300 fade_ms=300
+0.25  gate=1
+0.3   ramp cutoff_hz=3000
+1.0   ramp cutoff_hz=300
+1.6   ramp cutoff_hz=2000

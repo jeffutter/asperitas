@@ -39,7 +39,7 @@ resonator = ["asperitas-dsp/pitch"]
 # built") instead of the low-pass and gain patch. Additive and never in `default`, for the reasons given
 # on `resonator`, and not together with it. Build it with LAYOUT=bootloaded. In `rig` it adds the
 # pedal drone to the effect stages (`CTL FX f=03`), next to the resonator: a feature because it costs
-# about 25 KB of RAM.
+# about 23 KB of RAM.
 drone = [
     "asperitas-dsp/pedal-drone",
     "asperitas-pod/pedal-drone",

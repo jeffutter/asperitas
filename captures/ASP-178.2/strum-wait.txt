@@ -1,0 +1,2 @@
+0     swell_ms=300 fade_ms=300
+0.1   gate=1

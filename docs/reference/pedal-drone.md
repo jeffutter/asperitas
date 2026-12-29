@@ -73,7 +73,7 @@ A page of rendered takes to listen to: [review.md](review.md#drone-review).
 - **On the device**, outside the audio callback, because one analysis is longer than an audio block. The
   callback uses `tick_deferred`, which never analyses. `take_analysis` copies a due window into a
   `RootJob`, a thread-mode task `run`s it, and `answer` hands the result back
-  (`firmware/src/drone.rs`). A job nobody takes stays due until the next onset.
+  (`firmware/src/root_analysis.rs`; [measured times](daisy-pod.md#drone-cost-and-timing-on-the-board)). A job nobody takes stays due until the next onset.
 
 The job carries everything the answer depends on, so a late answer gives the same root. A press that
 waits starts later by the time the answer took. Two cases differ from a host render:

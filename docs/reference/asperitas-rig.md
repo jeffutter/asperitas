@@ -155,10 +155,10 @@ asperitas-rig session --out run.console.zst --fx-f 1 --knob 0 --max-seconds 330 
   automation knobs.txt
 ```
 
-- `--fx-f` is `0` bypass, `1` patch or `2` resonator; `--knob` is required for `sweep`, `soak` and `hold`
+- `--fx-f` is `0` bypass, `1` patch, `2` resonator or `3` pedal drone (builds with the feature `drone`); `--knob` is required for `sweep`, `soak` and `hold`
   and refused for `automation`. It is a decimal id or the parameter's name, resolved against the
   selected effect: patch `cutoff_hz` (0) and `gain_db` (1); resonator `root_hz` (0), `structure` (1),
-  `damping` (2), `spread` (3), `excitation_preset` (4). The levels of `sweep`, `soak` and `hold` stay
+  `damping` (2), `spread` (3), `excitation_preset` (4); pedal drone [below](#the-pedal-drone-stage). The levels of `sweep`, `soak` and `hold` stay
   normalised `0..=1` on every knob. A name that is not that effect's, or an id the effect does not have,
   is a usage error naming it (exit 2) before the port is opened.
   Device selection is the same as the other subcommands (`--device` or the single
@@ -175,7 +175,7 @@ asperitas-rig session --out run.console.zst --fx-f 1 --knob 0 --max-seconds 330 
 - `automation FILE` plays an automation file (grammar in [automation.md](automation.md)), the same file
   `asperitas-cli process --automation` renders offline, so one script drives both the offline reference and
   the board. The script's time zero is the capture arming, taken from the `rig: capture armed` log record the firmware writes at that instant (exact to the millisecond, not the once-a-second `CAPSTAT`, which can be up to a second late). Before the capture arms the session overrides
-  every knob of the effect (two for the patch, thirteen for the resonator) at the script's starting values (a knob the file never names at its default, so the board does not follow
+  every knob of the effect (two for the patch, thirteen for the resonator, seven for the pedal drone) at the script's starting values (a knob the file never names at its default, so the board does not follow
   the Pod knob), then sends one `CTL SET` per update at the time of the block it latches in (blocks of 32
   frames at 48 kHz): a `step` is one `SET`, a `ramp` a `SET` every 10 ms (480 frames) ending exactly on its
   target, not one per block, which would be 1500 replies a second on the console. The wire carries the
@@ -183,7 +183,8 @@ asperitas-rig session --out run.console.zst --fx-f 1 --knob 0 --max-seconds 330 
   with the same `level_to_wire` as the other motions. Every knob stays at its last value, as in the render, and is released when the dump ends. The
   file is parsed against the effect `--fx-f` selects, so with `--fx-f 2` it uses the resonator's keys
   (`root_hz`, `structure`, `damping`, `spread`, `excitation_preset`; a `ramp` on the preset is refused,
-  it has nothing between its settings). A file that does not parse, names an unknown parameter (a patch
+  it has nothing between its settings), and with `--fx-f 3` the pedal drone's, where `gate=1` presses the
+  pedal and `gate=0` lets it go (no `ramp` on `gate`). A file that does not parse, names an unknown parameter (a patch
   key under `--fx-f 2` included) or a value out of range is a usage error naming it (exit 2) before the
   port is opened. Example:
   `asperitas-rig session --out run.console.zst --fx-f 1 --max-seconds 60 automation knobs.txt`, or with
@@ -242,6 +243,7 @@ ships and no knob mapping lives outside `asperitas-dsp`. Wire form: `CTL FX f=<2
 | `00` | bypass (default) | ignored |
 | `01` | `Asperitas` patch at its default knob positions (filter open at 20 kHz, 0 dB) | ignored; kept in the frame so the wire shape stays stable |
 | `02` | resonator (modulation and tracked root off) at its default control positions | ignored |
+| `03` | pedal drone at its default controls, the pedal up; only in builds with the feature `drone` | ignored |
 
 An `f` other than these is refused and changes nothing.
 
@@ -274,6 +276,29 @@ in chunks of 32 frames, and the host test `equivalence_resonator_stage` (asperit
 bit against the CLI with modulation and tracking on. `ReplayFx` is about 7 KB by value with the
 tracker and modulation (6944 bytes on the host).
 
+#### The pedal drone stage
+
+```bash
+ASP_RIG_CAPTURE_SECONDS=10 ASP_RIG_EXCERPT_SLOT=0 \
+  make flash BINARY=rig LAYOUT=bootloaded FEATURES="seed3 stim-excerpt drone"
+asperitas-rig session --out run.console.zst --fx-f 3 --max-seconds 60 automation press.txt
+```
+
+`press.txt` is an automation file with the [pedal drone's keys](automation.md#pedal-drone-keys). Knob ids:
+`00` `level_db`, `01` `cutoff_hz`, `02` `resonance`, `03` `gate` (the pedal), `04` `swell_ms`, `05`
+`fade_ms`, `06` `detune_cents`. Other builds refuse `f=03`, because the stage costs about 23 KB of RAM.
+
+The stage analyses the root outside the callback, as `main` does, and reports two things:
+
+- `DRONEPAD proto=1 did=<waiting|sounding|silent|up> block=<n> event=<n> root_mhz=<n> from=<none|note|chord>`,
+  one per change of the pedal's state. `block` counts 32-frame blocks from the clip's first.
+- `rig: root analysis event=<n> window=<first|full> us=<n>`, the wall time of each analysis.
+
+`analyze --excerpt` judges it like a resonator session, except that the reference takes the pedal from the
+`DRONEPAD` blocks: the pad starts from silence with fixed phases, so a start one block off would not line
+up. The pad's root must also be the reference's, within 1 cent, or the verdict fails. A script that
+presses without any `DRONEPAD` in the capture is an error (exit 2).
+
 #### Judging a resonator capture
 
 `analyze --excerpt` takes a hold or automation session recorded with `--fx-f 2`. Its reference is
@@ -305,7 +330,7 @@ and up; `bypass` ignores all of them.
   `FX` you sent with the capture (`analyze --fx`).
 - **Default is bit-exact.** Bypass touches no sample, so captures taken without sending `FX`
   are unchanged from before the control existed. Sending `f=00` returns to that state.
-- **Replies.** `CTLR ERR bad-value` for an `f` other than `00`, `01` and `02`; `CTLR ERR busy` once a capture is armed
+- **Replies.** `CTLR ERR bad-value` for an `f` the build has no stage for; `CTLR ERR busy` once a capture is armed
   (a change mid-capture would make the recording unrepeatable); `CTLR ERR unknown-verb` for any
   other `CTL` verb, which this binary does not serve. `FX`, `SET` and `REL` are served by every
   stimulus build with the console (`log-usb`); the RTT-only builds have no console to send them on.
@@ -319,7 +344,7 @@ and up; `bypass` ignores all of them.
 - **Applied at the next block** after the reply; the processor starts from a clean state with no
   smoothing ramp, so a given selection always produces the same output.
 - **Live override.** `CTL SET k=<2 hex> v=<4 hex>` and `CTL REL k=<2 hex>` override a knob of the
-  selected stage (patch `00` cutoff and `01` gain; resonator `00` to `0C` above), and unlike `FX` they are
+  selected stage (patch `00` cutoff and `01` gain; resonator `00` to `0C`, pedal drone `00` to `06`, above), and unlike `FX` they are
   accepted while a capture is armed, so an override sweep moves the effect mid-capture. Knob ids of 13
   or more get `bad-knob`. Each block merges the overrides over the stage's default knob positions
   through the shipped `KnobOverride<13>`, upstream of the effect's smoothing, as `main` does; bypass

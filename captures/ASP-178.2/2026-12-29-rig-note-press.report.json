@@ -1,0 +1,14 @@
+{
+  "attach_prefix_bytes": 29,
+  "automation": "0    swell_ms=300 fade_ms=300\n1.5  gate=1\n2.6  gate=0\n",
+  "capture": "captures/ASP-178.2/2026-12-29-rig-note-press.console.zst",
+  "excerpt": "audio/instruments/mandolin_single_note_soft.wav",
+  "failures": [
+    "comparison: alignment failed: alignment slip at window 1: delay 134.019 vs 145.085 samples"
+  ],
+  "fx": {
+    "code": 3,
+    "knobs": []
+  },
+  "pass": false
+}

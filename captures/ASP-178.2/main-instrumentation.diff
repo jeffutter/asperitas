@@ -1,0 +1,48 @@
+diff --git a/firmware/src/bin/main.rs b/firmware/src/bin/main.rs
+index 8985101..882eb0b 100644
+--- a/firmware/src/bin/main.rs
++++ b/firmware/src/bin/main.rs
+@@ -595,6 +595,7 @@ async fn app(spawner: embassy_executor::Spawner) {
+                 .expect("failed to spawn control task"),
+         );
+         spawner.spawn(drone::analysis_task(analyses).expect("failed to spawn analysis task"));
++        spawner.spawn(evidence_task().expect("evidence"));
+     }
+ 
+     // Last, because its panel reset blocks thread mode for longer than the SAI ring holds.
+@@ -622,3 +623,35 @@ async fn app(spawner: embassy_executor::Spawner) {
+     #[allow(clippy::empty_loop)]
+     loop {}
+ }
++
++#[embassy_executor::task]
++async fn evidence_task() {
++    extern "C" {
++        static __sheap: u32;
++        static _stack_start: u32;
++    }
++    let mut ticker = embassy_time::Ticker::every(embassy_time::Duration::from_millis(500));
++    loop {
++        ticker.next().await;
++        let (a, b, used, room) = unsafe {
++            let a = core::ptr::read_volatile(0x5802_0014 as *const u32);
++            let b = core::ptr::read_volatile(0x5802_0414 as *const u32);
++            let bottom = core::ptr::addr_of!(__sheap) as usize;
++            let top = core::ptr::addr_of!(_stack_start) as usize;
++            let mut p = bottom;
++            while p < top && core::ptr::read_volatile(p as *const u32) == 0xcccc_cccc {
++                p += 4;
++            }
++            (a, b, top - p, top - bottom)
++        };
++        info!(
++            "EVID audio_exit={} led2_red={} led2_green={} led2_blue={} stack_used={} stack_room={}",
++            audio::AUDIO_EXIT.load(core::sync::atomic::Ordering::Relaxed),
++            (b >> 1) & 1 ^ 1,
++            (a >> 1) & 1 ^ 1,
++            (a >> 4) & 1 ^ 1,
++            used,
++            room
++        );
++    }
++}
