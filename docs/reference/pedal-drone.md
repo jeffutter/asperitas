@@ -6,7 +6,9 @@ fades. The dry signal always passes. There is no arming step: the pedal takes wh
 `PedalDrone` in `crates/asperitas-dsp/src/pedal_drone.rs` joins three parts: `RootCapture`
 (`root_capture.rs`) finds the root, [`Drone`](drone.md) makes the pad, and the input is added to it.
 All of it is `no_std` and allocation-free, behind the cargo feature `pedal-drone` (`std` implies it;
-off by default so firmware images that do not use it do not shift). No firmware uses it yet.
+off by default so firmware images that do not use it do not shift). On the device it is `main` built
+with the feature `drone`: button 1 is the pedal, see
+[daisy-pod.md](daisy-pod.md#drone-mapping-as-built).
 
 ## Behaviour
 
@@ -65,9 +67,20 @@ A page of rendered takes to listen to: [review.md](review.md#drone-review).
    run) or the analyzer has no answer, the tracker's last steady pitch is used.
 5. **Register.** The root is folded into E2 to D#3 (82.4 to 155.6 Hz).
 
-`RootCapture` does not run the analysis itself: `tick` says when a window is due and the caller passes
-the answer to `resolve`. `PedalDrone` does it inline, which suits a host. On the device one analysis is
-longer than an audio block, so the firmware must run it outside the audio callback.
+### Where the analysis runs
+
+- **On a host**, inside `PedalDrone::tick`.
+- **On the device**, outside the audio callback, because one analysis is longer than an audio block. The
+  callback uses `tick_deferred`, which never analyses. `take_analysis` copies a due window into a
+  `RootJob`, a thread-mode task `run`s it, and `answer` hands the result back
+  (`firmware/src/drone.rs`). A job nobody takes stays due until the next onset.
+
+The job carries everything the answer depends on, so a late answer gives the same root. A press that
+waits starts later by the time the answer took. Two cases differ from a host render:
+
+- An onset before the answer to the last event is in: that answer is dropped, and the tracker's last
+  steady pitch stands in. After a strum that can be another note than the root, or none.
+- A press while the 341 ms analysis runs takes the 180 ms answer.
 
 ## Results
 

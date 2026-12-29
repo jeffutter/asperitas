@@ -60,7 +60,7 @@ pub use resonator_controls::{
     ResonatorControls, ResonatorControlsError, RESONATOR_CONTROL_PARAMS, RESONATOR_KNOB_COUNT,
 };
 #[cfg(feature = "pedal-drone")]
-pub use root_capture::{CapturedRoot, RootCapture, RootSource};
+pub use root_capture::{CapturedRoot, RootAnswer, RootCapture, RootJob, RootSource};
 pub use root_follow::{
     RootFollow, RootFollowParams, CONFIDENCE_THRESHOLD, GLIDE_MS, LOW_CONFIDENCE_HOLDS,
     ROOT_FOLLOW_PARAMS, SNAP_SEMITONES,

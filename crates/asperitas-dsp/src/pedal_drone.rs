@@ -2,10 +2,20 @@
 //! played; release and it fades.
 //!
 //! [`PedalDrone`] puts three parts together: [`RootCapture`] listens to the input, [`Drone`] makes
-//! the pad, and the dry input always passes. It runs [`chord_root`] inside [`Processor::tick`],
-//! up to twice per note or strum. That is right for a host. On the device one analysis takes longer than
-//! a block, so the firmware needs the parts themselves, with the analysis outside the audio
-//! callback.
+//! the pad, and the dry input always passes.
+//!
+//! # The root analysis
+//!
+//! Each note or strum is analysed up to twice. [`Processor::tick`] does it on the spot, which is
+//! right for a host. On the device one analysis takes longer than an audio block, so the firmware
+//! calls [`tick_deferred`](PedalDrone::tick_deferred), which never analyses. It moves the work with
+//! [`take_analysis`](PedalDrone::take_analysis), [`RootJob::run`] and
+//! [`answer`](PedalDrone::answer). A press then gets the same root as with `tick`, later by the time
+//! the answer took, with two exceptions:
+//!
+//! - A note that starts before the answer to the last one is in: the answer is dropped, and the
+//!   pitch tracker's note stands in.
+//! - A press while the second analysis runs takes the first one's root.
 //!
 //! # The pedal
 //!
@@ -26,11 +36,10 @@
 //! - The output does not depend on how the input is chunked, given the same controls at the same
 //!   samples.
 
-use crate::chord::chord_root;
 use crate::drone::{Drone, DroneControls, DroneParams, DRONE_KNOB_COUNT, DRONE_PARAMS};
 use crate::param::ParamSpec;
 use crate::processor::{Frame, Processor};
-use crate::root_capture::{CapturedRoot, RootCapture};
+use crate::root_capture::{CapturedRoot, RootAnswer, RootCapture, RootJob};
 use crate::smooth::sanitize;
 
 /// Number of controls in [`PEDAL_DRONE_PARAMS`].
@@ -89,6 +98,10 @@ pub enum PedalState {
     Silent,
 }
 
+fn mono(frame: Frame) -> f32 {
+    0.5 * (frame[0] + frame[1])
+}
+
 /// The pedal drone. See the module docs.
 pub struct PedalDrone {
     capture: RootCapture,
@@ -133,6 +146,45 @@ impl PedalDrone {
         self.state
     }
 
+    /// The root a press would take now. `None` when nothing recent has one, and also when only the
+    /// note or strum that is still being analysed could give one.
+    pub fn recent_root(&self) -> Option<CapturedRoot> {
+        self.capture.held(RECENT_S)
+    }
+
+    /// As [`Processor::tick`], without ever running the root analysis. See the module docs.
+    #[inline]
+    pub fn tick_deferred(&mut self, input: Frame) -> Frame {
+        let input = input.map(sanitize);
+        self.capture.tick(mono(input));
+        self.sound(input)
+    }
+
+    /// Hand the root analysis that is due over to `job`. `false`, with `job` untouched, when none
+    /// is. One that is not taken stays due until the next note or strum.
+    pub fn take_analysis(&mut self, job: &mut RootJob) -> bool {
+        self.capture.take_job(job)
+    }
+
+    /// Take the answer of a job from [`take_analysis`](Self::take_analysis). It counts from the next
+    /// sample on, and not at all once another note or strum has started. After a reset, drop the
+    /// answers to jobs taken before it.
+    pub fn answer(&mut self, answer: &RootAnswer) {
+        self.capture.resolve(answer);
+    }
+
+    /// Follow the pedal and mix the pad into one sanitised frame.
+    #[inline]
+    fn sound(&mut self, input: Frame) -> Frame {
+        self.follow_pedal();
+        let pad = self.drone.tick([0.0; 2]);
+        if pad == [0.0; 2] {
+            input
+        } else {
+            [input[0] + pad[0], input[1] + pad[1]]
+        }
+    }
+
     fn update_drone(&mut self) {
         self.drone.set_params(&DroneParams {
             root_hz: self.root_hz,
@@ -154,7 +206,7 @@ impl PedalDrone {
                 return;
             }
         };
-        let held = self.capture.held(RECENT_S);
+        let held = self.recent_root();
         self.state = match held {
             // Later than the pressed event only when that one never got a root.
             Some(root) if root.event >= event => PedalState::Sounding(root),
@@ -189,17 +241,10 @@ impl Processor for PedalDrone {
 
     fn tick(&mut self, input: Frame) -> Frame {
         let input = input.map(sanitize);
-        if self.capture.tick(0.5 * (input[0] + input[1])) {
-            let estimate = chord_root(self.capture.window(), self.capture.window_rate_hz());
-            self.capture.resolve(self.capture.event(), &estimate);
+        if self.capture.tick(mono(input)) {
+            self.capture.analyse();
         }
-        self.follow_pedal();
-        let pad = self.drone.tick([0.0; 2]);
-        if pad == [0.0; 2] {
-            input
-        } else {
-            [input[0] + pad[0], input[1] + pad[1]]
-        }
+        self.sound(input)
     }
 
     /// Silence, with everything heard forgotten. The controls are kept.
@@ -474,6 +519,194 @@ mod tests {
         for chunk in [1, 31, 32, 480] {
             assert_eq!(render(chunk), whole, "{chunk}");
         }
+    }
+
+    /// As [`run`], in blocks as the firmware does it: the pedal moves at a block start, and each
+    /// analysis is answered `late` blocks after the one it was taken in. `lane_free(block)` says
+    /// whether a job may be taken then. Returns the state after every block.
+    fn run_deferred(
+        x: &[Frame],
+        pedal: &[(f32, bool)],
+        late: usize,
+        lane_free: impl Fn(usize) -> bool,
+    ) -> Vec<PedalState> {
+        let mut stage = PedalDrone::new(FS, &controls(false));
+        let mut job = RootJob::empty();
+        let mut in_flight: Option<(usize, RootAnswer)> = None;
+        x.chunks(BLOCK)
+            .enumerate()
+            .map(|(b, frames)| {
+                if let Some((_, down)) = pedal.iter().find(|(s, _)| at(*s) / BLOCK == b) {
+                    stage.set_params(&controls(*down));
+                }
+                if let Some((_, answer)) = in_flight.take_if(|(due, _)| *due <= b) {
+                    stage.answer(&answer);
+                }
+                for frame in frames {
+                    stage.tick_deferred(*frame);
+                }
+                if in_flight.is_none() && lane_free(b) && stage.take_analysis(&mut job) {
+                    in_flight = Some((b + 1 + late, job.run()));
+                }
+                stage.state()
+            })
+            .collect()
+    }
+
+    const BLOCK: usize = 32;
+
+    fn block(seconds: f32) -> usize {
+        at(seconds) / BLOCK
+    }
+
+    #[test]
+    fn late_answers_give_the_same_presses_and_roots() {
+        let x = play(2.6, &[(0.1, A, 1.0), (0.9, C_MAJOR, 1.0), (1.7, D, 1.0)]);
+        let presses = [
+            // Long after a note, a strum and a note.
+            vec![
+                (0.55, true),
+                (0.85, false),
+                (1.3, true),
+                (1.65, false),
+                (2.2, true),
+            ],
+            // Right after each onset, so that the press waits.
+            vec![
+                (0.15, true),
+                (0.5, false),
+                (0.95, true),
+                (1.4, false),
+                (1.75, true),
+            ],
+            // Between the two analyses of the strum.
+            vec![(1.15, true)],
+        ];
+        for pedal in &presses {
+            let (_, inline) = run(&x, pedal);
+            for late in [0, 1, 15, 60] {
+                let deferred = run_deferred(&x, pedal, late, |_| true);
+                for (press, down) in pedal {
+                    if !down {
+                        assert_eq!(deferred[block(*press)], PedalState::Up);
+                        continue;
+                    }
+                    // Past the first analysis of a press that waits, and before any release.
+                    let settled = press + 0.24;
+                    let want = root(inline[at(settled)]);
+                    let got = root(deferred[block(settled)]);
+                    assert_eq!(got, want, "{late} blocks late, press at {press}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_waiting_press_starts_later_by_the_delay_of_the_answer() {
+        let x = play(1.0, &[(0.1, C_MAJOR, 1.0)]);
+        let start = |late| {
+            run_deferred(&x, &[(0.15, true)], late, |_| true)
+                .iter()
+                .position(|s| matches!(s, PedalState::Sounding(_)))
+                .unwrap()
+        };
+        for late in [1, 15, 60] {
+            assert_eq!(start(late), start(0) + late);
+        }
+    }
+
+    #[test]
+    fn an_answer_for_a_finished_event_is_ignored() {
+        // The strum's answer is out when the next note starts.
+        let x = play(1.4, &[(0.1, C_MAJOR, 1.0), (0.32, D, 2.0)]);
+        let state = run_deferred(&x, &[(1.2, true)], 60, |_| true);
+        assert!(near(root(state[block(1.2)]).hz, 50));
+
+        let mut stage = PedalDrone::new(FS, &controls(false));
+        let mut job = RootJob::empty();
+        for frame in &x[..at(0.3)] {
+            stage.tick_deferred(*frame);
+        }
+        assert!(stage.take_analysis(&mut job));
+        let answer = job.run();
+        for frame in &x[at(0.3)..at(0.34)] {
+            stage.tick_deferred(*frame);
+        }
+        let before = stage.recent_root();
+        stage.answer(&answer);
+        assert_eq!(stage.recent_root(), before);
+        // Nor does a job that was never filled.
+        stage.answer(&RootJob::empty().run());
+        assert_eq!(stage.recent_root(), before);
+    }
+
+    #[test]
+    fn a_job_not_taken_stays_due() {
+        let x = play(1.0, &[(0.1, C_MAJOR, 1.0)]);
+        let pedal = [(0.15, true)];
+        // Nobody free for the first window, nor when the second falls due.
+        let free = block(0.6);
+        let state = run_deferred(&x, &pedal, 0, |b| b >= free);
+        assert!(matches!(state[free], PedalState::Waiting { .. }));
+        assert!(near(root(state[free + 1]).hz, 48));
+        // And a job is handed out once.
+        let mut stage = PedalDrone::new(FS, &controls(false));
+        for frame in &x {
+            stage.tick_deferred(*frame);
+        }
+        let mut job = RootJob::empty();
+        assert!(stage.take_analysis(&mut job));
+        assert!(!stage.take_analysis(&mut job));
+    }
+
+    /// The answer to the first window comes when the second has fallen due.
+    #[test]
+    fn a_late_first_answer_without_a_root_does_not_end_the_wait() {
+        let mut stage = PedalDrone::new(FS, &controls(false));
+        let x = play(0.6, &[(0.1, C_MAJOR, 1.0)]);
+        for frame in &x[..at(0.3)] {
+            stage.tick_deferred(*frame);
+        }
+        // The answer the analyzer gives to a window it can do nothing with.
+        let mut first = RootJob::empty();
+        assert!(stage.take_analysis(&mut first));
+        first.silence();
+        let nothing = first.run();
+        stage.set_params(&controls(true));
+        for frame in &x[at(0.3)..at(0.5)] {
+            stage.tick_deferred(*frame);
+        }
+        stage.answer(&nothing);
+        stage.tick_deferred([0.0; 2]);
+        assert!(matches!(stage.state(), PedalState::Waiting { .. }));
+        let mut second = RootJob::empty();
+        assert!(stage.take_analysis(&mut second));
+        stage.answer(&second.run());
+        stage.tick_deferred([0.0; 2]);
+        assert!(near(root(stage.state()).hz, 48));
+    }
+
+    #[test]
+    fn the_recent_root_is_what_a_press_would_take() {
+        let x = play(RECENT_S + 1.0, &[(0.1, A, 1.0)]);
+        let mut stage = PedalDrone::new(FS, &controls(false));
+        assert_eq!(stage.recent_root(), None);
+        for frame in &x[..at(1.0)] {
+            stage.tick(*frame);
+        }
+        let recent = stage.recent_root().unwrap();
+        assert!(near(recent.hz, 45));
+        let mut pressed = PedalDrone::new(FS, &controls(false));
+        for frame in &x[..at(1.0)] {
+            pressed.tick(*frame);
+        }
+        pressed.set_params(&controls(true));
+        pressed.tick([0.0; 2]);
+        assert_eq!(root(pressed.state()), recent);
+        for frame in &x[at(1.0)..] {
+            stage.tick(*frame);
+        }
+        assert_eq!(stage.recent_root(), None);
     }
 
     #[test]

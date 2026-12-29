@@ -3,28 +3,40 @@
 
 include!(concat!(env!("OUT_DIR"), "/asp_pro.inc")); // cfg provenance note, see build.rs
 
+#[cfg(all(feature = "resonator", feature = "drone"))]
+compile_error!("`resonator` and `drone` each choose the effect `main` runs: enable one of them");
+
+#[cfg(feature = "resonator")]
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use asperitas_firmware::audio::{self, decode_block, encode_block, AudioProcessor, BLOCK_LENGTH};
+use asperitas_firmware::audio::{self, BLOCK_LENGTH, SAMPLE_RATE_HZ};
+#[cfg(not(feature = "drone"))]
+use asperitas_firmware::audio::{decode_block, encode_block, AudioProcessor};
+#[cfg(feature = "resonator")]
+use asperitas_firmware::controls::LED_TICKS;
+use asperitas_firmware::controls::{ControlState, POLL_INTERVAL_MS};
 #[cfg(all(feature = "display", feature = "resonator"))]
 use asperitas_firmware::display;
+#[cfg(feature = "drone")]
+use asperitas_firmware::drone;
 use asperitas_firmware::host_control;
 use asperitas_firmware::load;
 #[cfg(feature = "resonator")]
 use asperitas_firmware::{flash::AsyncFlash, preset};
 
-#[cfg(not(feature = "resonator"))]
+#[cfg(not(any(feature = "resonator", feature = "drone")))]
 use asperitas_dsp::asperitas::{Asperitas, Controls};
+#[cfg(not(feature = "drone"))]
 use asperitas_dsp::processor::Frame;
-#[cfg(not(feature = "resonator"))]
+#[cfg(not(any(feature = "resonator", feature = "drone")))]
 use asperitas_dsp::processor::Processor;
 #[cfg(feature = "resonator")]
 use asperitas_dsp::{ResonatorControls, TrackedResonator};
 use asperitas_logging::info;
-#[cfg(feature = "resonator")]
+#[cfg(any(feature = "resonator", feature = "drone"))]
 use asperitas_pod::encoder::ControlSurface;
 use asperitas_pod::knob::Knobs;
-#[cfg(feature = "resonator")]
+#[cfg(any(feature = "resonator", feature = "drone"))]
 use asperitas_pod::led::Led2;
 #[cfg(feature = "resonator")]
 use asperitas_pod::load::LoadMeter;
@@ -35,15 +47,17 @@ use asperitas_pod::resonator_surface::{
     led2 as led2_colour, led2_shown, led_root_indicator, ResonatorSurface, Rgb,
 };
 use asperitas_pod::ticker_guard::should_reset;
-#[cfg(feature = "resonator")]
+#[cfg(any(feature = "resonator", feature = "drone"))]
+use daisy_embassy::hal::interrupt;
+#[cfg(any(feature = "resonator", feature = "drone"))]
 use daisy_embassy::hal::interrupt::InterruptExt;
 use daisy_embassy::hal::interrupt::Priority;
 use daisy_embassy::hal::{bind_interrupts, peripherals, usb};
 #[cfg(feature = "resonator")]
-use daisy_embassy::hal::{dma, interrupt, qspi};
+use daisy_embassy::hal::{dma, qspi};
 use daisy_embassy::{hal, new_daisy_board, DaisyBoard};
 use embassy_executor::raw::Executor;
-#[cfg(feature = "resonator")]
+#[cfg(any(feature = "resonator", feature = "drone"))]
 use embassy_executor::InterruptExecutor;
 use static_cell::StaticCell;
 
@@ -59,36 +73,6 @@ bind_interrupts!(pub struct FlashIrqs {
     QUADSPI => qspi::InterruptHandler<peripherals::QUADSPI>;
     MDMA => dma::InterruptHandler<peripherals::MDMA_CH0>;
 });
-
-/// Shared control values - written by the control-surface task, read by the audio callback.
-///
-/// Each value is an `f32` stored as its bit pattern in an `AtomicU32`, so the audio interrupt
-/// can preempt the poll task at any point and still read whole values. The values are
-/// independent atomics: a read may pair a new value with the previous one of its neighbour,
-/// which the per-block smoothing in the effect absorbs.
-struct ControlState<const N: usize> {
-    values: [AtomicU32; N],
-}
-
-impl<const N: usize> ControlState<N> {
-    const fn new() -> Self {
-        Self {
-            values: [const { AtomicU32::new(0) }; N],
-        }
-    }
-
-    /// Write new values from the polling task.
-    fn write(&self, values: [f32; N]) {
-        for (slot, v) in self.values.iter().zip(values) {
-            slot.store(v.to_bits(), Ordering::Relaxed);
-        }
-    }
-
-    /// Read current values from the audio callback.
-    fn read(&self) -> [f32; N] {
-        core::array::from_fn(|i| f32::from_bits(self.values[i].load(Ordering::Relaxed)))
-    }
-}
 
 /// The two knobs, as the knob task last read them.
 static KNOB_STATE: ControlState<2> = ControlState::new();
@@ -114,20 +98,14 @@ static WALK_VALUE: AtomicU32 = AtomicU32::new(0);
 #[cfg(feature = "resonator")]
 static EFFECTIVE_ROOT_HZ: AtomicU32 = AtomicU32::new(0);
 
-/// The codec's sample rate.
-const SAMPLE_RATE_HZ: u32 = 48_000;
-
-/// Poll interval for control surface (~1 kHz).
-const POLL_INTERVAL_MS: u64 = 1;
-
 /// The audio callback's state: the shared knob readings and the effect they drive.
-#[cfg(not(feature = "resonator"))]
+#[cfg(not(any(feature = "resonator", feature = "drone")))]
 struct KnobChain {
     knob_state: &'static ControlState<2>,
     effect: Asperitas,
 }
 
-#[cfg(not(feature = "resonator"))]
+#[cfg(not(any(feature = "resonator", feature = "drone")))]
 impl AudioProcessor for KnobChain {
     fn process(&mut self, input: &[u32], output: &mut [u32]) {
         let knobs = host_control::merge(self.knob_state.read());
@@ -185,22 +163,22 @@ const _: () = assert!(BLOCK_LENGTH == asperitas_dsp::asperitas::BLOCK_FRAMES);
 
 asperitas_firmware::audio_sai1_vector!();
 
-/// Executor that owns the resonator's control task, at a priority between thread mode and the
-/// flash interrupts it waits on. Work in thread mode therefore cannot delay the 1 kHz poll, and the
-/// poll cannot delay audio.
-#[cfg(feature = "resonator")]
+/// Executor that owns the control task of the resonator and drone builds, at a priority between
+/// thread mode and the interrupts it waits on. Work in thread mode therefore cannot delay the 1 kHz
+/// poll, and the poll cannot delay audio.
+#[cfg(any(feature = "resonator", feature = "drone"))]
 static CONTROL_EXECUTOR: InterruptExecutor = InterruptExecutor::new();
 
 /// Polls [`CONTROL_EXECUTOR`]. The single-wire protocol peripheral is unused, so its vector is only
 /// ever pended by software, when a task on that executor wakes.
-#[cfg(feature = "resonator")]
+#[cfg(any(feature = "resonator", feature = "drone"))]
 #[interrupt]
 unsafe fn SWPMI1() {
     // Safety: this is the vector the executor is started on, and `start` is what unmasks it.
     unsafe { CONTROL_EXECUTOR.on_interrupt() }
 }
 
-#[cfg(not(feature = "resonator"))]
+#[cfg(not(any(feature = "resonator", feature = "drone")))]
 static CHAIN: StaticCell<KnobChain> = StaticCell::new();
 #[cfg(feature = "resonator")]
 static CHAIN: StaticCell<ResonatorChain> = StaticCell::new();
@@ -239,11 +217,6 @@ async fn knob_poll_task(knob_state: &'static ControlState<2>, mut knobs: Knobs) 
         last_tick = now;
     }
 }
-
-/// How often the LEDs are refreshed, in poll ticks (50 ms). The pod's LED patterns count in these
-/// refreshes at `LED_REFRESH_HZ`.
-#[cfg(feature = "resonator")]
-const LED_TICKS: u32 = 50;
 
 /// Control task for the resonator build: polls the encoder and buttons at ~1 kHz, takes the knobs
 /// from [`knob_poll_task`], applies
@@ -426,7 +399,7 @@ async fn app(spawner: embassy_executor::Spawner) {
     let config = daisy_embassy::default_rcc();
     let p = hal::init(config);
     // The audio block period on the cycle counter, from the clock tree's figure.
-    #[cfg(feature = "resonator")]
+    #[cfg(any(feature = "resonator", feature = "drone"))]
     let block_period_cycles = hal::rcc::clocks(&p.RCC).sys.to_hertz().map_or(0, |hz| {
         (u64::from(hz.0) * BLOCK_LENGTH as u64 / u64::from(SAMPLE_RATE_HZ)) as u32
     });
@@ -456,9 +429,9 @@ async fn app(spawner: embassy_executor::Spawner) {
         board.pins.d21, // knob1 / PC4
         board.pins.d15, // knob2 / PC0
     );
-    // The resonator build also owns the encoder, its click, both buttons and LED 2, stolen below
-    // under the same rule.
-    #[cfg(feature = "resonator")]
+    // The resonator and drone builds also own the encoder, its click, both buttons and LED 2, stolen
+    // below under the same rule.
+    #[cfg(any(feature = "resonator", feature = "drone"))]
     let _ = (
         board.pins.d26, // enc_a / PD11
         board.pins.d25, // enc_b / PA0
@@ -483,7 +456,7 @@ async fn app(spawner: embassy_executor::Spawner) {
     // Seed the shared knob state with the effect's defaults so the audio callback never sees
     // zeros before the first poll.
     let knob_state = &KNOB_STATE;
-    #[cfg(not(feature = "resonator"))]
+    #[cfg(not(any(feature = "resonator", feature = "drone")))]
     knob_state.write(Controls::default().knobs);
     #[cfg(feature = "resonator")]
     let control_state = &CONTROL_STATE;
@@ -511,7 +484,7 @@ async fn app(spawner: embassy_executor::Spawner) {
     };
     // The control task takes the knobs' positions on its first poll, so read them once before it
     // starts.
-    #[cfg(feature = "resonator")]
+    #[cfg(any(feature = "resonator", feature = "drone"))]
     let knobs = {
         let mut knobs = knobs;
         let (k1, k2) = knobs.read().await;
@@ -519,9 +492,9 @@ async fn app(spawner: embassy_executor::Spawner) {
         knobs
     };
 
-    // The rest of the Pod's control surface, for the resonator build. The matching `board.pins`
-    // fields were discarded above, so these are the only live handles.
-    #[cfg(feature = "resonator")]
+    // The rest of the Pod's control surface, for the resonator and drone builds. The matching
+    // `board.pins` fields were discarded above, so these are the only live handles.
+    #[cfg(any(feature = "resonator", feature = "drone"))]
     let (surface, led2) = {
         let enc_a = unsafe { hal::peripherals::PD11::steal() };
         let enc_b = unsafe { hal::peripherals::PA0::steal() };
@@ -548,7 +521,7 @@ async fn app(spawner: embassy_executor::Spawner) {
     };
 
     // The effect runs at the device's 48 kHz sample rate.
-    #[cfg(not(feature = "resonator"))]
+    #[cfg(not(any(feature = "resonator", feature = "drone")))]
     let chain = CHAIN.init(KnobChain {
         knob_state,
         effect: Asperitas::new(SAMPLE_RATE_HZ as f32, &Controls::default()),
@@ -564,6 +537,9 @@ async fn app(spawner: embassy_executor::Spawner) {
             ]),
         ),
     });
+
+    #[cfg(feature = "drone")]
+    let (chain, analyses) = drone::init(knob_state.read());
 
     // Prepare the audio interface (SAI + codec init + DMA buffers)
     let interface = board
@@ -582,7 +558,7 @@ async fn app(spawner: embassy_executor::Spawner) {
     asperitas_logging::led::set_global_state(asperitas_logging::led::LedState::Running);
 
     // Spawn the knob-polling task (~1 kHz interval).
-    #[cfg(not(feature = "resonator"))]
+    #[cfg(not(any(feature = "resonator", feature = "drone")))]
     spawner.spawn(knob_poll_task(knob_state, knobs).expect("failed to spawn knob task"));
 
     // Start the interface and the audio callback on its own interrupt executor.
@@ -608,6 +584,19 @@ async fn app(spawner: embassy_executor::Spawner) {
         );
     }
 
+    // The drone's likewise, and its root analysis below them in thread mode.
+    #[cfg(feature = "drone")]
+    {
+        interrupt::SWPMI1.set_priority(Priority::P8);
+        let executor = CONTROL_EXECUTOR.start(interrupt::SWPMI1);
+        executor.spawn(knob_poll_task(knob_state, knobs).expect("failed to spawn knob task"));
+        executor.spawn(
+            drone::drone_control_task(knob_state, surface, led2, block_period_cycles)
+                .expect("failed to spawn control task"),
+        );
+        spawner.spawn(drone::analysis_task(analyses).expect("failed to spawn analysis task"));
+    }
+
     // Last, because its panel reset blocks thread mode for longer than the SAI ring holds.
     #[cfg(all(feature = "display", feature = "resonator"))]
     spawner.spawn(
@@ -622,8 +611,8 @@ async fn app(spawner: embassy_executor::Spawner) {
         .expect("failed to spawn display task"),
     );
 
-    // Thread mode keeps what has no deadline: the console, host control, the LED blink and the
-    // display, plus the knob poll in the patch build.
+    // Thread mode keeps what has no deadline: the console, host control, the LED blink, the display
+    // and the drone's root analysis, plus the knob poll in the patch build.
     let console_fut = console.run();
     let led_fut = asperitas_logging::led::blink_task();
 

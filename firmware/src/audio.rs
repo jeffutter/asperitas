@@ -24,6 +24,9 @@ use crate::load;
 /// Frames per DMA half-transfer, the block size of daisy-embassy's audio callback.
 pub const BLOCK_LENGTH: usize = 32;
 
+/// The codec's sample rate.
+pub const SAMPLE_RATE_HZ: u32 = 48_000;
+
 /// Why the audio path ended, for a debug probe to read from [`AUDIO_EXIT`]. The numeric values
 /// are the encoding a probe sees: 0 still running, 1 `NotATransmitter`, 2 `NotAReceiver`,
 /// 3 `Overrun`, with [`START_FAILED`] OR-ed in when the interface failed to start rather than

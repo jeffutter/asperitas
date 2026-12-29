@@ -106,7 +106,7 @@ pub(crate) const RED: Rgb = rgb(true, false, false);
 pub(crate) const GREEN: Rgb = rgb(false, true, false);
 pub(crate) const BLUE: Rgb = rgb(false, false, true);
 const YELLOW: Rgb = rgb(true, true, false);
-const CYAN: Rgb = rgb(false, true, true);
+pub(crate) const CYAN: Rgb = rgb(false, true, true);
 pub(crate) const MAGENTA: Rgb = rgb(true, false, true);
 pub(crate) const WHITE: Rgb = rgb(true, true, true);
 

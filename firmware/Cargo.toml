@@ -35,6 +35,10 @@ log-defmt = ["asperitas-logging/log-defmt", "dep:defmt-rtt"]
 # It links the pitch tracker (modulation and the tracked root), which no longer fits the internal
 # flash of the console build: build it with LAYOUT=bootloaded.
 resonator = ["asperitas-dsp/pitch"]
+# Run the pedal drone in `main` with the Pod mapping (docs/reference/daisy-pod.md, "Drone mapping as
+# built") instead of the low-pass and gain patch. Additive and never in `default`, for the reasons given
+# on `resonator`, and not together with it. Build it with LAYOUT=bootloaded.
+drone = ["asperitas-dsp/pedal-drone", "asperitas-pod/pedal-drone"]
 # The OLED driver and display task (docs/reference/display.md). Additive and never in `default`, so an
 # image with the display can be measured against the same image without it. The screens show the
 # resonator's controls, so `main` starts the display only when `resonator` is on too. In `rig` it is a

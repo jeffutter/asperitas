@@ -4,11 +4,17 @@
 //! of the last event that had one. It answers "what was just played" even when the event has partly
 //! decayed, because the analysis window starts at the onset and not at the question.
 //!
-//! The chord analysis costs far more than one audio block may take on the device, so this module
-//! does not run it. [`tick`](RootCapture::tick) says when a window is due, the caller runs
-//! [`chord_root`](crate::chord::chord_root) on [`window`](RootCapture::window) wherever it can
-//! afford to, and hands the answer to [`resolve`](RootCapture::resolve). Every count is in samples,
-//! so the result does not depend on how the input is chunked.
+//! The chord analysis costs far more than one audio block may take on the device, so
+//! [`tick`](RootCapture::tick) does not run it. It says when a window is due, and the window stays
+//! due until the next event. The caller then does one of two things:
+//!
+//! - [`analyse`](RootCapture::analyse) runs the analysis on the spot.
+//! - [`take_job`](RootCapture::take_job) copies the window into a [`RootJob`], which
+//!   [`run`](RootJob::run)s wherever there is time for it. [`resolve`](RootCapture::resolve) takes
+//!   the answer. The job holds everything the answer depends on, so a late answer is the same
+//!   answer. If the next event starts first, the answer is dropped and the tracker's pitch stands in.
+//!
+//! Every count is in samples, so the result does not depend on how the input is chunked.
 //!
 //! # Onsets
 //!
@@ -40,7 +46,9 @@
 //!
 //! The measurements behind the constants are in `docs/reference/pedal-drone.md`.
 
-use crate::chord::{ChordEstimate, ChordQuality, Decimator, CHORD_DECIMATION, CHORD_WINDOW};
+use crate::chord::{
+    chord_root, ChordEstimate, ChordQuality, Decimator, CHORD_DECIMATION, CHORD_WINDOW,
+};
 use crate::pitch::{PitchParams, PitchTracker, PITCH_PARAMS};
 use crate::smooth::sanitize;
 use core::f32::consts::PI;
@@ -93,6 +101,61 @@ pub struct CapturedRoot {
     pub confidence: f32,
     /// The event it belongs to, as [`RootCapture::event`] numbers them.
     pub event: u32,
+}
+
+/// One analysis to run away from the capture, with its own copy of the window: about 8 KB.
+pub struct RootJob {
+    window: [f32; CHORD_WINDOW],
+    due: Due,
+    rate_hz: f32,
+    event: u32,
+}
+
+impl RootJob {
+    /// A job to be filled by [`RootCapture::take_job`]. Its answer resolves nothing.
+    pub const fn empty() -> Self {
+        Self {
+            window: [0.0; CHORD_WINDOW],
+            due: Due {
+                len: 0,
+                pitch_hz: 0.0,
+            },
+            rate_hz: 0.0,
+            event: 0,
+        }
+    }
+
+    /// Blank the window, for an answer without a root.
+    #[cfg(test)]
+    pub(crate) fn silence(&mut self) {
+        self.window.fill(0.0);
+    }
+
+    /// Run the analysis. This is the slow part.
+    pub fn run(&self) -> RootAnswer {
+        RootAnswer {
+            estimate: chord_root(&self.window[..self.due.len], self.rate_hz),
+            due: self.due,
+            event: self.event,
+        }
+    }
+}
+
+/// What a [`RootJob`] found, for [`RootCapture::resolve`].
+#[derive(Clone, Copy, Debug)]
+pub struct RootAnswer {
+    estimate: ChordEstimate,
+    due: Due,
+    event: u32,
+}
+
+/// A window to analyse, and what else the answer depends on, as of the sample it fell due.
+#[derive(Clone, Copy, Debug)]
+struct Due {
+    /// How much of the window. It keeps growing after the first analysis fell due.
+    len: usize,
+    /// The tracker's steady pitch, or 0.
+    pitch_hz: f32,
 }
 
 /// What [`OnsetDetector::tick`] has to say about a sample.
@@ -192,6 +255,8 @@ pub struct RootCapture {
     first_len: usize,
     settle_hops: u32,
     event: u32,
+    /// The analysis of the current event that nobody has run or taken yet.
+    due: Option<Due>,
     /// The current event has a root, or has none to give.
     answered: bool,
     /// The current event rose by [`CLEAR_RISE`].
@@ -230,6 +295,7 @@ impl RootCapture {
             first_len: ((FIRST_S * decimated) as usize).clamp(1, CHORD_WINDOW),
             settle_hops: (TRACKER_SETTLE_S * rate / HOP as f32) as u32,
             event: 0,
+            due: None,
             answered: true,
             clear: false,
             tail: false,
@@ -242,10 +308,9 @@ impl RootCapture {
         }
     }
 
-    /// Feed one mono sample. `true` when the window is due for analysis: run
-    /// [`chord_root`](crate::chord::chord_root) on [`window`](Self::window) at
-    /// [`window_rate_hz`](Self::window_rate_hz) and pass the answer to [`resolve`](Self::resolve)
-    /// with the present [`event`](Self::event). A non-finite sample counts as silence.
+    /// Feed one mono sample. `true` when a window has just fallen due: call
+    /// [`analyse`](Self::analyse) now or [`take_job`](Self::take_job) at any time. A non-finite
+    /// sample counts as silence.
     #[inline]
     pub fn tick(&mut self, x: f32) -> bool {
         let x = sanitize(x);
@@ -272,16 +337,41 @@ impl RootCapture {
             self.judge_loudness();
             self.answered |= self.tail;
         }
-        !self.tail && (self.filled == self.first_len || self.filled == CHORD_WINDOW)
+        if self.tail || (self.filled != self.first_len && self.filled != CHORD_WINDOW) {
+            return false;
+        }
+        self.due = Some(Due {
+            len: self.filled,
+            pitch_hz: self.pitch.hz,
+        });
+        true
     }
 
-    /// The current event from its onset, as far as it has been heard.
-    pub fn window(&self) -> &[f32] {
-        &self.window[..self.filled]
+    /// Run the analysis that is due, if one is, and take its answer.
+    pub fn analyse(&mut self) {
+        if let Some(due) = self.due.take() {
+            let answer = RootAnswer {
+                estimate: chord_root(&self.window[..due.len], self.window_rate_hz()),
+                due,
+                event: self.event,
+            };
+            self.resolve(&answer);
+        }
     }
 
-    /// The sample rate of [`window`](Self::window).
-    pub fn window_rate_hz(&self) -> f32 {
+    /// Hand the analysis that is due over to `job`. `false`, with `job` untouched, when none is.
+    pub fn take_job(&mut self, job: &mut RootJob) -> bool {
+        let Some(due) = self.due.take() else {
+            return false;
+        };
+        job.window[..due.len].copy_from_slice(&self.window[..due.len]);
+        job.due = due;
+        job.rate_hz = self.window_rate_hz();
+        job.event = self.event;
+        true
+    }
+
+    fn window_rate_hz(&self) -> f32 {
         self.sample_rate_hz / CHORD_DECIMATION as f32
     }
 
@@ -295,16 +385,23 @@ impl RootCapture {
         !self.answered
     }
 
-    /// The analyzer's answer for a window of `event`. Ignored once another event has started.
-    pub fn resolve(&mut self, event: u32, estimate: &ChordEstimate) {
+    /// Take the answer of a job. Ignored once another event has started. After a
+    /// [`reset`](Self::reset) events are numbered from the start again, so the caller must drop
+    /// answers from before it.
+    pub fn resolve(&mut self, answer: &RootAnswer) {
+        let RootAnswer {
+            estimate,
+            due,
+            event,
+        } = *answer;
         if event != self.event || event == 0 {
             return;
         }
-        self.answered = estimate.root.is_some() || self.filled == CHORD_WINDOW;
-        let answer = match (estimate.root, estimate.quality) {
+        self.answered |= estimate.root.is_some() || due.len == CHORD_WINDOW;
+        let root = match (estimate.root, estimate.quality) {
             (Some(root), Some(quality)) => {
                 let note = LOW_ROOT + (i32::from(root) - LOW_ROOT).rem_euclid(12);
-                let tuned = fold(self.pitch.hz);
+                let tuned = fold(due.pitch_hz);
                 match (quality, tuned) {
                     (ChordQuality::Note, Some((heard, hz))) if heard == note => {
                         Some((hz, RootSource::Note))
@@ -315,14 +412,14 @@ impl RootCapture {
             }
             _ => None,
         };
-        match answer {
+        match root {
             Some((hz, source)) => self.hold(CapturedRoot {
                 hz,
                 source,
                 confidence: estimate.confidence,
                 event,
             }),
-            None if self.answered => self.hold_pitch(),
+            None if self.answered => self.hold_pitch(due.pitch_hz),
             None => {}
         }
     }
@@ -340,6 +437,7 @@ impl RootCapture {
         self.decimator.reset();
         self.filled = 0;
         self.event = 0;
+        self.due = None;
         self.answered = true;
         self.loudness = 0.0;
         self.pitch = SteadyPitch::default();
@@ -352,12 +450,13 @@ impl RootCapture {
                 self.judge_loudness();
             }
             if !self.tail {
-                self.hold_pitch();
+                self.hold_pitch(self.pitch.hz);
             }
         }
         // Skips 0, which means no event.
         self.event = self.event.wrapping_add(1).max(1);
         self.event_age = 0;
+        self.due = None;
         self.answered = false;
         self.clear = clear;
         self.tail = false;
@@ -367,7 +466,7 @@ impl RootCapture {
 
     /// Decide from the window so far whether the current event is only a tail.
     fn judge_loudness(&mut self) {
-        let energy: f32 = self.window().iter().map(|v| v * v).sum();
+        let energy: f32 = self.window[..self.filled].iter().map(|v| v * v).sum();
         let rms = sqrtf(energy / self.filled.max(1) as f32);
         let seconds = self.loudness_age as f32 / self.sample_rate_hz;
         let before = self.loudness * powf(10.0, -PEAK_SINK_DB / 20.0 * seconds);
@@ -388,9 +487,9 @@ impl RootCapture {
         }
     }
 
-    /// Let the tracker's pitch stand in for the current event, if it had a steady one.
-    fn hold_pitch(&mut self) {
-        if let Some((_, hz)) = fold(self.pitch.hz) {
+    /// Let the tracker's steady pitch, if it is not 0, stand in for the current event.
+    fn hold_pitch(&mut self, pitch_hz: f32) {
+        if let Some((_, hz)) = fold(pitch_hz) {
             self.hold(CapturedRoot {
                 hz,
                 source: RootSource::Note,

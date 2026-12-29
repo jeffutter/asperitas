@@ -473,6 +473,69 @@ cuts above with every note at 110 Hz, where `total` fell from 674 to 501 us wors
 The parts are timed with warmer caches than inside the chain, and without the codec conversion or
 interrupts, so they do not add up exactly to the callback's figures.
 
+## Drone mapping as built
+
+Building `main` with the feature `drone` runs the [pedal drone](pedal-drone.md): play something, hold
+button 1, and a pad swells on its root. It replaces the default patch, and enabling it together with
+`resonator` is a compile error.
+
+`cd firmware && make build BINARY=main FEATURES="seed3 drone" LAYOUT=bootloaded` (163,964 bytes against
+491,520). The RTT-only internal build fits too, at 111,160 bytes of 131,072.
+
+**It has not been tried on a board.** The mapping and the LEDs are host-tested
+(`asperitas_pod::drone_surface`). The analysis time, the callback cost and the time from press to pad are
+not measured.
+
+| Input | Control |
+|---|---|
+| Button 1, held | The pedal (`gate`) |
+| Knob 1 | `cutoff_hz` |
+| Knob 2 | `level_db` |
+| Encoder turn | `resonance`, 5 % of its range per detent, stopping at the ends |
+| Encoder click, button 2 | Nothing |
+
+`swell_ms`, `fade_ms` and `detune_cents` stay at their defaults. The host can override every control
+(`CTL SET`), with these ids:
+
+| Id | 0 | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|---|
+| Control | `level_db` | `cutoff_hz` | `resonance` | `gate` | `swell_ms` | `fade_ms` | `detune_cents` |
+
+There are no presets, and `display` is ignored.
+
+### Drone LEDs
+
+LED 1 is the colour of a root's pitch class, from the [same table](#leds) as the resonator's:
+
+| Pedal | LED 1 | LED 2 |
+|---|---|---|
+| Up | the root a press would take, with one 50 ms dark gap per second; off when nothing recent has one | input level: off, green, yellow, red, at the resonator's thresholds |
+| Down, waiting for the root | off | cyan, blinking at 10 Hz |
+| Down, pad sounding | the pad's root, steady | cyan |
+| Down, nothing recent to take | off | blue |
+
+LED 2 is magenta over all of these while thread mode is close to starving.
+
+### Drone log
+
+Each press logs one line once it has come to something, whether button 1 or the host pressed. The time
+counts in audio blocks (0.67 ms) from the block that saw the pedal go down.
+
+```
+Pedal sounding: root 98.0 Hz from a chord, pad started 0 ms after the press
+Pedal silent: no recent root, decided after 0 ms
+Pedal released after 12 ms, before a root was known
+```
+
+### Where the drone's work runs
+
+The callback never runs the root analysis. `firmware/src/drone.rs` copies the window to a task in thread
+mode, below audio and the controls, which run on the same interrupt executors as in the resonator build.
+While an analysis runs, the console and the LED blink wait for it.
+
+Statics take 34,636 bytes of DTCM, 8 KB of it the copy of the window. That leaves 96,436 bytes for the
+stack, whose use is not measured for this build.
+
 ## No Pod support exists in daisy-embassy
 
 `daisy-embassy` has `src/pins/pins_seed.rs` and `src/pins/pins_patch_sm.rs` — there is
@@ -544,7 +607,7 @@ Durable facts from a bench listening session; the full record is in
 - **The audio callback must run on an interrupt executor** (SAI1, priority P6). A callback has about
   1.3 ms per half-transfer before `read` returns `sai::Error::Overrun`; after an overrun the audio loop
   ends and stays ended.
-- **The resonator build's control task has its own interrupt executor** (the unused SWPMI1 vector,
+- **The control task of the resonator and drone builds has its own interrupt executor** (the unused SWPMI1 vector,
   priority P8). It reads the knobs, polls the encoder and buttons at 1 kHz, sets the LEDs and saves presets. P8
   is above thread mode, so slow work there cannot make the encoder miss steps, and below audio (P6) and
   the flash interrupts (P7), so audio preempts it and its flash waits still complete. It starts after

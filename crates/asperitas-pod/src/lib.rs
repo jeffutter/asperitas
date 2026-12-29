@@ -8,6 +8,8 @@
 //! - `pod-hw` — enables embassy-stm32 types (`Peri`, GPIO) for hardware builds.
 //!   Without this feature the crate compiles to almost nothing on the host,
 //!   matching the `asperitas-logging` pattern.
+//! - `pedal-drone` — the Pod's mapping onto the pedal drone. Off by default because every firmware
+//!   image links this crate, and one that does not run the drone must not shift.
 
 #![no_std]
 
@@ -41,3 +43,7 @@ pub mod preset_gesture;
 // The Pod's mapping onto the resonator's controls and the two LEDs' colours. Pure logic,
 // host-testable.
 pub mod resonator_surface;
+
+// The Pod's mapping onto the pedal drone, likewise.
+#[cfg(any(test, feature = "pedal-drone"))]
+pub mod drone_surface;

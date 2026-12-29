@@ -9,8 +9,11 @@
 
 pub mod audio;
 pub mod caches;
+pub mod controls;
 #[cfg(feature = "display")]
 pub mod display;
+#[cfg(feature = "drone")]
+pub mod drone;
 pub mod flash;
 pub mod host_control;
 pub mod load;
