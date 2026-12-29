@@ -414,7 +414,7 @@ fn an_idle_screen_dims_then_goes_off_and_a_control_wakes_it() {
     bench.meters.input_peak = 0.0;
     bench.run(DIM_AFTER_MS - 100);
     assert_eq!(bench.ui.power(), Power::On);
-    assert!(bench.run(100), "dimming draws the screen again");
+    bench.run(100);
     assert_eq!(bench.ui.power(), Power::Dim);
     bench.run(OFF_AFTER_MS - DIM_AFTER_MS);
     assert_eq!(bench.ui.power(), Power::Off);

@@ -29,7 +29,7 @@
 //! would hang thread mode (console, host control, LED blink), though not audio or the controls.
 
 use asperitas_logging::error;
-use asperitas_ui::{Halved, Power, Ui, UiSnapshot};
+use asperitas_ui::{Power, Ui, UiSnapshot};
 use core::sync::atomic::{AtomicU32, Ordering};
 use cortex_m::peripheral::DWT;
 use daisy_embassy::hal::gpio::{Level, Output, Speed};
@@ -187,13 +187,10 @@ async fn run_panel(
     let mut power = Power::On;
     loop {
         let snapshot = SNAPSHOT.wait().await;
-        if let Some(view) = ui.update(&snapshot, Instant::now().as_millis()).cloned() {
+        if let Some(view) = ui.update(&snapshot, Instant::now().as_millis()) {
             let start = DWT::cycle_count();
             panel.clear_buffer();
-            match ui.power() {
-                Power::Dim => asperitas_ui::draw(&view, &mut Halved(&mut panel))?,
-                Power::On | Power::Off => asperitas_ui::draw(&view, &mut panel)?,
-            }
+            asperitas_ui::draw(view, &mut panel)?;
             let drawn = DWT::cycle_count();
             panel.flush()?;
             let sent = DWT::cycle_count();

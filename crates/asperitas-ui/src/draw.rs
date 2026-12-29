@@ -146,31 +146,6 @@ pub fn note<D: DrawTarget<Color = BinaryColor>>(
     )
 }
 
-/// Lights every other pixel of what is drawn through it, in a checkerboard: half the light, for a
-/// dimmed panel whose lowest contrast is still too bright.
-pub struct Halved<'a, D>(pub &'a mut D);
-
-impl<D: DrawTarget<Color = BinaryColor>> DrawTarget for Halved<'_, D> {
-    type Color = BinaryColor;
-    type Error = D::Error;
-
-    fn draw_iter<I>(&mut self, pixels: I) -> Result<(), D::Error>
-    where
-        I: IntoIterator<Item = Pixel<BinaryColor>>,
-    {
-        self.0.draw_iter(pixels.into_iter().map(|Pixel(at, color)| {
-            let kept = (at.x + at.y) % 2 == 0;
-            Pixel(at, if kept { color } else { BinaryColor::Off })
-        }))
-    }
-}
-
-impl<D: Dimensions> Dimensions for Halved<'_, D> {
-    fn bounding_box(&self) -> Rectangle {
-        self.0.bounding_box()
-    }
-}
-
 /// Clear `target` and draw `view` on it. The target is [`WIDTH`] by [`HEIGHT`] pixels.
 pub fn draw<D: DrawTarget<Color = BinaryColor>>(
     view: &View,
