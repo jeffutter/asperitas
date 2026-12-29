@@ -3,7 +3,7 @@ id: doc-001
 title: Asperitas Project Plan
 type: specification
 created_date: '2026-08-01 05:43'
-updated_date: '2026-11-13 21:40'
+updated_date: '2026-12-28 20:00'
 ---
 # Asperitas - Project Plan
 
@@ -21,12 +21,12 @@ architecture and milestones, kept short and updated as work lands.
 
 | Question | Decision | Status |
 |---|---|---|
-| v1 effect | **Sympathetic resonator** - a bank of tuned comb/bandpass resonators excited by the input, Rings-like | Not started. The shipped effect is a one-pole low-pass then gain (`Asperitas` in `asperitas-dsp`), which proves the chain end to end |
+| v1 effect | **Sympathetic resonator** - a bank of tuned comb/bandpass resonators excited by the input, Rings-like | Built and running in firmware `main`; not yet played with an instrument (ASP-162) |
 | DSP approach | **Hand-written in `asperitas-dsp`**, `no_std`, no DSP crate dependency. Transliterating specific Mutable Instruments algorithms stays an option where their exact character is wanted | Holds. (`dasp` was considered and is not used.) |
 | Board bring-up | **Rust-only.** C++ is not a fallback: libDaisy has no Seed3 support | Done. `daisy-embassy` Seed3 support (PR #80) merged; the build tracks `master` with the `seed3` feature, no SHA pin |
 | Control surface | **Daisy Pod** - 2 knobs, encoder + click, 2 buttons, 2 RGB LEDs | Done (`asperitas-pod`, firmware `main`) |
 | Debug | Flash by DFU over the onboard USB-C, or by ST-Link on the SWD pads. Log over the framed USB console or `defmt`/RTT | Both routes work; see `docs/reference/daisy-seed3.md` |
-| Desktop tooling | WAV CLI first, then a live `cpal` host with a thin `crossterm` knob view, then analysis, then CPU-cost harness | CLI done; analysis lives in `asperitas-measure`; live host done (M4); bench not started |
+| Desktop tooling | WAV CLI first, then a live `cpal` host with a thin `crossterm` knob view, then analysis, then CPU-cost harness | CLI done; analysis lives in `asperitas-measure`; live host done (M4); CPU cost is measured on the board by the `costbench` firmware binary |
 | Test corpus | Real instrument recordings committed to git, alongside synthetic signals | Done (`audio/`) |
 | CI | `lefthook` locally and GitHub Actions, all executing `scripts/gates.sh` at ascending tiers | Done; see `docs/development.md` |
 
@@ -141,7 +141,7 @@ A `cpal`-backed live host so sound design stops requiring a flash cycle. Scope:
   real line-in (the dev Mac has no line input) and a by-ear comparison against the Pod running
   `main`; neither is ticketed.
 
-### M5 - The resonator: done on the board, not yet played on the Pod
+### M5 - The resonator: done on the board, not yet played with an instrument
 A resonator `Processor` (comb/bandpass bank, excitation shaping, damping and structure controls,
 stereo spread) with its own `Params`, added beside `Asperitas` rather than replacing it. Golden
 regression tests against the committed corpus; impulse and frequency response output from the CLI
@@ -149,7 +149,7 @@ or `asperitas-measure` to see what the bank does. The tuning model, voice budget
 default voicing are decided in
 [decision-001](../backlog/decisions/decision-001%20-%20M5-resonator-tuning-voices-and-pod-mapping.md).
 
-### M6 - Musical interactivity: done on the board, not yet played on the Pod
+### M6 - Musical interactivity: done on the board, not yet played with an instrument
 Envelope follower and the smoothed random-walk modulation source, modulating resonator
 parameters. This is what separates the project from a static filter bank. Pitch tracking from the
 input, driving the resonator's root note, is the owner's end goal for the tuning model and belongs
@@ -158,13 +158,17 @@ here (see decision-001). Routing, Pod mapping and tracked-root behaviour are in
 - **Outcome (M5 and M6):** the rig captures on the Seed3 match the offline render (fixed settings,
   a damping and structure sweep, and tracked root with modulation; `captures/ASP-151.14/`). The worst
   block, 599 us, is within the 600 us budget of decision-001, which leaves no room for added load
-  without cutting cost first. `main`
-  with the resonator has not been run on the board: Pod controls, LEDs and tracking a live
-  instrument are ASP-162.
+  without cutting cost first (that cut
+  has since been made, see M7). `main` with the resonator has been run on the board, but the full
+  check of Pod controls, LEDs and tracking a live instrument is still open: ASP-162.
 
 ### M7 - Polish and hardware
 CPU-cost harness and headroom work, preset save/recall to QSPI flash, and only then enclosure,
 footswitch, jacks and true bypass.
+- **Done:** the `costbench` harness and the cut to a 500 us worst block (ASP-163), and preset
+  save/recall on the Pod (ASP-164, see
+  [daisy-pod.md](reference/daisy-pod.md#presets)).
+- **Open:** the pedal hardware (ASP-165).
 
 ---
 
