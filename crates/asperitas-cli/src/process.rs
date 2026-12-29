@@ -2,6 +2,7 @@
 
 use asperitas_dsp::asperitas::BLOCK_FRAMES;
 use asperitas_dsp::asperitas::{Asperitas, Controls};
+use asperitas_dsp::drone::{Drone, DroneControls};
 use asperitas_dsp::filter::{FilterParams, OnePoleLowPass, FILTER_PARAMS};
 use asperitas_dsp::gain::{Gain, GainParams, GAIN_PARAMS};
 use asperitas_dsp::param::ParamSpec;
@@ -10,7 +11,7 @@ use asperitas_dsp::processor::Processor;
 use asperitas_dsp::resonator_controls::ResonatorControls;
 use asperitas_dsp::tracked_resonator::TrackedResonator;
 
-use crate::automation::Automation;
+use crate::automation::{Automation, ControlSurface};
 use crate::wav_io;
 
 /// Arguments for the process subcommand.
@@ -19,8 +20,8 @@ pub struct ProcessArgs {
     pub output_path: String,
     pub processor_name: String,
     pub params: Vec<String>,
-    /// Path of a knob automation file; only the `asperitas` and `resonator`
-    /// processors have knobs to move.
+    /// Path of a knob automation file; only the `asperitas`, `resonator` and
+    /// `drone` processors have knobs to move.
     pub automation: Option<String>,
 }
 
@@ -33,10 +34,13 @@ pub fn run_process(args: &ProcessArgs) -> Result<(), String> {
     let sample_rate = spec.sample_rate as f32;
     let pairs = parse_param_pairs(&args.params)?;
     if args.automation.is_some()
-        && !matches!(args.processor_name.as_str(), "asperitas" | "resonator")
+        && !matches!(
+            args.processor_name.as_str(),
+            "asperitas" | "resonator" | "drone"
+        )
     {
         return Err(format!(
-            "--automation needs the asperitas or resonator processor; '{}' has no knobs",
+            "--automation needs the asperitas, resonator or drone processor; '{}' has no knobs",
             args.processor_name
         ));
     }
@@ -51,32 +55,43 @@ pub fn run_process(args: &ProcessArgs) -> Result<(), String> {
                 .process_block(&mut frames);
         }
         "asperitas" => {
-            if let Some(path) = &args.automation {
-                if !pairs.is_empty() {
-                    return Err(
-                        "--automation and --params both set knobs; put the starting values \
-                         in the automation file"
-                            .to_string(),
-                    );
+            match Drive::<Controls>::load(&pairs, args.automation.as_deref(), spec.sample_rate)? {
+                Drive::Fixed(controls) => {
+                    Asperitas::new(sample_rate, &controls).process_block(&mut frames);
                 }
-                let text = std::fs::read_to_string(path)
-                    .map_err(|e| format!("cannot read automation file '{path}': {e}"))?;
-                let automation = Automation::parse(&text, spec.sample_rate)
-                    .map_err(|e| format!("{path}: {e}"))?;
-                let mut effect = Asperitas::new(sample_rate, &automation.controls_at(0));
-                automation.render(&mut effect, &mut frames);
-            } else {
-                let controls = controls_from_pairs(&pairs)?;
-                Asperitas::new(sample_rate, &controls).process_block(&mut frames);
+                Drive::Script(automation) => {
+                    let mut effect = Asperitas::new(sample_rate, &automation.controls_at(0));
+                    automation.render(&mut effect, &mut frames);
+                }
             }
         }
         "resonator" => {
-            let drive = ResonatorDrive::load(&pairs, args.automation.as_deref(), spec.sample_rate)?;
+            let drive = Drive::<ResonatorControls>::load(
+                &pairs,
+                args.automation.as_deref(),
+                spec.sample_rate,
+            )?;
             drive.render(sample_rate, &mut frames, |_| {});
+        }
+        // The drone replaces the clip, which only sets the length and the sample rate.
+        "drone" => {
+            match Drive::<DroneControls>::load(
+                &pairs,
+                args.automation.as_deref(),
+                spec.sample_rate,
+            )? {
+                Drive::Fixed(controls) => {
+                    Drone::new(sample_rate, &controls.params()).process_block(&mut frames);
+                }
+                Drive::Script(automation) => {
+                    let mut drone = Drone::new(sample_rate, &automation.controls_at(0).params());
+                    automation.render(&mut drone, &mut frames);
+                }
+            }
         }
         other => {
             return Err(format!(
-                "unknown processor '{other}'; supported: gain, filter, asperitas, resonator"
+                "unknown processor '{other}'; supported: gain, filter, asperitas, resonator, drone"
             ))
         }
     }
@@ -87,21 +102,21 @@ pub fn run_process(args: &ProcessArgs) -> Result<(), String> {
     Ok(())
 }
 
-/// The controls a resonator render runs under: one fixed set, or a script of knob motion.
-pub(crate) enum ResonatorDrive {
-    Fixed(ResonatorControls),
-    Script(Automation<ResonatorControls>),
+/// The controls a render runs under: one fixed set, or a script of knob motion.
+pub(crate) enum Drive<C: ControlSurface> {
+    Fixed(C),
+    Script(Automation<C>),
 }
 
-impl ResonatorDrive {
-    /// Parse `--params` pairs or an automation file (not both) through [`ResonatorControls`].
+impl<C: ControlSurface> Drive<C> {
+    /// Parse `--params` pairs or an automation file (not both).
     pub(crate) fn load(
         pairs: &[(String, String)],
         automation: Option<&str>,
         sample_rate: u32,
     ) -> Result<Self, String> {
         let Some(path) = automation else {
-            return Ok(Self::Fixed(resonator_controls_from_pairs(pairs)?));
+            return Ok(Self::Fixed(controls_from_pairs(pairs)?));
         };
         if !pairs.is_empty() {
             return Err(
@@ -112,11 +127,13 @@ impl ResonatorDrive {
         }
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("cannot read automation file '{path}': {e}"))?;
-        Automation::<ResonatorControls>::parse_for(&text, sample_rate)
+        Automation::parse_for(&text, sample_rate)
             .map(Self::Script)
             .map_err(|e| format!("{path}: {e}"))
     }
+}
 
+impl Drive<ResonatorControls> {
     /// Render `frames` in place through the tracked resonator stage on the block grid, calling
     /// `observe` after each block. This is the one resonator render path of the CLI.
     pub(crate) fn render(
@@ -172,7 +189,7 @@ pub fn parse_asperitas_controls(raw: &[String]) -> Result<Controls, String> {
     controls_from_pairs(&parse_param_pairs(raw)?)
 }
 
-fn controls_from_pairs(pairs: &[(String, String)]) -> Result<Controls, String> {
+fn controls_from_pairs<C: ControlSurface>(pairs: &[(String, String)]) -> Result<C, String> {
     let mut values = Vec::with_capacity(pairs.len());
     for (key, value) in pairs {
         let value = value
@@ -180,24 +197,13 @@ fn controls_from_pairs(pairs: &[(String, String)]) -> Result<Controls, String> {
             .map_err(|_| format!("invalid value for {key}: {value}"))?;
         values.push((key.as_str(), value));
     }
-    Controls::from_values(&values).map_err(|e| e.to_string())
+    C::from_real_values(&values)
 }
 
 /// As [`parse_asperitas_controls`], for the resonator's controls (real units, as
 /// `--params root_hz=220 damping=0.4`).
 pub fn parse_resonator_controls(raw: &[String]) -> Result<ResonatorControls, String> {
-    resonator_controls_from_pairs(&parse_param_pairs(raw)?)
-}
-
-fn resonator_controls_from_pairs(pairs: &[(String, String)]) -> Result<ResonatorControls, String> {
-    let mut values = Vec::with_capacity(pairs.len());
-    for (key, value) in pairs {
-        let value = value
-            .parse::<f32>()
-            .map_err(|_| format!("invalid value for {key}: {value}"))?;
-        values.push((key.as_str(), value));
-    }
-    ResonatorControls::from_values(&values).map_err(|e| e.to_string())
+    controls_from_pairs(&parse_param_pairs(raw)?)
 }
 
 pub(crate) fn parse_param_pairs(raw: &[String]) -> Result<Vec<(String, String)>, String> {
@@ -692,5 +698,81 @@ mod tests {
         let mut args = resonator_args(&input, &output, &[], Some(&auto));
         args.processor_name = "filter".to_string();
         assert!(run_process(&args).unwrap_err().contains("--automation"));
+    }
+
+    fn drone_args(
+        input: &std::path::Path,
+        output: &std::path::Path,
+        params: &[&str],
+        automation: Option<&std::path::Path>,
+    ) -> ProcessArgs {
+        ProcessArgs {
+            processor_name: "drone".to_string(),
+            ..resonator_args(input, output, params, automation)
+        }
+    }
+
+    #[test]
+    fn drone_script_presses_moves_every_knob_and_releases_to_silence() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("in.wav");
+        let auto = dir.path().join("a.txt");
+        let output = dir.path().join("out.wav");
+        let clip = crate::synth::to_stereo(&crate::synth::generate_pluck(48_000, 3.0, 330.0));
+        wav_io::write_wav(input.to_str().unwrap(), 48_000, &clip).unwrap();
+        let render = |script: &str| {
+            std::fs::write(&auto, script).unwrap();
+            run_process(&drone_args(&input, &output, &[], Some(&auto))).unwrap();
+            let (spec, frames) = wav_io::read_wav(output.to_str().unwrap()).unwrap();
+            assert_eq!(spec.channels, 2);
+            assert_eq!(frames.len(), clip.len());
+            frames
+        };
+        let peak = |y: &[Frame]| y.iter().flatten().fold(0.0f32, |m, v| m.max(v.abs()));
+
+        // Pressed at 0.5 s, released at 2 s, silent by 2.5 s.
+        let base = "0 swell_ms=300 fade_ms=500\n0.5 gate=1\n";
+        let plain = render(&format!("{base}2 gate=0\n"));
+        let at = |s: f32| (s * 48_000.0) as usize;
+        assert_eq!(peak(&plain[..at(0.5)]), 0.0);
+        assert!(peak(&plain[at(1.0)..at(2.0)]) > 0.05);
+        assert!(peak(&plain[at(2.0)..at(2.4)]) > 0.0);
+        // One block of grace: the release lands on the block grid.
+        assert_eq!(peak(&plain[at(2.5) + 32..]), 0.0);
+
+        for (key, value) in [
+            ("root_hz", 220.0),
+            ("level_db", -30.0),
+            ("cutoff_hz", 200.0),
+            ("resonance", 0.9),
+        ] {
+            let moved = render(&format!("{base}1 {key}={value}\n2 gate=0\n"));
+            assert_eq!(moved[..at(1.0)], plain[..at(1.0)], "{key}");
+            assert_ne!(moved[at(1.0)..at(2.0)], plain[at(1.0)..at(2.0)], "{key}");
+        }
+    }
+
+    #[test]
+    fn drone_refusals_name_the_problem() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("in.wav");
+        let auto = dir.path().join("a.txt");
+        let output = dir.path().join("out.wav");
+        write_ramp(&input);
+        for (script, word) in [
+            ("0 gate=0\n1 ramp gate=1\n", "gate"),
+            ("0 gate=0.5\n", "gate"),
+        ] {
+            std::fs::write(&auto, script).unwrap();
+            let err = run_process(&drone_args(&input, &output, &[], Some(&auto))).unwrap_err();
+            assert!(err.contains(word), "{script}: {err}");
+        }
+        std::fs::write(&auto, "0 gate=1\n").unwrap();
+        let err = run_process(&drone_args(&input, &output, &["gate=1"], Some(&auto))).unwrap_err();
+        assert!(err.contains("--params"), "{err}");
+        for (arg, key) in [("damping=1", "damping"), ("root_hz=5", "root_hz")] {
+            let err = run_process(&drone_args(&input, &output, &[arg], None)).unwrap_err();
+            assert!(err.contains(key), "{arg}: {err}");
+        }
     }
 }

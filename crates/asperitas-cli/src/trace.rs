@@ -4,9 +4,10 @@
 //! agree. See `docs/reference/analyze.md`.
 
 use crate::plot::{Canvas, AXIS, GRID, PLOT_W};
-use crate::process::{parse_param_pairs, ResonatorDrive};
+use crate::process::{parse_param_pairs, Drive};
 use crate::wav_io;
 use asperitas_dsp::asperitas::BLOCK_FRAMES;
+use asperitas_dsp::resonator_controls::ResonatorControls;
 use asperitas_dsp::root_follow::CONFIDENCE_THRESHOLD;
 use asperitas_dsp::tracked_resonator::Trace;
 use std::fmt::Write as _;
@@ -37,7 +38,8 @@ pub struct TraceRun {
 pub fn trace_clip(args: &TraceArgs) -> Result<TraceRun, String> {
     let (spec, mut frames) = wav_io::read_wav(&args.input)?;
     let pairs = parse_param_pairs(&args.params)?;
-    let drive = ResonatorDrive::load(&pairs, args.automation.as_deref(), spec.sample_rate)?;
+    let drive =
+        Drive::<ResonatorControls>::load(&pairs, args.automation.as_deref(), spec.sample_rate)?;
     let mut rows = Vec::with_capacity(frames.len() / BLOCK_FRAMES + 1);
     drive.render(spec.sample_rate as f32, &mut frames, |stage| {
         rows.push(stage.trace())

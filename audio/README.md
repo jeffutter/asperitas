@@ -109,7 +109,7 @@ attribution.**
 
 ## `goldens/` — frozen processor output
 
-Twenty-six files: `gain`, `filter`, `asperitas` (the full effect chain) and `resonator` at
+Twenty-seven files: `gain`, `filter`, `asperitas` (the full effect chain), `resonator` and `drone` at
 default and non-default parameters, over synthetic signals and a few instrument clips. Naming is
 `{processor}_{variant}_{input}.wav`, where the variant is `default` or a tag for the
 parameters (`cutoff500`, `boost12`, `damping0`, `structure1`, ...). **32-bit float stereo**, so
@@ -123,7 +123,10 @@ modulation and tracking over the 440 Hz pluck: `modulated` (`follower_depth=0.5`
 `walk_depth=0.5`, `walk_rate_hz=2`, root 440) and `tracked` (`root_source=2`, manual root 110,
 which the tracker overrides to about 440).
 
-**Size policy.** The goldens total about 14.7 MB (`du -sk audio/goldens`). Keep them under about
+The one `drone` golden is its default voicing held from the start with a 200 ms swell. The drone
+ignores its input, so the pluck only sets the length.
+
+**Size policy.** The goldens total about 15.1 MB (`du -sk audio/goldens`). Keep them under about
 15 MB; each case adds 0.4 to 1.2 MB to git history for good, so prefer 1 s synthetic inputs and
 add a clip case only when a synthetic one cannot show the change. Going past the cap is a
 decision to review, not a side effect of adding a case.

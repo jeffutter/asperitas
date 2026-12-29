@@ -1,0 +1,805 @@
+//! A synth drone: five detuned saw voices through a drifting low-pass that sound while a gate is
+//! held.
+//!
+//! The drone is driven only by its params. [`Processor::tick`] ignores its input and returns the
+//! synth alone; capturing a root, and mixing the dry signal, belong to the caller.
+//!
+//! # Signal path
+//!
+//! 1. Five band-limited (polyBLEP) saws: the root, two copies detuned either way, and the root one
+//!    and three octaves up. Each has a slow random drift in pitch and in pan.
+//! 2. The panned voices are summed to stereo and scaled.
+//! 3. A resonant two-pole low-pass per channel, both on the same coefficients, with a slow random
+//!    drift in cutoff. It is the trapezoidal (zero-delay) state-variable form. With no input, each
+//!    step cannot raise the sum of the squares of its two states, whatever the cutoff and
+//!    resonance do between samples, so it stays stable while they move. Interpolated biquad
+//!    coefficients give no such guarantee (see the module `smooth`).
+//! 4. A soft limiter with a ceiling of 1, the identity up to half of it.
+//! 5. The swell/fade envelope and the output level.
+//!
+//! # Guarantees
+//!
+//! - Bound: the limiter output is at most 1 in magnitude and the envelope at most 1, so the output
+//!   never exceeds the linear level, which is at most 1.
+//! - Envelope: its position moves linearly in time and the amplitude is the smoothstep of it, which
+//!   has zero slope at both ends. The position is continuous when the gate flips part-way.
+//! - Silence: the output is exactly zero from `fade_ms` after the gate drops (within a sample or
+//!   two of rounding), and an idle drone does no work.
+//! - A press from silence starts at the current settings, with no glide from an earlier root. A
+//!   press during a fade swells from where the fade was, and the root glides.
+
+use crate::excitation::soft_limit;
+use crate::param::{ParamSpec, Taper};
+use crate::processor::{Frame, Processor};
+use crate::random_walk::{RandomWalk, RandomWalkParams};
+use crate::smooth::{clean, sanitize, Smoother};
+use core::f32::consts::{LN_2, PI, SQRT_2};
+use libm::{ceilf, expf as exp, logf as ln, powf, sqrtf, tanf};
+
+/// Number of controls in [`DRONE_PARAMS`].
+pub const DRONE_KNOB_COUNT: usize = 8;
+
+/// Parameter table for [`Drone`]; the only source of its ranges, tapers and defaults. `gate` is a
+/// switch: 1 is held, 0 is released.
+pub const DRONE_PARAMS: [ParamSpec; DRONE_KNOB_COUNT] = [
+    ParamSpec {
+        name: "root_hz",
+        unit: "Hz",
+        min: 27.5,
+        max: 440.0,
+        taper: Taper::Log,
+        default: 110.0,
+    },
+    ParamSpec {
+        name: "level_db",
+        unit: "dB",
+        min: -60.0,
+        max: 0.0,
+        taper: Taper::Linear,
+        default: -12.0,
+    },
+    ParamSpec {
+        name: "cutoff_hz",
+        unit: "Hz",
+        min: 60.0,
+        max: 12_000.0,
+        taper: Taper::Log,
+        default: 900.0,
+    },
+    ParamSpec {
+        name: "resonance",
+        unit: "",
+        min: 0.0,
+        max: 1.0,
+        taper: Taper::Linear,
+        default: 0.25,
+    },
+    ParamSpec {
+        name: "gate",
+        unit: "",
+        min: 0.0,
+        max: 1.0,
+        taper: Taper::Linear,
+        default: 0.0,
+    },
+    ParamSpec {
+        name: "swell_ms",
+        unit: "ms",
+        min: 10.0,
+        max: 10_000.0,
+        taper: Taper::Log,
+        default: 1500.0,
+    },
+    ParamSpec {
+        name: "fade_ms",
+        unit: "ms",
+        min: 10.0,
+        max: 10_000.0,
+        taper: Taper::Log,
+        default: 2000.0,
+    },
+    ParamSpec {
+        name: "detune_cents",
+        unit: "cents",
+        min: 0.0,
+        max: 30.0,
+        taper: Taper::Linear,
+        default: 7.0,
+    },
+];
+
+const ROOT: usize = 0;
+const LEVEL: usize = 1;
+const CUTOFF: usize = 2;
+const RESONANCE: usize = 3;
+const GATE: usize = 4;
+const SWELL: usize = 5;
+const FADE: usize = 6;
+const DETUNE: usize = 7;
+
+/// How one voice relates to the root.
+struct Voicing {
+    /// Frequency as a multiple of the root.
+    ratio: f32,
+    /// Multiplies `detune_cents`.
+    detune: f32,
+    mix: f32,
+    /// -1 is left, 1 is right.
+    pan: f32,
+    /// Phase at the start of a press. Staggered so the voices do not start in step.
+    start_phase: f32,
+}
+
+const VOICES: [Voicing; 5] = [
+    Voicing {
+        ratio: 1.0,
+        detune: 0.0,
+        mix: 1.0,
+        pan: 0.0,
+        start_phase: 0.0,
+    },
+    Voicing {
+        ratio: 1.0,
+        detune: -1.0,
+        mix: 0.7,
+        pan: -0.6,
+        start_phase: 0.37,
+    },
+    Voicing {
+        ratio: 1.0,
+        detune: 1.0,
+        mix: 0.7,
+        pan: 0.6,
+        start_phase: 0.71,
+    },
+    Voicing {
+        ratio: 2.0,
+        detune: 0.0,
+        mix: 0.4,
+        pan: -0.25,
+        start_phase: 0.19,
+    },
+    Voicing {
+        ratio: 8.0,
+        detune: 0.0,
+        mix: 0.12,
+        pan: 0.25,
+        start_phase: 0.53,
+    },
+];
+
+/// Scales the voice sum so the default voicing stays in the limiter's linear half.
+const SUM_GAIN: f32 = 0.18;
+
+const PITCH_DRIFT_CENTS: f32 = 4.0;
+const PITCH_DRIFT_HZ: f32 = 0.15;
+const PAN_DRIFT: f32 = 0.2;
+const PAN_DRIFT_HZ: f32 = 0.1;
+const MAX_PAN: f32 = 0.9;
+const CUTOFF_DRIFT_OCTAVES: f32 = 0.25;
+const CUTOFF_DRIFT_HZ: f32 = 0.07;
+
+/// Seeds of the drift walks: voice `i` takes `i` past the pitch and pan ones.
+const PITCH_SEED: u32 = 0x100;
+const PAN_SEED: u32 = 0x200;
+const CUTOFF_SEED: u32 = 0x300;
+
+const ROOT_SMOOTH_MS: f32 = 50.0;
+/// Level, cutoff, resonance and detune.
+const SMOOTH_MS: f32 = 20.0;
+
+/// Range the cutoff is held in after the drift: Hz, and a fraction of the sample rate.
+const MIN_CUTOFF_HZ: f32 = 20.0;
+const MAX_CUTOFF_FRACTION: f32 = 0.45;
+
+/// Resonance 0 is a Q of `1/sqrt(2)` (no peak) and 1 is this, geometric between.
+const MAX_Q: f32 = 8.0;
+
+/// Largest phase step per sample; the polyBLEP correction needs less than half a cycle.
+const MAX_PHASE_STEP: f32 = 0.49;
+
+/// The envelope position at full level.
+const FULL: u32 = 1 << 31;
+
+/// Parameters for [`Drone`]. NaN becomes the table default and other values clamp to the table
+/// range.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DroneParams {
+    pub root_hz: f32,
+    pub level_db: f32,
+    pub cutoff_hz: f32,
+    pub resonance: f32,
+    /// The drone sounds while this is true.
+    pub gate: bool,
+    /// Time from silence to full level.
+    pub swell_ms: f32,
+    /// Time from full level to silence.
+    pub fade_ms: f32,
+    /// How far the two copies of the root sit either side of it.
+    pub detune_cents: f32,
+}
+
+impl Default for DroneParams {
+    fn default() -> Self {
+        Self::from_values(core::array::from_fn(|i| DRONE_PARAMS[i].default))
+    }
+}
+
+impl DroneParams {
+    /// From real-unit values in table order.
+    fn from_values(v: [f32; DRONE_KNOB_COUNT]) -> Self {
+        Self {
+            root_hz: v[ROOT],
+            level_db: v[LEVEL],
+            cutoff_hz: v[CUTOFF],
+            resonance: v[RESONANCE],
+            gate: v[GATE] >= 0.5,
+            swell_ms: v[SWELL],
+            fade_ms: v[FADE],
+            detune_cents: v[DETUNE],
+        }
+    }
+}
+
+/// A positive value smoothed as its logarithm. `exp` runs only while it moves.
+struct LogGlide {
+    ln: Smoother,
+    /// The smoothed logarithm `value` came from; NaN, equal to nothing, before the first.
+    cached_ln: f32,
+    value: f32,
+}
+
+impl LogGlide {
+    fn new(time_ms: f32, sample_rate_hz: f32) -> Self {
+        Self {
+            ln: Smoother::new(0.0, time_ms, sample_rate_hz),
+            cached_ln: f32::NAN,
+            value: 1.0,
+        }
+    }
+
+    #[inline]
+    fn advance(&mut self) -> f32 {
+        let l = self.ln.advance();
+        if l != self.cached_ln {
+            self.cached_ln = l;
+            self.value = exp(l);
+        }
+        self.value
+    }
+}
+
+struct Voice {
+    /// Position in the cycle, `[0, 1)`.
+    phase: f32,
+    pitch_drift: RandomWalk,
+    pan_drift: RandomWalk,
+}
+
+/// The residual that rounds off a saw's jump over the sample either side of it, for a phase `p`
+/// and a phase step `dt` per sample.
+#[inline]
+fn poly_blep(p: f32, dt: f32) -> f32 {
+    if p < dt {
+        let t = p / dt - 1.0;
+        -t * t
+    } else if p > 1.0 - dt {
+        let t = (p - 1.0) / dt + 1.0;
+        t * t
+    } else {
+        0.0
+    }
+}
+
+/// The drone synth. See the module docs.
+pub struct Drone {
+    sample_rate_hz: f32,
+    /// Sanitised params. The envelope steps derive from these and the sample rate, so
+    /// `set_params` and `set_sample_rate` commute.
+    params: DroneParams,
+    voices: [Voice; VOICES.len()],
+    cutoff_drift: RandomWalk,
+    root: LogGlide,
+    /// Filter damping, `1 / Q`.
+    damping: LogGlide,
+    ln_cutoff: Smoother,
+    detune: Smoother,
+    /// Linear output level.
+    level: Smoother,
+    /// The two states of each channel's low-pass.
+    filter: [[f32; 2]; 2],
+    /// Envelope position, 0 (silent) to [`FULL`]. An integer, because the step of a long swell is
+    /// close to the resolution of an `f32` near 1 and rounding would change the swell's length.
+    position: u32,
+    swell_step: u32,
+    fade_step: u32,
+}
+
+impl Default for Drone {
+    fn default() -> Self {
+        const FS: f32 = 48_000.0;
+        let walk = |seed, rate_hz| RandomWalk::new(FS, seed, &RandomWalkParams { rate_hz });
+        let mut d = Self {
+            sample_rate_hz: FS,
+            params: DroneParams::default(),
+            voices: core::array::from_fn(|i| Voice {
+                phase: 0.0,
+                pitch_drift: walk(PITCH_SEED + i as u32, PITCH_DRIFT_HZ),
+                pan_drift: walk(PAN_SEED + i as u32, PAN_DRIFT_HZ),
+            }),
+            cutoff_drift: walk(CUTOFF_SEED, CUTOFF_DRIFT_HZ),
+            root: LogGlide::new(ROOT_SMOOTH_MS, FS),
+            damping: LogGlide::new(SMOOTH_MS, FS),
+            ln_cutoff: Smoother::new(0.0, SMOOTH_MS, FS),
+            detune: Smoother::new(0.0, SMOOTH_MS, FS),
+            level: Smoother::new(0.0, SMOOTH_MS, FS),
+            filter: [[0.0; 2]; 2],
+            position: 0,
+            swell_step: FULL,
+            fade_step: FULL,
+        };
+        d.set_params(&DroneParams::default());
+        d.reset();
+        d
+    }
+}
+
+impl Drone {
+    /// A silent drone at `sample_rate_hz` with `params` in force.
+    pub fn new(sample_rate_hz: f32, params: &DroneParams) -> Self {
+        let mut d = Self::default();
+        d.set_sample_rate(sample_rate_hz);
+        d.set_params(params);
+        d.reset();
+        d
+    }
+
+    fn update_envelope_steps(&mut self) {
+        // Rounded up, so a swell or fade never takes longer than asked.
+        let step = |ms: f32| {
+            let samples = (ms * self.sample_rate_hz / 1000.0).max(1.0);
+            ceilf(FULL as f32 / samples) as u32
+        };
+        self.swell_step = step(self.params.swell_ms);
+        self.fade_step = step(self.params.fade_ms);
+    }
+
+    /// Put everything a press starts from in place: settings at their targets, phases staggered,
+    /// filter empty. The drift walks run on, so two presses do not sound identical.
+    fn start(&mut self) {
+        self.root.ln.snap();
+        self.damping.ln.snap();
+        self.ln_cutoff.snap();
+        self.detune.snap();
+        self.level.snap();
+        self.filter = [[0.0; 2]; 2];
+        for (voice, v) in self.voices.iter_mut().zip(&VOICES) {
+            voice.phase = v.start_phase;
+        }
+    }
+
+    /// Advance every voice and return the panned sum.
+    #[inline]
+    fn tick_voices(&mut self) -> Frame {
+        const CENTS: f32 = LN_2 / 1200.0;
+        let root_step = self.root.advance() / self.sample_rate_hz;
+        let detune = self.detune.advance();
+        let mut sum = [0.0f32; 2];
+        for (voice, v) in self.voices.iter_mut().zip(&VOICES) {
+            let cents = v.detune * detune + PITCH_DRIFT_CENTS * voice.pitch_drift.tick();
+            // The first-order expansion of 2^(cents / 1200): within half a cent at 34 cents.
+            let dt = (root_step * v.ratio * (1.0 + cents * CENTS)).min(MAX_PHASE_STEP);
+            voice.phase += dt;
+            if voice.phase >= 1.0 {
+                voice.phase -= 1.0;
+            }
+            let saw = v.mix * (2.0 * voice.phase - 1.0 - poly_blep(voice.phase, dt));
+            let pan = (v.pan + PAN_DRIFT * voice.pan_drift.tick()).clamp(-MAX_PAN, MAX_PAN);
+            sum[0] += saw * sqrtf(0.5 * (1.0 - pan));
+            sum[1] += saw * sqrtf(0.5 * (1.0 + pan));
+        }
+        sum
+    }
+
+    /// Low-pass both channels.
+    #[inline]
+    fn tick_filter(&mut self, input: Frame) -> Frame {
+        let drift = CUTOFF_DRIFT_OCTAVES * LN_2 * self.cutoff_drift.tick();
+        let cutoff = exp(self.ln_cutoff.advance() + drift)
+            .max(MIN_CUTOFF_HZ)
+            .min(MAX_CUTOFF_FRACTION * self.sample_rate_hz);
+        let g = tanf(PI * cutoff / self.sample_rate_hz);
+        let a1 = 1.0 / (1.0 + g * (g + self.damping.advance()));
+        let a2 = g * a1;
+        let a3 = g * a2;
+        let mut out = [0.0f32; 2];
+        for ((o, x), s) in out.iter_mut().zip(input).zip(&mut self.filter) {
+            let v3 = x - s[1];
+            let band = a1 * s[0] + a2 * v3;
+            let low = s[1] + a2 * s[0] + a3 * v3;
+            s[0] = sanitize(2.0 * band - s[0]);
+            s[1] = sanitize(2.0 * low - s[1]);
+            *o = low;
+        }
+        out
+    }
+}
+
+impl Processor for Drone {
+    type Params = DroneParams;
+
+    fn set_sample_rate(&mut self, hz: f32) {
+        if !(hz.is_finite() && hz > 0.0) {
+            return;
+        }
+        self.sample_rate_hz = hz;
+        for v in &mut self.voices {
+            v.pitch_drift.set_sample_rate(hz);
+            v.pan_drift.set_sample_rate(hz);
+        }
+        self.cutoff_drift.set_sample_rate(hz);
+        self.root.ln.update_sample_rate(ROOT_SMOOTH_MS, hz);
+        self.damping.ln.update_sample_rate(SMOOTH_MS, hz);
+        for s in [&mut self.ln_cutoff, &mut self.detune, &mut self.level] {
+            s.update_sample_rate(SMOOTH_MS, hz);
+        }
+        self.update_envelope_steps();
+    }
+
+    fn set_params(&mut self, params: &Self::Params) {
+        let p = DroneParams {
+            root_hz: clean(params.root_hz, &DRONE_PARAMS[ROOT]),
+            level_db: clean(params.level_db, &DRONE_PARAMS[LEVEL]),
+            cutoff_hz: clean(params.cutoff_hz, &DRONE_PARAMS[CUTOFF]),
+            resonance: clean(params.resonance, &DRONE_PARAMS[RESONANCE]),
+            gate: params.gate,
+            swell_ms: clean(params.swell_ms, &DRONE_PARAMS[SWELL]),
+            fade_ms: clean(params.fade_ms, &DRONE_PARAMS[FADE]),
+            detune_cents: clean(params.detune_cents, &DRONE_PARAMS[DETUNE]),
+        };
+        self.root.ln.set_target(ln(p.root_hz));
+        self.level.set_target(powf(10.0, p.level_db / 20.0));
+        self.ln_cutoff.set_target(ln(p.cutoff_hz));
+        // ln(1/Q), linear in resonance from Q = 1/sqrt(2) to MAX_Q.
+        let ln_damping = ln(SQRT_2) - p.resonance * ln(MAX_Q * SQRT_2);
+        self.damping.ln.set_target(ln_damping);
+        self.detune.set_target(p.detune_cents);
+        self.params = p;
+        self.update_envelope_steps();
+    }
+
+    /// The next frame of the drone. The input is ignored.
+    fn tick(&mut self, _input: Frame) -> Frame {
+        if self.position == 0 {
+            if !self.params.gate {
+                return [0.0, 0.0];
+            }
+            self.start();
+        }
+        self.position = if self.params.gate {
+            self.position.saturating_add(self.swell_step).min(FULL)
+        } else {
+            self.position.saturating_sub(self.fade_step)
+        };
+        let x = self.position as f32 / FULL as f32;
+        let gain = x * x * (3.0 - 2.0 * x) * self.level.advance();
+        let sum = self.tick_voices();
+        self.tick_filter(sum.map(|s| SUM_GAIN * s))
+            .map(|s| gain * soft_limit(s, 1.0))
+    }
+
+    /// Silence, with the drift walks back at the start of their sequences. The params are kept: if
+    /// the gate is on, the next tick starts a new press.
+    fn reset(&mut self) {
+        self.position = 0;
+        for v in &mut self.voices {
+            v.pitch_drift.reset();
+            v.pan_drift.reset();
+        }
+        self.cutoff_drift.reset();
+        self.start();
+    }
+}
+
+/// Control surface of the drone. Each entry is a normalised position in `[0, 1]`, mapped through
+/// [`DRONE_PARAMS`]; out-of-range positions clamp and NaN falls back to the default.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DroneControls {
+    pub positions: [f32; DRONE_KNOB_COUNT],
+}
+
+impl Default for DroneControls {
+    fn default() -> Self {
+        Self {
+            positions: core::array::from_fn(|i| {
+                DRONE_PARAMS[i].to_normalised(DRONE_PARAMS[i].default)
+            }),
+        }
+    }
+}
+
+/// Whether the control at `index` has no values between its settings: only the gate.
+#[cfg(feature = "std")]
+pub(crate) fn is_discrete(index: usize) -> bool {
+    index == GATE
+}
+
+impl DroneControls {
+    /// The drone parameters these controls ask for. A control at its default position gives the
+    /// table default exactly, not a log taper's round trip of it.
+    pub fn params(&self) -> DroneParams {
+        DroneParams::from_values(core::array::from_fn(|i| {
+            let (spec, position) = (&DRONE_PARAMS[i], self.positions[i]);
+            if position.is_nan() || position == spec.to_normalised(spec.default) {
+                spec.default
+            } else {
+                spec.from_normalised(position)
+            }
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FS: f32 = 48_000.0;
+
+    /// Held, at full level almost at once.
+    fn held() -> DroneParams {
+        DroneParams {
+            gate: true,
+            swell_ms: 10.0,
+            fade_ms: 10.0,
+            ..DroneParams::default()
+        }
+    }
+
+    fn run(d: &mut Drone, n: usize) -> Vec<Frame> {
+        (0..n).map(|_| d.tick([0.0, 0.0])).collect()
+    }
+
+    fn peak(y: &[Frame]) -> f32 {
+        y.iter().flatten().fold(0.0, |m, v| m.max(v.abs()))
+    }
+
+    /// Average frequency of each voice over `seconds`, from its phase wraps.
+    fn voice_hz(fs: f32, params: &DroneParams, seconds: f32) -> [f32; VOICES.len()] {
+        let mut d = Drone::new(fs, params);
+        let n = (fs * seconds) as usize;
+        let mut cycles = [0.0f32; VOICES.len()];
+        d.tick([0.0; 2]);
+        let first: [f32; VOICES.len()] = core::array::from_fn(|i| d.voices[i].phase);
+        for _ in 0..n {
+            let before: [f32; VOICES.len()] = core::array::from_fn(|i| d.voices[i].phase);
+            d.tick([0.0; 2]);
+            for i in 0..VOICES.len() {
+                if d.voices[i].phase < before[i] {
+                    cycles[i] += 1.0;
+                }
+            }
+        }
+        core::array::from_fn(|i| (cycles[i] + d.voices[i].phase - first[i]) * fs / n as f32)
+    }
+
+    fn cents(a: f32, b: f32) -> f32 {
+        1200.0 * (a / b).log2()
+    }
+
+    #[test]
+    fn voices_sit_at_the_root_its_detuned_copies_and_the_octaves() {
+        for fs in [44_100.0, 48_000.0, 96_000.0] {
+            for root_hz in [55.0, 220.0] {
+                let hz = voice_hz(fs, &DroneParams { root_hz, ..held() }, 10.0);
+                for (hz, (ratio, offset)) in
+                    hz.iter()
+                        .zip([(1.0, 0.0), (1.0, -7.0), (1.0, 7.0), (2.0, 0.0), (8.0, 0.0)])
+                {
+                    let error = cents(*hz, root_hz * ratio) - offset;
+                    assert!(
+                        error.abs() <= PITCH_DRIFT_CENTS + 0.2,
+                        "{fs} {root_hz} x{ratio}: {error}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn detune_sets_the_spread_of_the_pair() {
+        let spread = |detune_cents| {
+            let p = DroneParams {
+                detune_cents,
+                root_hz: 440.0,
+                ..held()
+            };
+            let hz = voice_hz(FS, &p, 60.0);
+            cents(hz[2], hz[1])
+        };
+        // The drift does not depend on the detune, so it cancels out of the difference.
+        let base = spread(0.0);
+        assert!(base.abs() < PITCH_DRIFT_CENTS, "{base}");
+        for detune in [7.0, 20.0] {
+            let added = spread(detune) - base;
+            assert!((added - 2.0 * detune).abs() < 0.5, "{detune}: {added}");
+        }
+    }
+
+    /// Mean power at `hz` over Hann windows of 0.1 s, both channels.
+    fn power(y: &[Frame], hz: f32) -> f32 {
+        const LEN: usize = 4800;
+        let mut total = 0.0;
+        let mut windows = 0;
+        for w in y.chunks_exact(LEN) {
+            for c in 0..2 {
+                let (mut re, mut im) = (0.0f64, 0.0f64);
+                for (n, f) in w.iter().enumerate() {
+                    let hann = 0.5 - 0.5 * (std::f64::consts::TAU * n as f64 / LEN as f64).cos();
+                    let a = std::f64::consts::TAU * f64::from(hz) * n as f64 / f64::from(FS);
+                    re += hann * f64::from(f[c]) * a.cos();
+                    im += hann * f64::from(f[c]) * a.sin();
+                }
+                total += (re * re + im * im) as f32;
+            }
+            windows += 1;
+        }
+        total / windows as f32
+    }
+
+    #[test]
+    fn energy_is_at_the_root_and_octaves_and_not_between_harmonics() {
+        let p = DroneParams {
+            cutoff_hz: 12_000.0,
+            resonance: 0.0,
+            ..held()
+        };
+        let y = run(&mut Drone::new(FS, &p), 10 * FS as usize);
+        let at = |multiple: f32| power(&y[4800..], 110.0 * multiple);
+        for (tone, gap) in [(1.0, 1.5), (2.0, 2.5), (8.0, 8.5)] {
+            let ratio = at(tone) / at(gap);
+            assert!(ratio > 1000.0, "x{tone} over x{gap}: {ratio}");
+        }
+        // The root's own eighth harmonic falls between its seventh and ninth, so standing above
+        // both is the voice three octaves up.
+        assert!(at(8.0) > 1.2 * at(7.0), "{} {}", at(8.0), at(7.0));
+        assert!(at(8.0) > 1.2 * at(9.0));
+    }
+
+    #[test]
+    fn a_lower_cutoff_darkens_and_resonance_lifts_the_cutoff() {
+        let render = |cutoff_hz, resonance| {
+            let p = DroneParams {
+                cutoff_hz,
+                resonance,
+                ..held()
+            };
+            run(&mut Drone::new(FS, &p), 3 * FS as usize)
+        };
+        let (open, shut) = (render(8000.0, 0.0), render(200.0, 0.0));
+        assert!(power(&shut, 1760.0) < 0.01 * power(&open, 1760.0));
+        let (flat, peaked) = (render(880.0, 0.0), render(880.0, 1.0));
+        assert!(power(&peaked, 880.0) > 10.0 * power(&flat, 880.0));
+    }
+
+    #[test]
+    fn channels_differ() {
+        let y = run(&mut Drone::new(FS, &held()), 48_000);
+        let side: Vec<Frame> = y.iter().map(|f| [f[0] - f[1]; 2]).collect();
+        assert!(peak(&side) > 0.1 * peak(&y), "{} {}", peak(&side), peak(&y));
+    }
+
+    #[test]
+    fn default_voicing_stays_in_the_limiters_linear_half() {
+        let p = DroneParams {
+            level_db: 0.0,
+            ..held()
+        };
+        let y = run(&mut Drone::new(FS, &p), 60 * FS as usize);
+        assert!((0.3..0.5).contains(&peak(&y)), "{}", peak(&y));
+    }
+
+    #[test]
+    fn envelope_reaches_full_at_swell_ms_and_silence_at_fade_ms() {
+        for fs in [44_100.0, 48_000.0, 96_000.0] {
+            for ms in [10.0f32, 1500.0, 10_000.0] {
+                let mut p = DroneParams {
+                    swell_ms: ms,
+                    fade_ms: ms,
+                    ..held()
+                };
+                let n = (ms * fs / 1000.0) as i64;
+                let mut d = Drone::new(fs, &p);
+                let count = |d: &mut Drone, end: u32| {
+                    let mut ticks = 0;
+                    while d.position != end {
+                        d.tick([0.0; 2]);
+                        ticks += 1;
+                    }
+                    ticks
+                };
+                // Rounding the step up shortens a ramp by at most a thousandth.
+                let near = |t: i64| t <= n + 2 && t >= n - n / 1000 - 1;
+                let up = count(&mut d, FULL);
+                assert!(near(up), "swell {fs} {ms}: {up} of {n}");
+                p.gate = false;
+                d.set_params(&p);
+                let down = count(&mut d, 0);
+                assert!(near(down), "fade {fs} {ms}: {down} of {n}");
+                assert_eq!(peak(&run(&mut d, 100)), 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_press_from_silence_starts_at_the_new_settings_and_one_in_a_fade_glides() {
+        let root_after_press = |fade_first: usize| {
+            let mut d = Drone::new(FS, &held());
+            run(&mut d, 4800);
+            d.set_params(&DroneParams {
+                gate: false,
+                ..held()
+            });
+            run(&mut d, fade_first);
+            d.set_params(&DroneParams {
+                root_hz: 220.0,
+                ..held()
+            });
+            d.tick([0.0; 2]);
+            d.root.value
+        };
+        assert!((root_after_press(4800) - 220.0).abs() < 0.01);
+        assert!((root_after_press(100) - 110.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn output_does_not_depend_on_the_input() {
+        let (mut a, mut b) = (Drone::new(FS, &held()), Drone::new(FS, &held()));
+        for n in 0..5000 {
+            assert_eq!(a.tick([0.0; 2]), b.tick([(n % 7) as f32, f32::NAN]));
+        }
+    }
+
+    #[test]
+    fn params_and_sample_rate_commute() {
+        let p = DroneParams {
+            root_hz: 82.0,
+            cutoff_hz: 5000.0,
+            ..held()
+        };
+        let (mut a, mut b) = (Drone::default(), Drone::default());
+        a.set_params(&p);
+        a.set_sample_rate(8000.0);
+        b.set_sample_rate(8000.0);
+        b.set_params(&p);
+        assert_eq!(run(&mut a, 8000), run(&mut b, 8000));
+    }
+
+    #[test]
+    fn odd_sample_rates_stay_finite_and_bad_ones_are_ignored() {
+        for fs in [1.0, 50.0, 4000.0, 768_000.0] {
+            let p = DroneParams {
+                root_hz: 440.0,
+                resonance: 1.0,
+                cutoff_hz: 12_000.0,
+                level_db: 0.0,
+                ..held()
+            };
+            let y = run(&mut Drone::new(fs, &p), 20_000);
+            assert!(y.iter().flatten().all(|v| v.is_finite() && v.abs() <= 1.0));
+        }
+        let (mut a, mut b) = (Drone::new(FS, &held()), Drone::new(FS, &held()));
+        for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            a.set_sample_rate(bad);
+        }
+        assert_eq!(run(&mut a, 1000), run(&mut b, 1000));
+    }
+
+    #[test]
+    fn default_controls_give_the_default_params_and_nan_does_too() {
+        assert_eq!(DroneControls::default().params(), DroneParams::default());
+        let nan = DroneControls {
+            positions: [f32::NAN; DRONE_KNOB_COUNT],
+        };
+        assert_eq!(nan.params(), DroneParams::default());
+    }
+}

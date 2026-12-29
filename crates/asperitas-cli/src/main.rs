@@ -108,13 +108,13 @@ struct ProcessArgs {
     input: String,
     /// Output WAV file.
     output: String,
-    /// Processor name (gain, filter, asperitas, resonator).
+    /// Processor name (gain, filter, asperitas, resonator, drone).
     #[clap(long)]
     processor: String,
     /// Parameters as key=value pairs.
     #[clap(short = 'p', long, num_args = 1..)]
     params: Vec<String>,
-    /// Knob automation file (asperitas and resonator processors); see docs/reference/automation.md.
+    /// Knob automation file (asperitas, resonator and drone processors); see docs/reference/automation.md.
     #[clap(long)]
     automation: Option<String>,
 }

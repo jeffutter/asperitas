@@ -731,3 +731,212 @@ proptest! {
         prop_assert_eq!(a.confidence().to_bits(), b.confidence().to_bits());
     }
 }
+
+// ---------------------------------------------------------------------------
+// Drone
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "drone")]
+mod drone {
+    use super::*;
+    use asperitas_dsp::{Drone, DroneParams, DRONE_PARAMS};
+
+    /// Params in and a little beyond the table range. The swell and fade are short enough for the
+    /// blocks the laws run.
+    fn arb_params(gate: impl Strategy<Value = bool>) -> impl Strategy<Value = DroneParams> {
+        let [root, level, cutoff, ..] = DRONE_PARAMS;
+        (
+            root.min * 0.5..=root.max * 1.5,
+            level.min - 20.0..=level.max + 10.0,
+            cutoff.min * 0.5..=cutoff.max * 2.0,
+            -0.2f32..=1.2,
+            gate,
+            (0.0f32..=50.0, 0.0f32..=50.0, -5.0f32..=40.0),
+        )
+            .prop_map(
+                |(
+                    root_hz,
+                    level_db,
+                    cutoff_hz,
+                    resonance,
+                    gate,
+                    (swell_ms, fade_ms, detune_cents),
+                )| DroneParams {
+                    root_hz,
+                    level_db,
+                    cutoff_hz,
+                    resonance,
+                    gate,
+                    swell_ms,
+                    fade_ms,
+                    detune_cents,
+                },
+            )
+    }
+
+    fn arb_hostile_params() -> impl Strategy<Value = DroneParams> {
+        let h = arb_hostile_f32;
+        (h(), h(), h(), h(), any::<bool>(), (h(), h(), h())).prop_map(
+            |(root_hz, level_db, cutoff_hz, resonance, gate, (swell_ms, fade_ms, detune_cents))| {
+                DroneParams {
+                    root_hz,
+                    level_db,
+                    cutoff_hz,
+                    resonance,
+                    gate,
+                    swell_ms,
+                    fade_ms,
+                    detune_cents,
+                }
+            },
+        )
+    }
+
+    /// The linear level, whatever the input. A drone that was silent starts at its own level.
+    fn bound(p: &DroneParams, _peak: f32) -> f32 {
+        let [_, level, ..] = DRONE_PARAMS;
+        libm::powf(10.0, p.level_db.clamp(level.min, level.max) / 20.0)
+    }
+
+    // Silence in gives silence out only while the gate is off, so the harness runs with it off and
+    // the laws that also hold for a sounding drone run again below. `law_param_step_is_smooth` is
+    // not among those: a saw's edges are as steep as a click, so `transitions_do_not_click`
+    // replaces it.
+    processor_laws!(
+        released_laws,
+        Drone,
+        params: arb_params(Just(false)),
+        hostile: arb_hostile_params(),
+        bound: bound,
+        tail: |_: &DroneParams| 1,
+    );
+
+    /// The largest second difference in either channel. A click, a jump in value or slope, stands
+    /// far above that of a signal low-passed at a few hundred hertz.
+    fn roughness(y: &[Frame]) -> f32 {
+        y.windows(3)
+            .flat_map(|w| [0, 1].map(|c| (w[2][c] - 2.0 * w[1][c] + w[0][c]).abs()))
+            .fold(0.0, f32::max)
+    }
+
+    /// Settings under which a held drone is smooth.
+    fn arb_smooth_params() -> impl Strategy<Value = DroneParams> {
+        (
+            27.5f32..=110.0,
+            -40.0f32..=0.0,
+            100.0f32..=250.0,
+            0.0f32..=0.3,
+            10.0f32..=60.0,
+            10.0f32..=60.0,
+        )
+            .prop_map(
+                |(root_hz, level_db, cutoff_hz, resonance, swell_ms, fade_ms)| DroneParams {
+                    root_hz,
+                    level_db,
+                    cutoff_hz,
+                    resonance,
+                    gate: true,
+                    swell_ms,
+                    fade_ms,
+                    ..DroneParams::default()
+                },
+            )
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn sounding_laws(
+            params in arb_params(Just(true)),
+            other in arb_params(any::<bool>()),
+            history_a in arb_block(),
+            history_b in arb_block(),
+            probe in arb_block(),
+        ) {
+            law_finite_and_bounded::<Drone>(&params, &probe, bound)?;
+            law_block_equals_tick::<Drone>(&params, &probe)?;
+            law_reset_forgets_history::<Drone>(&params, &other, &history_a, &history_b, &probe)?;
+        }
+
+        /// Any sequence of params and gates, a new one each block, hostile ones included.
+        #[test]
+        fn any_sequence_is_finite_and_never_above_full_scale(
+            steps in prop::collection::vec(
+                prop_oneof![
+                    4 => arb_params(any::<bool>()).boxed(),
+                    1 => arb_hostile_params().boxed(),
+                ],
+                1..200,
+            ),
+        ) {
+            let mut d = Drone::default();
+            for p in &steps {
+                d.set_params(p);
+                for f in render_block(&mut d, &[Frame::default(); 32]) {
+                    prop_assert!(f.iter().all(|v| v.is_finite() && v.abs() <= 1.0), "{:?}", f);
+                }
+            }
+        }
+
+        /// A press, a change of every setting while held, a release, a press part-way through the
+        /// fade and a last release are no rougher than a held drone can be, plus the bends the
+        /// envelope and the level glide are meant to have.
+        #[test]
+        fn transitions_do_not_click(
+            a in arb_smooth_params(),
+            b in arb_smooth_params(),
+            hold in 3000usize..6000,
+            faded in 0.05f32..0.95,
+        ) {
+            let louder = bound(&a, 0.0).max(bound(&b, 0.0));
+            // The roughest a held drone gets: the edges of all five saws, a jump of about 1
+            // together, landing on one sample of a two-pole low-pass at the highest cutoff the
+            // drift reaches. Calculated, because the edges take minutes to line up in a render.
+            let cutoff = a.cutoff_hz.max(b.cutoff_hz) * 2f32.powf(0.25);
+            let edges = louder * (core::f32::consts::TAU * cutoff / RATE).powi(2);
+            // The level glides exponentially over 20 ms, so its slope starts abruptly: at most the
+            // step over the time constant, times a signal of about a half.
+            let corner = 0.5 * (bound(&a, 0.0) - bound(&b, 0.0)).abs() / (0.02 * RATE);
+            // The curvature of a smoothstep over the shortest ramp.
+            let ramp_ms = a.swell_ms.min(b.fade_ms).min(a.fade_ms);
+            let curve = louder * 6.0 / (ramp_ms * RATE / 1000.0).powi(2);
+            let allowed = edges + corner + curve + EPSILON;
+
+            let released = DroneParams { gate: false, ..b.clone() };
+            let mut d = Drone::new(RATE, &released);
+            let mut y = Vec::new();
+            for (params, frames) in [
+                (&released, 10),
+                (&a, hold),
+                (&b, hold),
+                (&released, (faded * b.fade_ms * RATE / 1000.0) as usize),
+                (&a, hold),
+                (&released, hold),
+            ] {
+                d.set_params(params);
+                y.extend(render_block(&mut d, &vec![Frame::default(); frames]));
+            }
+            let rough = roughness(&y);
+            prop_assert!(rough <= allowed, "roughness {} above {}", rough, allowed);
+        }
+
+        #[test]
+        fn exactly_silent_once_the_fade_is_over(
+            params in arb_params(Just(true)),
+            fade_ms in 10.0f32..200.0,
+            hold in 1usize..10_000,
+        ) {
+            let mut p = DroneParams { fade_ms, ..params };
+            let mut d = Drone::new(RATE, &p);
+            render_block(&mut d, &vec![Frame::default(); hold]);
+            p.gate = false;
+            d.set_params(&p);
+            let fade = (fade_ms * RATE / 1000.0) as usize + 2;
+            render_block(&mut d, &vec![Frame::default(); fade]);
+            for f in render_block(&mut d, &[Frame::default(); 5000]) {
+                prop_assert_eq!(f, [0.0, 0.0]);
+            }
+        }
+    }
+}

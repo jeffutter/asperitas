@@ -108,7 +108,7 @@ impl Default for ExcitationParams {
 
 /// Identity up to `ceiling / 2`, then a tanh knee that is continuous in value and slope and
 /// approaches `ceiling` from below.
-fn soft_limit(x: f32, ceiling: f32) -> f32 {
+pub(crate) fn soft_limit(x: f32, ceiling: f32) -> f32 {
     let knee = 0.5 * ceiling;
     let a = fabsf(x);
     if a <= knee {

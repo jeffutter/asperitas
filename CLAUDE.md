@@ -25,6 +25,9 @@ Crates (root workspace, `crates/`):
 The resonator parts in `asperitas-dsp` (the single tuned voice: parameters, formulation, bound; the
 excitation stage; and the resonator bank that composes them with damping, structure and spread) are described in [docs/reference/resonator.md](docs/reference/resonator.md).
 
+The drone synth in `asperitas-dsp` (five voices, filter, envelope, controls, bound) is described in
+[docs/reference/drone.md](docs/reference/drone.md).
+
 The monophonic pitch estimator in `asperitas-dsp` (method, accuracy, latency, rejection and cost) is in
 [docs/reference/pitch-tracker.md](docs/reference/pitch-tracker.md).
 

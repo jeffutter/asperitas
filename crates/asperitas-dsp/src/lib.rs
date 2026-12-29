@@ -3,6 +3,8 @@
 pub mod asperitas;
 #[cfg(feature = "std")]
 pub mod automation;
+#[cfg(feature = "drone")]
+pub mod drone;
 pub mod envelope;
 pub mod excitation;
 pub mod filter;
@@ -23,6 +25,8 @@ mod smooth;
 pub mod tracked_resonator;
 
 pub use asperitas::{Asperitas, Controls, ASPERITAS_PARAMS, KNOB_COUNT};
+#[cfg(feature = "drone")]
+pub use drone::{Drone, DroneControls, DroneParams, DRONE_KNOB_COUNT, DRONE_PARAMS};
 pub use envelope::{EnvelopeFollower, EnvelopeParams, ENVELOPE_PARAMS};
 pub use excitation::{Excitation, ExcitationParams, EXCITATION_PARAMS, EXCITATION_PRESETS};
 pub use filter::{FilterParams, OnePoleLowPass, FILTER_PARAMS};

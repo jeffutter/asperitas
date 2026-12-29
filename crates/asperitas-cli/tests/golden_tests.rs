@@ -203,6 +203,16 @@ golden_cases! {
         over Input::Synthetic("pluck");
 }
 
+// -- Drone --
+//
+// The drone ignores its input, so the pluck only sets the length. One case, to keep
+// `audio/goldens` near its size cap: the default voicing after a short swell.
+
+golden_cases! {
+    golden_drone_default_pluck: "drone", "default", ["gate=1", "swell_ms=200"]
+        over Input::Synthetic("pluck");
+}
+
 // -- Golden comparison helper --
 
 fn compare_golden(path: &str, expected: &[Frame], label: &str) {

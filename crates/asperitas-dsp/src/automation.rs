@@ -6,6 +6,7 @@
 //! the grammar is four token kinds.
 
 use crate::asperitas::{Asperitas, Controls, ASPERITAS_PARAMS, BLOCK_FRAMES};
+use crate::drone::{Drone, DroneControls, DRONE_PARAMS};
 use crate::param::ParamSpec;
 use crate::processor::{Frame, Processor};
 use crate::resonator_bank::Resonator;
@@ -88,6 +89,48 @@ impl ControlSurface for ResonatorControls {
     }
 }
 
+impl ControlSurface for DroneControls {
+    const PARAMS: &'static [ParamSpec] = &DRONE_PARAMS;
+
+    fn positions(&self) -> &[f32] {
+        &self.positions
+    }
+
+    fn positions_mut(&mut self) -> &mut [f32] {
+        &mut self.positions
+    }
+
+    fn from_real_values(values: &[(&str, f32)]) -> Result<Self, String> {
+        let mut controls = Self::default();
+        for &(key, value) in values {
+            let index = DRONE_PARAMS
+                .iter()
+                .position(|spec| spec.name == key)
+                .ok_or_else(|| format!("unknown parameter key for drone: {key}"))?;
+            let spec = &DRONE_PARAMS[index];
+            // NaN is in no range.
+            if !(spec.min..=spec.max).contains(&value) {
+                return Err(format!(
+                    "{key} out of range for drone: {value} (allowed {}..={} {})",
+                    spec.min, spec.max, spec.unit
+                ));
+            }
+            if Self::is_discrete(index) && value.fract() != 0.0 {
+                return Err(format!(
+                    "{key} must be a whole number from {} to {}, got {value}",
+                    spec.min, spec.max
+                ));
+            }
+            controls.positions[index] = spec.to_normalised(value);
+        }
+        Ok(controls)
+    }
+
+    fn is_discrete(index: usize) -> bool {
+        crate::drone::is_discrete(index)
+    }
+}
+
 /// A parsed automation file: per knob, breakpoints sorted by frame. `C` is the control surface
 /// the file drives; it is [`Controls`] unless named otherwise.
 #[derive(Clone, Debug)]
@@ -121,6 +164,17 @@ impl Automation<ResonatorControls> {
         self.for_each_block(frames, |controls, chunk| {
             bank.set_params(&controls.params());
             bank.process_block(chunk);
+        });
+    }
+}
+
+impl Automation<DroneControls> {
+    /// As [`Automation::<Controls>::render`](Automation::render), for the drone, which replaces
+    /// `frames`. It should have been built with the params of `controls_at(0)`.
+    pub fn render(&self, drone: &mut Drone, frames: &mut [Frame]) {
+        self.for_each_block(frames, |controls, chunk| {
+            drone.set_params(&controls.params());
+            drone.process_block(chunk);
         });
     }
 }
@@ -724,6 +778,43 @@ mod tests {
             .unwrap();
             let s = p.device_schedule();
             assert_eq!((s[0].0, s[0].1), (128, 4));
+        }
+    }
+
+    mod drone {
+        use super::*;
+
+        fn parse(text: &str) -> Result<Automation<DroneControls>, String> {
+            Automation::parse_for(text, SR)
+        }
+
+        #[test]
+        fn gate_steps_and_the_other_keys_ramp() {
+            let a = parse(&format!(
+                "0 root_hz=55\n{} gate=1\n{} ramp root_hz=220\n{} gate=0\n",
+                secs(320),
+                secs(960),
+                secs(1600)
+            ))
+            .unwrap();
+            let p = |frame| a.controls_at(frame).params();
+            assert!(!p(319).gate && p(320).gate && p(1599).gate && !p(1600).gate);
+            assert!(near(p(480).root_hz, 110.0), "{}", p(480).root_hz);
+        }
+
+        #[test]
+        fn bad_values_are_refused_naming_the_line_and_key() {
+            for (line, key) in [
+                ("ramp gate=1", "gate"),
+                ("gate=0.5", "gate"),
+                ("gate=2", "gate"),
+                ("root_hz=nan", "root_hz"),
+                ("level_db=1", "level_db"),
+                ("structure=1", "structure"),
+            ] {
+                let e = parse(&format!("0 gate=0\n1 {line}\n")).unwrap_err();
+                assert!(e.contains("line 2") && e.contains(key), "{line}: {e}");
+            }
         }
     }
 }
