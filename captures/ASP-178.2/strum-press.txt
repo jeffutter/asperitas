@@ -1,2 +1,2 @@
-0     swell_ms=100 fade_ms=100
+0     attack_ms=100 release_ms=100
 0.6   gate=1

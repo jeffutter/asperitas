@@ -557,20 +557,16 @@ Measured 2026-12-29 with `rig` and the features `seed3 stim-excerpt drone`, whic
 the same hand-over as `main` on a clip from flash, pressed by a script
 ([asperitas-rig.md](asperitas-rig.md#the-pedal-drone-stage)). Six runs over a single note, a fast run and
 a strum; captures and scripts in [`captures/ASP-178.2/`](../../captures/ASP-178.2/README.md). Every run had
-`overrun=0`, `audio_exit=0` and `underruns=0`. The loopback cable was not passing signal, so **the captures
-carry no audio verdict**: the figures below come from the device's own records.
+`overrun=0`, `audio_exit=0` and `underruns=0`. The single note and strum runs match the offline render; the
+fast run misses one limit for a reason outside the drone
+([README](../../captures/ASP-178.2/README.md#the-fast-run)).
 
 | Figure | Value | How |
 |---|---|---|
-| Worst audio block | 337 to 350 us of 667 | `CAPSTAT max_block_us`: the whole callback, so clip playback, drone and conversion. The highest is the fast run with the filter moving under a held pad |
-| Root analysis, 180 ms window | 5.1 to 7.6 ms | `rig: root analysis ... us=`: wall time in thread mode, with the audio callbacks that preempt it |
-| Root analysis, 341 ms window | 9.7 to 14.2 ms | the same |
+| Worst audio block | 352 to 360 us of 667 | `CAPSTAT max_block_us`: the whole callback, so clip playback, drone and conversion. The highest is the fast run with the filter moving under a held pad |
+| Root analysis, 180 ms window | 6.8 to 10.2 ms | `rig: root analysis ... us=`: wall time in thread mode, with the audio callbacks that preempt it. The longest are while a pad sounds |
+| Root analysis, 341 ms window | 16.8 to 24.9 ms | the same |
 
-**The analysis has since become longer** and these times are not measured again: the 180 ms window now
-takes 1.3 times the filter steps and the 341 ms one 1.7 times. In proportion that is about 7 to 10 ms and
-17 to 24 ms, an estimate. A press that waits for the root would start about 1.5 ms later.
-
-Both analysis times are longer while a pad sounds, because the callback then takes more of the processor.
 `main` also has its controls and LEDs to serve, which `rig` does not.
 
 From press to pad, in parts:
@@ -579,9 +575,8 @@ From press to pad, in parts:
 |---|---|---|
 | Button 1 debounce | about 5 ms | not measured: 5 equal readings at 1 kHz (`DEBOUNCE_TICKS`, `crates/asperitas-pod/src/encoder.rs`). A host press has none |
 | Press to pad, root already known | same block | no `DRONEPAD did=waiting` came before `did=sounding` in the three runs that pressed late |
-| Note or strum to pad, pressed before the root is known | 191 ms (note), 188 ms (strum) after the clip's first sample | block of `DRONEPAD did=sounding` times 0.667 ms |
-| - of that, until the 180 ms window is full | 185.4 and 182.8 ms | first sample where the offline render, which analyses in no time, differs from the clip. The 3 to 5 ms over 180 are the clip's own start and the onset detector |
-| - of that, the analysis and the wait for the next block | 5.2 ms | the difference; the analysis itself logged 5.3 ms |
+| Note or strum to pad, pressed before the root is known | 192 ms (note), 189 ms (strum) after the clip's first sample | block of `DRONEPAD did=sounding` times 0.667 ms |
+| - of that, the analysis | 6.8 ms | the logged time of the 180 ms window; the rest is the window filling, the clip's own start and the onset detector |
 | Attack | `attack_ms`, 400 ms by default | the control's value, not measured |
 | Converters, in and out together | 81 samples, 1.7 ms | the loop delay of [earlier captures](asperitas-rig.md) |
 

@@ -1,0 +1,29 @@
+{
+  "attach_prefix_bytes": 108,
+  "capture": "captures/ASP-178.2/2026-12-29-rig-run-patch-control.console.zst",
+  "comparison": {
+    "dc_lsb": -0.48300810018595147,
+    "delay_samples": 81,
+    "gain_deviation_db": 0.0027225582396686043,
+    "loop_gain_db": -0.40727744176033137,
+    "reference_peak_lsb": 9716.189160632915,
+    "reference_rms_lsb": 1693.4596182679231,
+    "residual_peak_at": 10517,
+    "residual_peak_db": -10.406276801623376,
+    "residual_peak_lsb": 2932.122572062997,
+    "residual_rms_db": -32.23869373067723,
+    "residual_rms_lsb": 41.384733084605806,
+    "samples": 95156
+  },
+  "excerpt": "audio/instruments/octave_mandolin_fast_run.wav",
+  "failures": [
+    "outside tolerance: residual peak -10.4 dB > -15.0 dB"
+  ],
+  "fx": {
+    "code": 1,
+    "knobs": [
+      65535
+    ]
+  },
+  "pass": false
+}

@@ -1,28 +1,26 @@
 {
-  "attach_prefix_bytes": 123,
-  "automation": "0     swell_ms=300 fade_ms=300\n0.1   gate=1\n",
+  "attach_prefix_bytes": 8,
+  "automation": "0     attack_ms=300 release_ms=300\n0.1   gate=1\n",
   "capture": "captures/ASP-178.2/2026-12-29-rig-strum-wait.console.zst",
   "comparison": {
-    "dc_lsb": -0.4443610445815687,
-    "delay_samples": 241,
-    "gain_deviation_db": -101.57633826232333,
-    "loop_gain_db": -101.98633826232333,
-    "reference_peak_lsb": 0.12708564617790358,
-    "reference_rms_lsb": 0.027376954266719152,
-    "residual_peak_at": 7993,
-    "residual_peak_db": 37.51471442685613,
-    "residual_peak_lsb": 9.546237233601962,
-    "residual_rms_db": 41.580484797271055,
-    "residual_rms_lsb": 3.2840470483593567,
+    "dc_lsb": -0.45902175274356694,
+    "delay_samples": 81,
+    "gain_deviation_db": 0.011317531654089885,
+    "loop_gain_db": -0.3986824683459101,
+    "reference_peak_lsb": 15257.356401524636,
+    "reference_rms_lsb": 3248.971424294907,
+    "residual_peak_at": 1190,
+    "residual_peak_db": -21.917571803328315,
+    "residual_peak_lsb": 1223.4907802016312,
+    "residual_rms_db": -40.17752650414917,
+    "residual_rms_lsb": 31.832413410712007,
     "samples": 49487
   },
   "excerpt": "audio/chords/01_Gs_maj_p02.wav",
-  "failures": [
-    "outside tolerance: residual RMS 41.6 dB > -25.0 dB; residual peak 37.5 dB > -15.0 dB; loop gain -101.986 dB deviates -101.576 dB from baseline"
-  ],
+  "failures": [],
   "fx": {
     "code": 3,
     "knobs": []
   },
-  "pass": false
+  "pass": true
 }

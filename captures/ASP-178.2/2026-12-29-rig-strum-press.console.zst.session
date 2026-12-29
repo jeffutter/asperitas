@@ -8,7 +8,7 @@ duration_s=0.6
 start_after_arm_s=0
 snaps=
 snap_level=0
-automation_crc32=844fad64
-automation=0     swell_ms=100 fade_ms=100\n0.6   gate=1\n
-arm_t_ms=2309
-first_set_t_ms=1210
+automation_crc32=24cb38b0
+automation=0     attack_ms=100 release_ms=100\n0.6   gate=1\n
+arm_t_ms=2310
+first_set_t_ms=1212

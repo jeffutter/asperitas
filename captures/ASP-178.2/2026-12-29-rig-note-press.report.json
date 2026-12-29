@@ -1,14 +1,26 @@
 {
-  "attach_prefix_bytes": 29,
-  "automation": "0    swell_ms=300 fade_ms=300\n1.5  gate=1\n2.6  gate=0\n",
+  "attach_prefix_bytes": 4,
+  "automation": "0    attack_ms=300 release_ms=300\n1.5  gate=1\n2.6  gate=0\n",
   "capture": "captures/ASP-178.2/2026-12-29-rig-note-press.console.zst",
+  "comparison": {
+    "dc_lsb": -0.49464190775263966,
+    "delay_samples": 81,
+    "gain_deviation_db": 0.005253421997458874,
+    "loop_gain_db": -0.4047465780025411,
+    "reference_peak_lsb": 9535.40803981115,
+    "reference_rms_lsb": 1068.189617405767,
+    "residual_peak_at": 1535,
+    "residual_peak_db": -21.082959736861575,
+    "residual_peak_lsb": 841.7658357059208,
+    "residual_rms_db": -32.299136765383565,
+    "residual_rms_lsb": 25.92337331964634,
+    "samples": 144000
+  },
   "excerpt": "audio/instruments/mandolin_single_note_soft.wav",
-  "failures": [
-    "comparison: alignment failed: alignment slip at window 1: delay 134.019 vs 145.085 samples"
-  ],
+  "failures": [],
   "fx": {
     "code": 3,
     "knobs": []
   },
-  "pass": false
+  "pass": true
 }

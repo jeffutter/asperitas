@@ -10,5 +10,5 @@ snaps=
 snap_level=0
 automation_crc32=ce540970
 automation=1.5   gate=1\n
-arm_t_ms=2310
-first_set_t_ms=1211
+arm_t_ms=2312
+first_set_t_ms=1213

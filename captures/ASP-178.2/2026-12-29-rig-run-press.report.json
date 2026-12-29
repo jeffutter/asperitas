@@ -1,24 +1,24 @@
 {
-  "attach_prefix_bytes": 65,
-  "automation": "0     swell_ms=300 fade_ms=300\n0.25  gate=1\n0.3   ramp cutoff_hz=3000\n1.0   ramp cutoff_hz=300\n1.6   ramp cutoff_hz=2000\n",
+  "attach_prefix_bytes": 108,
+  "automation": "0     attack_ms=300 release_ms=300\n0.25  gate=1\n0.3   ramp cutoff_hz=3000\n1.0   ramp cutoff_hz=300\n1.6   ramp cutoff_hz=2000\n",
   "capture": "captures/ASP-178.2/2026-12-29-rig-run-press.console.zst",
   "comparison": {
-    "dc_lsb": -0.44825102949019724,
-    "delay_samples": 230,
-    "gain_deviation_db": -93.33077639344538,
-    "loop_gain_db": -93.74077639344537,
-    "reference_peak_lsb": 0.22592539344858828,
-    "reference_rms_lsb": 0.04060704795092572,
-    "residual_peak_at": 8005,
-    "residual_peak_db": 32.53171856877784,
-    "residual_peak_lsb": 9.56204923867634,
-    "residual_rms_db": 38.17449140691754,
-    "residual_rms_lsb": 3.290985650477405,
+    "dc_lsb": -0.5007819002325645,
+    "delay_samples": 81,
+    "gain_deviation_db": 0.004253879557952589,
+    "loop_gain_db": -0.4057461204420474,
+    "reference_peak_lsb": 10181.650900281917,
+    "reference_rms_lsb": 1961.0063896608756,
+    "residual_peak_at": 10517,
+    "residual_peak_db": -10.185436463241896,
+    "residual_peak_lsb": 3151.7109390315186,
+    "residual_rms_db": -32.79443476918314,
+    "residual_rms_lsb": 44.952854056349956,
     "samples": 95156
   },
   "excerpt": "audio/instruments/octave_mandolin_fast_run.wav",
   "failures": [
-    "outside tolerance: residual RMS 38.2 dB > -25.0 dB; residual peak 32.5 dB > -15.0 dB; loop gain -93.741 dB deviates -93.331 dB from baseline"
+    "outside tolerance: residual peak -10.2 dB > -15.0 dB"
   ],
   "fx": {
     "code": 3,
