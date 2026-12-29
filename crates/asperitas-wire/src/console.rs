@@ -1,6 +1,6 @@
 //! Device-side console state: sequence numbers, cumulative loss counters, and the record
 //! bodies whose bytes are a wire contract (`BOOT`, `STATUS`, and the six measurement-rig
-//! verbs `RIGCFG`, `RIGGEN`, `CAPSTAT`, `CAPMAX`, `STIMSTART`, `DUMPEND`, plus the replay pair
+//! verbs `RIGCFG`, `RIGGEN`, `CAPSTAT`, `CAPMAX`, `STIMSTART`, `DRONEPAD`, `DUMPEND`, plus the replay pair
 //! `EXCPLAY` and `EXCPLAYFAIL`).
 //!
 //! # Why this module is not behind `log-usb`
@@ -87,6 +87,7 @@
 //! | `CAPMAX` | once at boot | `CAPMAX proto=1 total_bytes=28800000 ring_bytes=33554432 seconds_max=349 us_max=349525333 unused_headroom_bytes=4754432` | `capmax_body_pins_field_names_and_order` |
 //! | `CAPSTAT` | about 1 Hz | `CAPSTAT proto=1 delivered=412 expected=467 overrun=0 max_block_us=731 worst_gap_us=1102 audio_exit=0 dumped=100 dropped_full=3` | `capstat_body_pins_field_names_and_order` |
 //! | `STIMSTART` | once, one-shot stimulus builds | `STIMSTART proto=1 first_block=4 offset=0` | `stimstart_body_pins_field_names_and_order` |
+//! | `DRONEPAD` | per change of the pad, with the pedal drone selected | `DRONEPAD proto=1 did=sounding block=2250 event=1 root_mhz=110000 from=note` | `dronepad_body_pins_field_names_and_order` |
 //! | `AUDIO` | per chunk, during the dump | `AUDIO blk=1234 n=40 c=3f d=8J9hAH//XA==` (final chunk, 7 raw bytes) | `golden_padded_final_chunks_survive_framing` in `tests/console_dump.rs` |
 //! | `AUDEND` | closes each block | `AUDEND blk=0000 n=03 bytes=00009 crc16=29b1` | `golden_audend_frame_is_reproduced_byte_for_byte` in `tests/console_dump.rs` |
 //! | `DUMPEND` | once, the dump summary | `DUMPEND proto=1 blocks=879 chunks=224145 bytes=28800000 elapsed_ms=311402 refused=17 stall_ms=940 sent=4118 dropped_full=3 bytes_dropped=12288` | `dumpend_body_pins_field_names_and_order` |
@@ -509,6 +510,26 @@ impl WireField for Why {
     }
 }
 
+/// A pedal change, as wide as the longest spelling in [`PadChange::SPELLINGS`].
+struct Change;
+impl WireField for Change {
+    type Value = PadChange;
+    const WIDTH: usize = longest(&PadChange::SPELLINGS);
+    fn write(w: &mut BodyWriter<'_>, value: PadChange) {
+        w.put(value.as_str().as_bytes());
+    }
+}
+
+/// Where a pad's root is from, as wide as the longest spelling in [`PadRoot::SPELLINGS`].
+struct RootFrom;
+impl WireField for RootFrom {
+    type Value = PadRoot;
+    const WIDTH: usize = longest(&PadRoot::SPELLINGS);
+    fn write(w: &mut BodyWriter<'_>, value: PadRoot) {
+        w.put(value.as_str().as_bytes());
+    }
+}
+
 /// Define a `name=value` verb body builder together with its worst-case length.
 ///
 /// The field list is the only place a verb's fields are spelled: the same list renders the body
@@ -762,6 +783,124 @@ wire_verb! {
     }
 }
 
+/// What the pedal drone's pedal just did, as one `DRONEPAD` record.
+///
+/// Sent by the rig each time the pedal changes state, so a host can say when the pad really started
+/// and stopped: the root analysis runs outside the audio callback, and how long it takes is not in
+/// the capture. `block` is the audio block in which the change happened, counted from the
+/// generator's first block, which for an excerpt is the clip's first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DronePad {
+    pub did: PadChange,
+    /// Audio blocks rendered before this one.
+    pub block: u32,
+    /// The note or strum the root is from, or that the press waits for, numbered from 1. 0 when there
+    /// is none.
+    pub event: u32,
+    /// The pad's root in thousandths of a hertz; 0 unless `did` is [`PadChange::Sounding`].
+    pub root_mhz: u32,
+    pub from: PadRoot,
+}
+
+/// A change of the pedal's state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PadChange {
+    /// Pressed, and the root is not known yet.
+    Waiting,
+    /// The pad started. With no `waiting` before it, the pedal went down in this block.
+    Sounding,
+    /// Pressed, or waited, with nothing to take a root from.
+    Silent,
+    /// The pedal went up.
+    Up,
+}
+
+impl PadChange {
+    /// Every variant; a test fails if one is missing.
+    const ALL: [Self; 4] = [Self::Waiting, Self::Sounding, Self::Silent, Self::Up];
+    const SPELLINGS: [&'static str; 4] = [
+        Self::Waiting.as_str(),
+        Self::Sounding.as_str(),
+        Self::Silent.as_str(),
+        Self::Up.as_str(),
+    ];
+
+    /// The wire spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            PadChange::Waiting => "waiting",
+            PadChange::Sounding => "sounding",
+            PadChange::Silent => "silent",
+            PadChange::Up => "up",
+        }
+    }
+}
+
+/// What a pad's root was taken from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PadRoot {
+    Nothing,
+    Note,
+    Chord,
+}
+
+impl PadRoot {
+    /// Every variant; a test fails if one is missing.
+    const ALL: [Self; 3] = [Self::Nothing, Self::Note, Self::Chord];
+    const SPELLINGS: [&'static str; 3] = [
+        Self::Nothing.as_str(),
+        Self::Note.as_str(),
+        Self::Chord.as_str(),
+    ];
+
+    /// The wire spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            PadRoot::Nothing => "none",
+            PadRoot::Note => "note",
+            PadRoot::Chord => "chord",
+        }
+    }
+}
+
+impl DronePad {
+    /// Parse a body rendered by [`dronepad_body`]: protocol 1, every field, in order. `None` for
+    /// anything else.
+    pub fn parse(body: &[u8]) -> Option<DronePad> {
+        let text = core::str::from_utf8(body).ok()?;
+        let mut tokens = text.strip_prefix("DRONEPAD proto=1 ")?.split(' ');
+        let mut field = |name: &str| -> Option<&str> {
+            let (key, value) = tokens.next()?.split_once('=')?;
+            (key == name).then_some(value)
+        };
+        let did = field("did")?;
+        let parsed = DronePad {
+            did: PadChange::ALL.into_iter().find(|v| v.as_str() == did)?,
+            block: field("block")?.parse().ok()?,
+            event: field("event")?.parse().ok()?,
+            root_mhz: field("root_mhz")?.parse().ok()?,
+            from: {
+                let from = field("from")?;
+                PadRoot::ALL.into_iter().find(|v| v.as_str() == from)?
+            },
+        };
+        tokens.next().is_none().then_some(parsed)
+    }
+}
+
+wire_verb! {
+    /// Render a `DRONEPAD` record body into `out`, returning the bytes written.
+    pub fn dronepad_body(pad: &DronePad) -> DRONEPAD_WORST = "DRONEPAD proto=1" {
+        did: Change = pad.did,
+        block: Dec = pad.block,
+        event: Dec = pad.event,
+        root_mhz: Dec = pad.root_mhz,
+        from: RootFrom = pad.from,
+    }
+}
+
 /// How one completed dump went, as one `DUMPEND` record.
 ///
 /// The record about a single dump, which is why `refused` and `stall_ms` live here rather than
@@ -888,6 +1027,7 @@ const _: () = assert!(RIGGEN_WORST < crate::frame::MAX_BODY);
 const _: () = assert!(CAPSTAT_WORST < crate::frame::MAX_BODY);
 const _: () = assert!(CAPMAX_WORST < crate::frame::MAX_BODY);
 const _: () = assert!(STIMSTART_WORST < crate::frame::MAX_BODY);
+const _: () = assert!(DRONEPAD_WORST < crate::frame::MAX_BODY);
 const _: () = assert!(DUMPEND_WORST < crate::frame::MAX_BODY);
 
 // ---------------------------------------------------------------------------
@@ -1119,7 +1259,7 @@ mod tests {
     /// record that tripped the encoder's cap or contained something the sanitiser mangled would
     /// report counters while failing its own checksum.
     ///
-    /// All eight builders go through the one loop on purpose. Each verb got its own saturated
+    /// All nine builders go through the one loop on purpose. Each verb got its own saturated
     /// test below because a shared loop reporting "one of these was capped" hides which, but a
     /// shared loop is the right shape for "none of them breaks the codec".
     #[test]
@@ -1127,7 +1267,7 @@ mod tests {
         use crate::frame::{encode, Decoder, MAX_FRAME};
 
         let maxed = counters(u32::MAX, u32::MAX, u32::MAX, u32::MAX, u32::MAX, u32::MAX);
-        let mut bufs: [[u8; BODY_WINDOW]; 8] = [[0; BODY_WINDOW]; 8];
+        let mut bufs: [[u8; BODY_WINDOW]; 9] = [[0; BODY_WINDOW]; 9];
 
         let lens = [
             boot_body(&mut bufs[0], "0.1.0", 2048, crate::frame::MAX_BODY),
@@ -1138,6 +1278,7 @@ mod tests {
             capmax_body(&saturated_ring_capacity(), &mut bufs[5]),
             dumpend_body(&saturated_dump_summary(), &mut bufs[6]),
             stimstart_body(&saturated_stimulus_start(), &mut bufs[7]),
+            dronepad_body(&saturated_drone_pad(), &mut bufs[8]),
         ];
 
         for (window, &len) in bufs.iter().zip(&lens) {
@@ -1507,6 +1648,67 @@ mod tests {
         );
     }
 
+    fn saturated_drone_pad() -> DronePad {
+        DronePad {
+            did: PadChange::Sounding,
+            block: u32::MAX,
+            event: u32::MAX,
+            root_mhz: u32::MAX,
+            from: PadRoot::Chord,
+        }
+    }
+
+    #[test]
+    fn dronepad_body_pins_field_names_and_order() {
+        let mut out = [0u8; BODY_WINDOW];
+        let pad = DronePad {
+            did: PadChange::Sounding,
+            block: 2250,
+            event: 1,
+            root_mhz: 110_000,
+            from: PadRoot::Note,
+        };
+        let n = dronepad_body(&pad, &mut out);
+        assert_eq!(
+            core::str::from_utf8(&out[..n]).unwrap(),
+            "DRONEPAD proto=1 did=sounding block=2250 event=1 root_mhz=110000 from=note"
+        );
+    }
+
+    #[test]
+    fn dronepad_round_trips_and_nothing_else_parses() {
+        let mut out = [0u8; BODY_WINDOW];
+        for did in PadChange::ALL {
+            // A variant added to the enum fails to compile here until `ALL` is looked at.
+            match did {
+                PadChange::Waiting | PadChange::Sounding | PadChange::Silent | PadChange::Up => {}
+            }
+            for from in PadRoot::ALL {
+                match from {
+                    PadRoot::Nothing | PadRoot::Note | PadRoot::Chord => {}
+                }
+                let pad = DronePad {
+                    did,
+                    from,
+                    ..saturated_drone_pad()
+                };
+                let n = dronepad_body(&pad, &mut out);
+                assert!(n <= DRONEPAD_WORST);
+                assert_eq!(DronePad::parse(&out[..n]), Some(pad));
+            }
+        }
+        for bad in [
+            &b"DRONEPAD proto=2 did=up block=1 event=0 root_mhz=0 from=none"[..],
+            b"DRONEPAD proto=1 did=down block=1 event=0 root_mhz=0 from=none",
+            b"DRONEPAD proto=1 did=up event=0 block=1 root_mhz=0 from=none",
+            b"DRONEPAD proto=1 did=up block=1 event=0 root_mhz=0",
+            b"DRONEPAD proto=1 did=up block=1 event=0 root_mhz=0 from=none x=1",
+            b"STIMSTART proto=1 first_block=4 offset=0",
+        ] {
+            assert_eq!(DronePad::parse(bad), None);
+        }
+    }
+
     #[test]
     fn excplay_body_pins_field_names_and_order() {
         let mut out = [0u8; BODY_WINDOW];
@@ -1671,6 +1873,10 @@ mod tests {
         assert_eq!(
             stimstart_body(&saturated_stimulus_start(), &mut out),
             STIMSTART_WORST
+        );
+        assert_eq!(
+            dronepad_body(&saturated_drone_pad(), &mut out),
+            DRONEPAD_WORST
         );
         assert_eq!(
             exc_play_refused_body(u8::MAX, PlayRefusal::Invalid, &mut out),

@@ -7,12 +7,16 @@
 //! cannot be derived from the stream alone; [`sweep_offset_s`] says so with
 //! [`TimingError::NoCaptureClock`] instead of guessing from dump times. The session sidecar has to
 //! carry the host-side pairing of capture start and device time.
+//!
+//! The pedal drone's `DRONEPAD` records need no clock: they count audio blocks from the clip's start.
+//! [`drone_pads_zst`] reads them.
 
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufReader, Read};
 use std::path::Path;
 
+use asperitas_wire::console::DronePad;
 use asperitas_wire::control::{parse_reply, Reply, Verb};
 use asperitas_wire::frame::Decoder;
 
@@ -88,6 +92,20 @@ fn set_t_ms<R: Read>(input: R) -> io::Result<Vec<u32>> {
 pub fn set_t_ms_zst(path: impl AsRef<Path>) -> io::Result<Vec<u32>> {
     let file = BufReader::new(File::open(path)?);
     set_t_ms(ruzstd::decoding::StreamingDecoder::new(file).map_err(io::Error::other)?)
+}
+
+/// Every `DRONEPAD` record in a zstd-compressed console capture on disk, in stream order.
+pub fn drone_pads_zst(path: impl AsRef<Path>) -> io::Result<Vec<DronePad>> {
+    let file = BufReader::new(File::open(path)?);
+    let mut decoder = Decoder::new();
+    let mut pads = Vec::new();
+    pump(
+        ruzstd::decoding::StreamingDecoder::new(file).map_err(io::Error::other)?,
+        &mut decoder,
+        |record| pads.extend(DronePad::parse(record.body)),
+    )
+    .into_result()?;
+    Ok(pads)
 }
 
 /// Seconds from capture start to the first `CTLR OK SET`, if the stream could say. It cannot:

@@ -1,5 +1,6 @@
-//! The rig's selectable effect stage: bypass, the [`Asperitas`] patch `main` runs, or the
-//! resonator with modulation and a tracked root ([`TrackedResonator`]).
+//! The rig's selectable effect stage: bypass, the [`Asperitas`] patch `main` runs, the resonator
+//! with modulation and a tracked root ([`TrackedResonator`]), or, with the cargo feature
+//! `pedal-drone`, the pedal drone (`asperitas_dsp::PedalDrone`).
 //!
 //! Bypass touches no sample, so the output stays bit-exact with the bare generator or replay.
 //! Patch is the same filter-then-gain chain, driven by the same two normalised knobs
@@ -8,11 +9,17 @@
 //! positions, modulation depths, rates and root source included, through `set_controls` before
 //! each block, and processes in chunks of [`BLOCK_FRAMES`], as the offline render does.
 //!
+//! The pedal drone is driven by `PedalDroneControls`' positions, so the pedal is knob 3.
+//! [`ReplayFx::process`] analyses roots on the spot, as a host may. The rig's callback may not: it
+//! gives `ReplayFx::process_with` a closure that runs the drone and moves the analysis elsewhere.
+//!
 //! Knobs travel as one array of [`MAX_KNOBS`] positions indexed by knob id; a stage reads the
 //! first [`FxKind::knob_count`] of them. State is held by value, so selecting a stage allocates
 //! nothing.
 
 use asperitas_dsp::asperitas::{Asperitas, Controls, BLOCK_FRAMES, KNOB_COUNT};
+#[cfg(feature = "pedal-drone")]
+use asperitas_dsp::pedal_drone::{PedalDrone, PedalDroneControls, PEDAL_DRONE_KNOB_COUNT};
 use asperitas_dsp::processor::{Frame, Processor};
 use asperitas_dsp::resonator_controls::{ResonatorControls, RESONATOR_KNOB_COUNT};
 use asperitas_dsp::tracked_resonator::TrackedResonator;
@@ -26,15 +33,20 @@ pub enum FxKind {
     Bypass,
     Patch,
     Resonator,
+    #[cfg(feature = "pedal-drone")]
+    PedalDrone,
 }
 
 impl FxKind {
-    /// Map the wire code (`0` bypass, `1` patch, `2` resonator); `None` for anything else.
+    /// Map the wire code (`0` bypass, `1` patch, `2` resonator, `3` pedal drone); `None` for anything
+    /// else, which includes `3` without the feature `pedal-drone`.
     pub fn from_code(code: u8) -> Option<Self> {
         match code {
             0 => Some(FxKind::Bypass),
             1 => Some(FxKind::Patch),
             2 => Some(FxKind::Resonator),
+            #[cfg(feature = "pedal-drone")]
+            3 => Some(FxKind::PedalDrone),
             _ => None,
         }
     }
@@ -45,6 +57,8 @@ impl FxKind {
             FxKind::Bypass => "bypass",
             FxKind::Patch => "patch",
             FxKind::Resonator => "resonator",
+            #[cfg(feature = "pedal-drone")]
+            FxKind::PedalDrone => "pedal-drone",
         }
     }
 
@@ -54,6 +68,8 @@ impl FxKind {
             FxKind::Bypass => 0,
             FxKind::Patch => KNOB_COUNT,
             FxKind::Resonator => RESONATOR_KNOB_COUNT,
+            #[cfg(feature = "pedal-drone")]
+            FxKind::PedalDrone => PEDAL_DRONE_KNOB_COUNT,
         }
     }
 
@@ -66,6 +82,9 @@ impl FxKind {
                 out[..KNOB_COUNT].copy_from_slice(&Controls::default().knobs)
             }
             FxKind::Resonator => out = ResonatorControls::default().positions,
+            #[cfg(feature = "pedal-drone")]
+            FxKind::PedalDrone => out[..PEDAL_DRONE_KNOB_COUNT]
+                .copy_from_slice(&PedalDroneControls::default().positions),
         }
         out
     }
@@ -85,6 +104,8 @@ pub struct ReplayFx {
     kind: FxKind,
     patch: Asperitas,
     resonator: TrackedResonator,
+    #[cfg(feature = "pedal-drone")]
+    drone: PedalDrone,
     smoothing: bool,
     /// The knob positions the stage was last parameterised from.
     knobs: [f32; MAX_KNOBS],
@@ -103,6 +124,8 @@ impl ReplayFx {
             kind: FxKind::Bypass,
             patch: Asperitas::default(),
             resonator: TrackedResonator::new(48_000.0, &ResonatorControls::default()),
+            #[cfg(feature = "pedal-drone")]
+            drone: PedalDrone::default(),
             smoothing: true,
             knobs: FxKind::Patch.default_knobs(),
         }
@@ -110,7 +133,8 @@ impl ReplayFx {
 
     /// Bypass, at 48 kHz, with parameter smoothing removed: every parameter change takes effect
     /// on the next sample as a step. Intentionally click-prone, for proving that a discontinuity
-    /// detector can see what smoothing normally hides. Never the shipped behaviour.
+    /// detector can see what smoothing normally hides. Never the shipped behaviour. The pedal drone
+    /// has no such form and keeps its smoothing.
     pub fn new_unsmoothed() -> Self {
         Self {
             smoothing: false,
@@ -124,6 +148,8 @@ impl ReplayFx {
         if hz > 0.0 {
             self.patch.set_sample_rate(hz);
             self.resonator.set_sample_rate(hz);
+            #[cfg(feature = "pedal-drone")]
+            self.drone.set_sample_rate(hz);
             if !self.smoothing {
                 self.patch.snap_params();
                 self.resonator.snap_params();
@@ -145,7 +171,7 @@ impl ReplayFx {
         self.apply();
     }
 
-    /// Choose the stage and set its knobs. A patch or resonator starts from a clean state with no
+    /// Choose the stage and set its knobs. Every stage but bypass starts from a clean state with no
     /// smoothing ramp, so the same selection always produces the same output.
     pub fn select(&mut self, kind: FxKind, knobs: impl AsRef<[f32]>) {
         self.kind = kind;
@@ -155,6 +181,8 @@ impl ReplayFx {
             FxKind::Bypass => {}
             FxKind::Patch => self.patch.reset(),
             FxKind::Resonator => self.resonator.reset(),
+            #[cfg(feature = "pedal-drone")]
+            FxKind::PedalDrone => self.drone.reset(),
         }
     }
 
@@ -179,12 +207,24 @@ impl ReplayFx {
                     self.resonator.snap_params();
                 }
             }
+            #[cfg(feature = "pedal-drone")]
+            FxKind::PedalDrone => {
+                let mut positions = [0.0; PEDAL_DRONE_KNOB_COUNT];
+                positions.copy_from_slice(&self.knobs[..PEDAL_DRONE_KNOB_COUNT]);
+                self.drone.set_params(&PedalDroneControls { positions });
+            }
         }
     }
 
     /// The current selection.
     pub fn kind(&self) -> FxKind {
         self.kind
+    }
+
+    /// The pedal drone, for its state. It hears only what is processed while it is selected.
+    #[cfg(feature = "pedal-drone")]
+    pub fn pedal_drone(&self) -> &PedalDrone {
+        &self.drone
     }
 
     /// Process `frames` in place. No allocation; bypass returns before reading a sample.
@@ -197,6 +237,24 @@ impl ReplayFx {
                     self.resonator.process_block(chunk);
                 }
             }
+            #[cfg(feature = "pedal-drone")]
+            FxKind::PedalDrone => self.drone.process_block(frames),
+        }
+    }
+
+    /// As [`process`](Self::process), with `drone` in place of the pedal drone's own processing, for
+    /// a caller that must not run the root analysis here. It is called only while that stage is
+    /// selected.
+    #[cfg(feature = "pedal-drone")]
+    pub fn process_with(
+        &mut self,
+        frames: &mut [Frame],
+        drone: impl FnOnce(&mut PedalDrone, &mut [Frame]),
+    ) {
+        if self.kind == FxKind::PedalDrone {
+            drone(&mut self.drone, frames);
+        } else {
+            self.process(frames);
         }
     }
 }
@@ -358,7 +416,11 @@ mod tests {
         assert_eq!(FxKind::from_code(0), Some(FxKind::Bypass));
         assert_eq!(FxKind::from_code(1), Some(FxKind::Patch));
         assert_eq!(FxKind::from_code(2), Some(FxKind::Resonator));
+        #[cfg(feature = "pedal-drone")]
+        assert_eq!(FxKind::from_code(3), Some(FxKind::PedalDrone));
+        #[cfg(not(feature = "pedal-drone"))]
         assert_eq!(FxKind::from_code(3), None);
+        assert_eq!(FxKind::from_code(4), None);
     }
 
     #[test]
@@ -433,7 +495,127 @@ mod tests {
 
     #[test]
     fn stage_state_stays_a_few_kilobytes() {
-        // The rig callback runs from a static; this pins how much the resonator adds to it.
-        assert!(core::mem::size_of::<ReplayFx>() < 8192);
+        // The rig callback runs from a static; this pins how much the stages add to it.
+        let drone = if cfg!(feature = "pedal-drone") {
+            16 * 1024
+        } else {
+            0
+        };
+        let size = core::mem::size_of::<ReplayFx>();
+        assert!(size < 8192 + drone, "{size}");
+    }
+
+    #[cfg(feature = "pedal-drone")]
+    mod pedal_drone {
+        use super::*;
+        use asperitas_dsp::pedal_drone::{PedalState, PEDAL_DRONE_PARAMS};
+        use asperitas_dsp::RootJob;
+
+        const GATE: usize = 3;
+
+        /// Half a second of a decaying A3 after 50 ms of silence.
+        fn note() -> Vec<Frame> {
+            (0..26_400)
+                .map(|n| {
+                    let t = (n as f32 - 2400.0) / 48_000.0;
+                    if t < 0.0 {
+                        return [0.0; 2];
+                    }
+                    [0.3 * libm::expf(-2.0 * t) * libm::sinf(core::f32::consts::TAU * 220.0 * t); 2]
+                })
+                .collect()
+        }
+
+        /// `note()` through the stage with the pedal down from `press` on.
+        fn render(
+            press: usize,
+            mut process: impl FnMut(&mut ReplayFx, &mut [Frame]),
+        ) -> Vec<Frame> {
+            let mut fx = ReplayFx::new();
+            let mut knobs = FxKind::PedalDrone.default_knobs();
+            fx.select(FxKind::PedalDrone, knobs);
+            let mut y = note();
+            for (b, block) in y.chunks_mut(BLOCK_FRAMES).enumerate() {
+                knobs[GATE] = f32::from(u8::from(b >= press));
+                fx.set_knobs(knobs);
+                process(&mut fx, block);
+            }
+            y
+        }
+
+        #[test]
+        fn the_knob_ids_are_the_drones_table_and_knob_3_is_the_pedal() {
+            assert_eq!(PEDAL_DRONE_PARAMS[GATE].name, "gate");
+            assert_eq!(FxKind::PedalDrone.knob_count(), PEDAL_DRONE_PARAMS.len());
+            assert_eq!(FxKind::PedalDrone.default_knobs()[GATE], 0.0);
+            assert_eq!(FxKind::PedalDrone.name(), "pedal-drone");
+
+            let x = note();
+            assert_eq!(bits(&render(usize::MAX, |fx, b| fx.process(b))), bits(&x));
+            let press = 500;
+            let pressed = render(press, |fx, b| fx.process(b));
+            let at = press * BLOCK_FRAMES;
+            assert_eq!(bits(&pressed[..at]), bits(&x[..at]));
+            assert_ne!(bits(&pressed[at..]), bits(&x[at..]));
+        }
+
+        /// Long after the onset, and right after it so that the press waits. Each analysis is taken
+        /// after its block and answered before the next, as the rig does it when answers are fast,
+        /// so a press that waits starts up to a block later than inline.
+        #[test]
+        fn an_analysis_run_outside_the_closure_gives_the_inline_pad() {
+            let mut job = RootJob::empty();
+            let mut deferred = |press: usize| {
+                let mut started = None;
+                let mut n = 0;
+                let y = render(press, |fx, block| {
+                    fx.process_with(block, |drone, frames| {
+                        frames.iter_mut().for_each(|f| *f = drone.tick_deferred(*f));
+                        if drone.take_analysis(&mut job) {
+                            drone.answer(&job.run());
+                        }
+                    });
+                    n += 1;
+                    if let (None, PedalState::Sounding(root)) = (started, fx.pedal_drone().state())
+                    {
+                        started = Some((n - 1, root.hz));
+                    }
+                });
+                (y, started.expect("the pad started"))
+            };
+            let (y, (start, _)) = deferred(500);
+            assert_eq!(start, 500);
+            assert_eq!(bits(&y), bits(&render(500, |fx, b| fx.process(b))));
+
+            // Pressed at the block the waiting pad started in, the inline stage gives the same.
+            let (y, (start, _)) = deferred(100);
+            assert!(start > 300, "{start}");
+            assert_eq!(bits(&y), bits(&render(start, |fx, b| fx.process(b))));
+        }
+
+        #[test]
+        fn the_closure_is_for_the_drone_only() {
+            let mut fx = ReplayFx::new();
+            for kind in [FxKind::Bypass, FxKind::Patch, FxKind::Resonator] {
+                fx.select(kind, kind.default_knobs());
+                let mut block = ramp();
+                fx.process_with(&mut block, |_, _| panic!("called for {kind:?}"));
+            }
+        }
+
+        #[test]
+        fn selecting_again_forgets_the_note() {
+            let mut fx = ReplayFx::new();
+            let mut knobs = FxKind::PedalDrone.default_knobs();
+            fx.select(FxKind::PedalDrone, knobs);
+            fx.process(&mut note());
+            assert!(fx.pedal_drone().recent_root().is_some());
+            fx.select(FxKind::PedalDrone, knobs);
+            assert!(fx.pedal_drone().recent_root().is_none());
+            knobs[GATE] = 1.0;
+            fx.set_knobs(knobs);
+            run_block(&mut fx);
+            assert_eq!(fx.pedal_drone().state(), PedalState::Silent);
+        }
     }
 }

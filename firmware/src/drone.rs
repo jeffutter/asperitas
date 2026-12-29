@@ -1,12 +1,7 @@
 //! The pedal drone in `main`: the audio callback, the root analysis and the control task.
 //!
-//! One root analysis takes longer than an audio block, so the callback never runs one. The parts
-//! hand over as follows, and none of them waits for another in the callback:
-//!
-//! 1. [`DroneChain`], in the callback, copies a due window into the one slot of [`JOBS`]. While the
-//!    slot is taken the window stays due, and the next block tries again.
-//! 2. [`analysis_task`], in thread mode, analyses it in place and leaves the answer in [`ANSWER`].
-//! 3. The next block takes the answer.
+//! The callback runs the drone but not its root analysis, which [`analysis_task`] does in thread mode:
+//! see [`crate::root_analysis`].
 //!
 //! The callback also publishes a [`Status`] per block, from which [`drone_control_task`] drives the
 //! LEDs and logs each press. The mapping itself is `asperitas_pod::drone_surface`.
@@ -15,8 +10,7 @@ use core::sync::atomic::Ordering;
 
 use asperitas_dsp::processor::{Frame, Processor};
 use asperitas_dsp::{
-    CapturedRoot, PedalDrone, PedalDroneControls, PedalState, RootAnswer, RootJob, RootSource,
-    PEDAL_DRONE_KNOB_COUNT,
+    CapturedRoot, PedalDrone, PedalDroneControls, PedalState, RootSource, PEDAL_DRONE_KNOB_COUNT,
 };
 use asperitas_logging::info;
 use asperitas_pod::drone_surface::{led1, led2 as led2_colour, DroneSurface};
@@ -27,39 +21,23 @@ use asperitas_pod::resonator_surface::Rgb;
 use asperitas_pod::ticker_guard::should_reset;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
-use embassy_sync::zerocopy_channel::{Channel, Receiver, Sender};
 use embassy_time::{Duration, Instant, Ticker};
-use static_cell::{ConstStaticCell, StaticCell};
+use static_cell::StaticCell;
 
 use crate::audio::{
     self, decode_block, encode_block, AudioProcessor, BLOCK_LENGTH, SAMPLE_RATE_HZ,
 };
 use crate::controls::{ControlState, LED_TICKS, POLL_INTERVAL_MS};
+use crate::root_analysis::{self, Analyses, CallbackEnd};
 use crate::{host_control, load};
-
-/// Every lock here is taken in the audio interrupt too, so it has to mask interrupts.
-type Lock = CriticalSectionRawMutex;
 
 /// The pedal drone's control positions, in `PEDAL_DRONE_PARAMS` order. The control task writes them
 /// from the Pod surface, and host overrides are merged over them in the callback.
 static POSITIONS: ControlState<PEDAL_DRONE_KNOB_COUNT> = ControlState::new();
 
-static JOB_SLOT: ConstStaticCell<[RootJob; 1]> = ConstStaticCell::new([RootJob::empty()]);
-static JOBS: StaticCell<Channel<'static, Lock, RootJob>> = StaticCell::new();
-static ANSWER: Signal<Lock, RootAnswer> = Signal::new();
-static STATUS: Signal<Lock, Status> = Signal::new();
+/// Signalled in the audio interrupt, so its lock has to mask interrupts.
+static STATUS: Signal<CriticalSectionRawMutex, Status> = Signal::new();
 static CHAIN: StaticCell<DroneChain> = StaticCell::new();
-
-/// The callback's end of [`JOBS`].
-struct JobSender(Sender<'static, Lock, RootJob>);
-
-// Safety: the sender is not `Send` only because the channel keeps its buffer as a raw pointer. The
-// channel's indices are behind a critical section, and through them the one slot belongs to either
-// the sender or the receiver, never both. `RootJob` is plain data.
-unsafe impl Send for JobSender {}
-
-/// The analysis task's end of [`JOBS`].
-pub struct Analyses(Receiver<'static, Lock, RootJob>);
 
 /// What the control task needs to know of one audio block. One value, so that its parts always
 /// belong together.
@@ -79,7 +57,7 @@ struct Status {
 /// The audio callback's state: the shared control positions and the effect they drive.
 pub struct DroneChain {
     effect: PedalDrone,
-    jobs: JobSender,
+    analysis: CallbackEnd,
     press: u32,
     waited_blocks: u32,
 }
@@ -89,23 +67,20 @@ pub struct DroneChain {
 pub fn init(knobs: [f32; 2]) -> (&'static mut DroneChain, Analyses) {
     let positions = DroneSurface::default().positions(knobs);
     POSITIONS.write(positions);
-    let (sender, receiver) = JOBS.init(Channel::new(JOB_SLOT.take())).split();
+    let (analysis, analyses) = root_analysis::init();
     let chain = CHAIN.init(DroneChain {
         effect: PedalDrone::new(SAMPLE_RATE_HZ as f32, &PedalDroneControls { positions }),
-        jobs: JobSender(sender),
+        analysis,
         press: 0,
         waited_blocks: 0,
     });
-    (chain, Analyses(receiver))
+    (chain, analyses)
 }
 
 impl AudioProcessor for DroneChain {
     fn process(&mut self, input: &[u32], output: &mut [u32]) {
         let positions = host_control::merge(POSITIONS.read());
         self.effect.set_params(&PedalDroneControls { positions });
-        if let Some(answer) = ANSWER.try_take() {
-            self.effect.answer(&answer);
-        }
 
         let mut frames = [Frame::default(); BLOCK_LENGTH];
         decode_block(input, &mut frames);
@@ -113,16 +88,8 @@ impl AudioProcessor for DroneChain {
             .iter()
             .fold(0.0f32, |m, f| m.max(f[0].abs()).max(f[1].abs()));
         let before = self.effect.state();
-        for frame in &mut frames {
-            *frame = self.effect.tick_deferred(*frame);
-        }
+        self.analysis.process(&mut self.effect, &mut frames);
         encode_block(&frames, output);
-
-        if let Some(job) = self.jobs.0.try_send() {
-            if self.effect.take_analysis(job) {
-                self.jobs.0.send_done();
-            }
-        }
 
         let state = self.effect.state();
         match (before, state) {
@@ -149,9 +116,7 @@ impl AudioProcessor for DroneChain {
 #[embassy_executor::task]
 pub async fn analysis_task(mut analyses: Analyses) {
     loop {
-        let answer = analyses.0.receive().await.run();
-        analyses.0.receive_done();
-        ANSWER.signal(answer);
+        analyses.run_next().await;
     }
 }
 

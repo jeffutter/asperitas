@@ -33,6 +33,8 @@ include!(concat!(env!("OUT_DIR"), "/asp_pro.inc")); // cfg provenance note, see 
 
 #[cfg(feature = "display")]
 mod display_load;
+#[cfg(feature = "drone")]
+mod drone_fx;
 mod dump;
 #[cfg(feature = "stim-excerpt")]
 mod excerpt_play;
@@ -130,7 +132,8 @@ pub(crate) fn emit_console(_body: &[u8]) {}
 /// `queue_generic.rs` evicts the furthest-out timer and wakes it early, so a blown budget shows up
 /// as a mistimed `CAPSTAT` rather than an error. Count a new timer against the six above, and a
 /// new *task* with a timer against the eight. The `display` feature adds two such tasks, the display
-/// (its retry delay) and its load's ticker, so that build holds three slots.
+/// (its retry delay) and its load's ticker, so that build holds three slots. The two tasks of the
+/// `drone` feature wait on channels only and take none.
 ///
 /// The audio task takes none of them: after `start_callback` is awaited there is nothing left to
 /// await, which is the requirement rather than an observation. A task that awaited between blocks
@@ -145,19 +148,19 @@ struct RigAudio {
     /// callback, because any stretch of it is as good as any other.
     frames_out: [Frame; BLOCK_LENGTH],
     playing: bool,
-    /// The `FX` generation last applied (see `fx_ctl::render`).
-    fx_seen: u32,
+    /// See `fx_ctl::render`.
+    fx: fx_ctl::FxState,
 }
 
 impl RigAudio {
-    fn new(generator: &'static mut ActiveGenerator, ring: Ring) -> Self {
+    fn new(generator: &'static mut ActiveGenerator, ring: Ring, fx: fx_ctl::FxState) -> Self {
         let playing = generator.one_shot_samples().is_none();
         Self {
             generator,
             producer: Producer::new(ring),
             frames_out: [Frame::default(); BLOCK_LENGTH],
             playing,
-            fx_seen: 0,
+            fx,
         }
     }
 }
@@ -186,7 +189,7 @@ impl AudioProcessor for RigAudio {
         // Render site, mirroring `src/bin/main.rs`: stimulus -> [processor slot] -> encode_block.
         // The processor slot is empty by design and is where a measured effect will hang.
         if self.playing {
-            fx_ctl::render(self.generator, &mut self.fx_seen, &mut self.frames_out);
+            fx_ctl::render(self.generator, &mut self.fx, &mut self.frames_out);
         }
         audio::encode_block(&self.frames_out, output);
         self.producer.finish(entry);
@@ -266,7 +269,13 @@ fn boot_halt() -> ! {
 // ---------------------------------------------------------------------------
 
 #[embassy_executor::main]
-async fn main(#[cfg_attr(not(feature = "display"), allow(unused_variables))] spawner: Spawner) {
+async fn main(
+    #[cfg_attr(
+        not(any(feature = "display", feature = "drone")),
+        allow(unused_variables)
+    )]
+    spawner: Spawner,
+) {
     // First, before anything clears `RCC_RSR`, so `CTL RSN` has an answer.
     asperitas_firmware::host_control::capture_reset_reason();
     // Claim the core peripherals BEFORE `hal::init`, so that whatever else in the stack wants
@@ -397,7 +406,17 @@ async fn main(#[cfg_attr(not(feature = "display"), allow(unused_variables))] spa
     //
     // Descriptors went out above because rendering them on the first SAI1 interrupt is what the
     // `emit_descriptors` comment rules out.
-    let audio_processor = RIG_AUDIO.init(RigAudio::new(generator, ring));
+    #[cfg(feature = "drone")]
+    let fx = {
+        let (callback, analyses) = asperitas_firmware::root_analysis::init();
+        spawner
+            .spawn(drone_fx::analysis_task(analyses).expect("failed to spawn root analysis task"));
+        spawner.spawn(drone_fx::report_task().expect("failed to spawn pad report task"));
+        fx_ctl::FxState::new(drone_fx::DroneFx::new(callback))
+    };
+    #[cfg(not(feature = "drone"))]
+    let fx = fx_ctl::FxState::new();
+    let audio_processor = RIG_AUDIO.init(RigAudio::new(generator, ring, fx));
     audio::start(interface, audio_processor).await;
 
     // Effective NVIC priorities, read back after the vector was unmasked. Lower numbers win on
@@ -436,7 +455,8 @@ async fn main(#[cfg_attr(not(feature = "display"), allow(unused_variables))] spa
 
     // Thread mode is left to what must not run at audio priority: the console drain, which is also
     // the reporting task that paces `STATUS`, the boot LED, `CAPSTAT`, the capture timeline with
-    // its dump, the excerpt installer, and under `display` the display with its load. None of them has a
+    // its dump, the excerpt installer, under `display` the display with its load, and under `drone` the root
+    // analysis with its report. None of them has a
     // deadline.
     //
     // The inbound reader is switched on here and only here, before `run()` is first polled: rig is

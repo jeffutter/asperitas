@@ -149,6 +149,18 @@ pub struct RootAnswer {
     event: u32,
 }
 
+impl RootAnswer {
+    /// The event it is for, as [`RootCapture::event`] numbers them.
+    pub fn event(&self) -> u32 {
+        self.event
+    }
+
+    /// Whether it came from the full window rather than the first, shorter one.
+    pub fn full_window(&self) -> bool {
+        self.due.len == CHORD_WINDOW
+    }
+}
+
 /// A window to analyse, and what else the answer depends on, as of the sample it fell due.
 #[derive(Clone, Copy, Debug)]
 struct Due {

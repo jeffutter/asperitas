@@ -37,8 +37,14 @@ log-defmt = ["asperitas-logging/log-defmt", "dep:defmt-rtt"]
 resonator = ["asperitas-dsp/pitch"]
 # Run the pedal drone in `main` with the Pod mapping (docs/reference/daisy-pod.md, "Drone mapping as
 # built") instead of the low-pass and gain patch. Additive and never in `default`, for the reasons given
-# on `resonator`, and not together with it. Build it with LAYOUT=bootloaded.
-drone = ["asperitas-dsp/pedal-drone", "asperitas-pod/pedal-drone"]
+# on `resonator`, and not together with it. Build it with LAYOUT=bootloaded. In `rig` it adds the
+# pedal drone to the effect stages (`CTL FX f=03`), next to the resonator: a feature because it costs
+# about 25 KB of RAM.
+drone = [
+    "asperitas-dsp/pedal-drone",
+    "asperitas-pod/pedal-drone",
+    "asperitas-stimulus/pedal-drone",
+]
 # The OLED driver and display task (docs/reference/display.md). Additive and never in `default`, so an
 # image with the display can be measured against the same image without it. The screens show the
 # resonator's controls, so `main` starts the display only when `resonator` is on too. In `rig` it is a

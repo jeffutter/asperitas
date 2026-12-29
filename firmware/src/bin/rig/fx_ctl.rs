@@ -4,7 +4,8 @@
 //! `CTL FX f=<2 hex> v=<4 hex>` selects the effect stage that follows the generator: f 00 bypass (the
 //! default), 01 the `asperitas_dsp::Asperitas` patch, the same filter-then-gain chain `main` runs, at
 //! its default knob positions (filter open, 0 dB), 02 the `asperitas_dsp::Resonator` bank at its
-//! default control positions. v is accepted for wire stability and ignored.
+//! default control positions, 03 the pedal drone (`asperitas_dsp::PedalDrone`) at its default controls,
+//! in builds with the feature `drone` only (see `drone_fx`). v is accepted for wire stability and ignored.
 //! Bypass touches no sample, so default captures are bit-exact with the bare generator. The
 //! effect runs after `take_block`, so EXCPLAY's CRC still describes the raw stored samples.
 //! The pass is held until the capture's first callback, which is `ARM_DELAY_MS` after audio starts,
@@ -14,7 +15,8 @@
 //! `CTL SET k=<2 hex> v=<4 hex>` / `CTL REL k=<2 hex>` override a knob of the selected stage: patch
 //! knob 0 (filter cutoff) or 1 (output gain); resonator knobs 0 to 12 in `ResonatorControls` order (root, structure, damping, spread,
 //! excitation preset, follower depth, walk depth, follower attack, follower release, walk rate,
-//! root source, root offset semitones, root offset cents), through `host_control`'s override table, the one the shipped firmware uses. Unlike `FX` it is accepted while a capture is armed, so `asperitas-rig`'s override sweep
+//! root source, root offset semitones, root offset cents); pedal drone knobs 0 to 6 in
+//! `PEDAL_DRONE_PARAMS` order (level, cutoff, resonance, the pedal, swell, fade, detune), through `host_control`'s override table, the one the shipped firmware uses. Unlike `FX` it is accepted while a capture is armed, so `asperitas-rig`'s override sweep
 //! moves the effect mid-capture. Each callback merges the overrides over the patch's default knob
 //! positions (the "pot reading") and calls `ReplayFx::set_knobs`, which acts only when the merged
 //! positions changed; the override therefore enters UPSTREAM of the effect's smoothing, exactly where
@@ -23,7 +25,7 @@
 //!
 //! Feature `unsmoothed-params` builds the effect without smoothing (`ReplayFx::new_unsmoothed`): the
 //! parameters step on the next sample. Deliberately click-prone, for proving the discontinuity
-//! detector sees steps; the default build keeps the shipped smoothing.
+//! detector sees steps; the default build keeps the shipped smoothing. The pedal drone always smooths.
 //!
 //! Callback cost: when nothing changes, one critical section around a two-element copy plus a
 //! compare, a few tens of cycles. While a value moves, one `set_controls` per block re-derives the
@@ -53,20 +55,49 @@ pub fn select_fx(code: u8, value: u16) -> bool {
     true
 }
 
+/// What the callback keeps between blocks to serve this module.
+pub struct FxState {
+    /// The generation last applied.
+    seen: u32,
+    #[cfg(feature = "drone")]
+    drone: crate::drone_fx::DroneFx,
+}
+
+impl FxState {
+    pub fn new(#[cfg(feature = "drone")] drone: crate::drone_fx::DroneFx) -> Self {
+        Self {
+            seen: 0,
+            #[cfg(feature = "drone")]
+            drone,
+        }
+    }
+}
+
 /// Render one block: the generator, then the effect, applying a pending `FX` first.
 ///
-/// `fx_seen` is the generation this stage last applied. The callback's cost beyond the bare
+/// The callback's cost beyond the bare
 /// generator is one relaxed atomic load in bypass; with the patch selected it adds 32 effect
 /// ticks per block. No await, no flash access, no allocation; the
 /// critical sections are a handful of cycles and only run when a request is pending or an
 /// effect is selected.
-pub fn render<G: Processor>(chain: &mut FxChain<G>, fx_seen: &mut u32, block: &mut [Frame]) {
+pub fn render<G: Processor>(chain: &mut FxChain<G>, state: &mut FxState, block: &mut [Frame]) {
     let generation = FX_GENERATION.load(Ordering::Acquire);
-    if generation != *fx_seen {
-        *fx_seen = generation;
+    if generation != state.seen {
+        state.seen = generation;
         let (code, value) = cortex_m::interrupt::free(|cs| FX_REQUEST.borrow(cs).get());
         chain.select(code, value);
+        #[cfg(feature = "drone")]
+        state.drone.discard();
     }
     // Upstream of smoothing, as `main` does.
-    chain.process_block_with(block, asperitas_firmware::host_control::merge_in_place);
+    let merge = asperitas_firmware::host_control::merge_in_place;
+    #[cfg(not(feature = "drone"))]
+    chain.process_block_with(block, merge);
+    #[cfg(feature = "drone")]
+    {
+        chain.process_block_with_drone(block, merge, |drone, frames| {
+            state.drone.process(drone, frames)
+        });
+        state.drone.end_block();
+    }
 }

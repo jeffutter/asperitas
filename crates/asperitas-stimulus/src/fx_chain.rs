@@ -2,7 +2,8 @@
 //!
 //! The rig plays one generator per build and runs the same stage after whichever it is: sine,
 //! sweep, pulse or the excerpt replay. The stage is bypass, the [`Asperitas`](asperitas_dsp::Asperitas)
-//! patch `main` runs, or the resonator with modulation and a tracked root. This is that pairing as a plain host-testable unit, so the bypass-identity
+//! patch `main` runs, the resonator with modulation and a tracked root, or the pedal drone (cargo
+//! feature `pedal-drone`). This is that pairing as a plain host-testable unit, so the bypass-identity
 //! guarantee and the knob behaviour are pinned without a board. Order is fixed: generator first,
 //! stage second, and the capture (the codec input) never enters here.
 //!
@@ -18,6 +19,8 @@
 
 use crate::replay_fx::{FxKind, ReplayFx, MAX_KNOBS};
 use crate::stimulus::Stimulus;
+#[cfg(feature = "pedal-drone")]
+use asperitas_dsp::pedal_drone::PedalDrone;
 use asperitas_dsp::processor::{Frame, Processor};
 
 /// Generator `G` followed by the replay stage.
@@ -78,13 +81,35 @@ impl<G: Processor> FxChain<G> {
     /// ones actually applied; the rig passes its live override merge here. It runs only when a
     /// stage is selected, so bypass stays free of it.
     pub fn process_block_with(&mut self, block: &mut [Frame], knobs: impl FnOnce(&mut [f32])) {
+        self.render(block, knobs, |fx, block| fx.process(block));
+    }
+
+    /// As [`process_block_with`](Self::process_block_with), with `drone` running the pedal drone
+    /// when that is the stage: see [`ReplayFx::process_with`].
+    #[cfg(feature = "pedal-drone")]
+    pub fn process_block_with_drone(
+        &mut self,
+        block: &mut [Frame],
+        knobs: impl FnOnce(&mut [f32]),
+        drone: impl FnOnce(&mut PedalDrone, &mut [Frame]),
+    ) {
+        self.render(block, knobs, |fx, block| fx.process_with(block, drone));
+    }
+
+    #[inline]
+    fn render(
+        &mut self,
+        block: &mut [Frame],
+        knobs: impl FnOnce(&mut [f32]),
+        stage: impl FnOnce(&mut ReplayFx, &mut [Frame]),
+    ) {
         self.gen.process_block(block);
         if self.fx.kind() != FxKind::Bypass {
             let mut applied = self.base;
             knobs(&mut applied);
             // Upstream of smoothing; a no-op when the values are unchanged.
             self.fx.set_knobs(applied);
-            self.fx.process(block);
+            stage(&mut self.fx, block);
         }
     }
 }
@@ -231,8 +256,10 @@ mod tests {
         assert!(core::str::from_utf8(&a[..n])
             .unwrap()
             .ends_with(" fx=resonator"));
-        assert!(!c.select(3, 0));
+        assert!(!c.select(4, 0));
         assert_eq!(c.kind(), FxKind::Resonator);
+        // The pedal drone is there only with its feature.
+        assert_eq!(c.select(3, 0), cfg!(feature = "pedal-drone"));
     }
 
     #[test]

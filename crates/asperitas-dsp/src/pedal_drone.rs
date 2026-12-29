@@ -106,6 +106,8 @@ fn mono(frame: Frame) -> f32 {
 pub struct PedalDrone {
     capture: RootCapture,
     drone: Drone,
+    /// The controls `params` was derived from.
+    controls: PedalDroneControls,
     params: DroneParams,
     /// The last captured root, which a fade still sounds on.
     root_hz: f32,
@@ -134,6 +136,7 @@ impl PedalDrone {
                     ..params.clone()
                 },
             ),
+            controls: controls.clone(),
             params,
             state: PedalState::Up,
         };
@@ -233,8 +236,13 @@ impl Processor for PedalDrone {
         }
     }
 
-    /// Set the controls. The pedal takes effect at the next sample.
+    /// Set the controls. The pedal takes effect at the next sample. Controls equal to the ones in
+    /// force do nothing, so it is cheap to call every block.
     fn set_params(&mut self, controls: &PedalDroneControls) {
+        if *controls == self.controls {
+            return;
+        }
+        self.controls = controls.clone();
         self.params = controls.drone_params();
         self.update_drone();
     }
@@ -723,6 +731,27 @@ mod tests {
         stage.reset();
         assert_eq!(stage.tick([0.25; 2]), [0.25; 2]);
         assert_eq!(stage.state(), PedalState::Silent);
+    }
+
+    #[test]
+    fn controls_set_again_every_block_change_nothing() {
+        let x = play(1.4, &[(0.1, A, 1.0), (0.5, C_MAJOR, 1.0)]);
+        let render = |again: bool| {
+            let mut stage = PedalDrone::new(FS, &controls(false));
+            let mut y = x.clone();
+            for (b, frames) in y.chunks_mut(BLOCK).enumerate() {
+                let down = (block(0.3)..block(0.9)).contains(&b) || b >= block(1.1);
+                let moved = [0.3, 0.9, 1.1].iter().any(|s| b == block(*s));
+                if again || moved {
+                    stage.set_params(&controls(down));
+                }
+                stage.process_block(frames);
+            }
+            y
+        };
+        let once = render(false);
+        assert_ne!(once, x);
+        assert_eq!(render(true), once);
     }
 
     #[test]

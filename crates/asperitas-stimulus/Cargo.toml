@@ -10,7 +10,10 @@ edition = "2021"
 # `asperitas-wire` supplies the bounded description writer; it is `no_std` and allocation-free.
 [features]
 default = []
-std = ["asperitas-dsp/std"]
+std = ["asperitas-dsp/std", "pedal-drone"]
+# The pedal drone as a stage (effect code 3). Off by default: it adds about 15 KB to the stage, which
+# the rig images without it must not carry.
+pedal-drone = ["asperitas-dsp/pedal-drone"]
 
 [dependencies]
 asperitas-dsp = { path = "../asperitas-dsp", features = ["pitch"] }

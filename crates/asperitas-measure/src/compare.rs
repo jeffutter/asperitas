@@ -3,7 +3,7 @@
 //! The rig replays an installed QSPI excerpt through the DAC; the loopback returns it through the
 //! ADC. The reference is the same excerpt PCM run through the processor the capture was taken
 //! with ([`FxSetting`], the `CTL FX` selection and any `CTL SET` knob overrides: bypass, the
-//! `Asperitas` patch, or the resonator with modulation and a tracked root), using the code and the
+//! `Asperitas` patch, the resonator with modulation and a tracked root, or the pedal drone), using the code and the
 //! int16-to-float convention `asperitas-cli process` uses. Bypass (the default, and what the device
 //! does unless told otherwise) is identity.
 //!
@@ -11,6 +11,13 @@
 //! audibly: the stage starts at its default knobs on the first sample of the excerpt and smooths
 //! towards the overrides, and every override arrives as a 16-bit wire level. A long ring turns a
 //! one-step pitch difference into a large phase difference.
+//!
+//! The pedal drone's reference is driven the same way, but for the pedal: the pad's oscillators start
+//! at the same phase on every press from silence, so a pad that starts a millisecond off is a
+//! different signal. On the device it starts when the root analysis is done, which the script cannot
+//! say. So the reference takes the block of each start and release from the capture's `DRONEPAD`
+//! records, and a pad on another root than the device's is reported as such
+//! ([`CompareError::RootMismatch`]) and not as a residual.
 //!
 //! Because the reference already contains the commanded processing, the fitted loop gain stays
 //! comparable to [`thresholds::LOOP_GAIN_DB`] at every setting: a capture processed with a
@@ -28,11 +35,13 @@ use std::fmt;
 
 use asperitas_dsp::asperitas::BLOCK_FRAMES;
 use asperitas_dsp::automation::{Automation, ControlSurface};
+use asperitas_dsp::pedal_drone::{PedalDroneControls, PedalState, PEDAL_DRONE_PARAMS};
 use asperitas_dsp::resonator_controls::ResonatorControls;
 use asperitas_host::excerpt::{parse_wav, WavError};
 use asperitas_host::session::Sidecar;
 use asperitas_stimulus::replay_fx::{FxKind, ReplayFx, MAX_KNOBS};
 use asperitas_wire::capture::SAMPLE_RATE_HZ;
+use asperitas_wire::console::{DronePad, PadChange};
 use asperitas_wire::control::{level_to_wire, wire_to_level};
 use asperitas_wire::frame::crc16_ccitt;
 use serde::{Serialize, Serializer};
@@ -44,7 +53,7 @@ use crate::thresholds;
 /// The effect stage of the replay, as `CTL FX f=<code>` and any `CTL SET` overrides carry it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct FxSetting {
-    /// Wire code: 0 bypass, 1 patch, 2 resonator ([`FxKind::from_code`]).
+    /// Wire code: 0 bypass, 1 patch, 2 resonator, 3 pedal drone ([`FxKind::from_code`]).
     pub code: u8,
     /// Wire values (`0..=0xFFFF` spanning the normalised knob `0.0..=1.0`) of the knobs the host
     /// overrode, indexed by knob id of the selected stage; `None` leaves the knob at its default.
@@ -104,12 +113,24 @@ impl FxSetting {
 pub enum Script {
     Patch(Automation),
     Resonator(Automation<ResonatorControls>),
-    /// A resonator script as one session delivered it: see [`Script::as_received`].
+    PedalDrone(Automation<PedalDroneControls>),
+    /// A resonator or pedal drone script as one session delivered it: see [`Script::as_received`].
     Received {
+        kind: FxKind,
         start: [f32; MAX_KNOBS],
         /// `(frame, knob, position)` in frame order.
         changes: Vec<(u64, usize, f32)>,
+        /// The pads the device started.
+        pads: Vec<DronePad>,
     },
+}
+
+/// The pedal's knob id on the drone.
+fn gate_knob() -> usize {
+    PEDAL_DRONE_PARAMS
+        .iter()
+        .position(|p| p.name == "gate")
+        .expect("the drone has a pedal")
 }
 
 impl Script {
@@ -120,6 +141,9 @@ impl Script {
             Some(FxKind::Resonator) => {
                 Automation::parse_for(text, sample_rate).map(Script::Resonator)
             }
+            Some(FxKind::PedalDrone) => {
+                Automation::parse_for(text, sample_rate).map(Script::PedalDrone)
+            }
             _ => Err(format!("effect code {code} has no knobs to script")),
         }
     }
@@ -129,12 +153,23 @@ impl Script {
     /// before arming and then [`Automation::device_schedule`], a few milliseconds late and with
     /// jitter, which a resonator's long ring turns into a failed alignment. A patch script is
     /// returned unchanged: the patch smooths the difference away.
-    pub fn as_received(self, side: &Sidecar, set_t_ms: &[u32]) -> Result<Script, String> {
-        let Script::Resonator(script) = self else {
-            return Ok(self);
+    ///
+    /// The drone's pedal follows `pads` instead, the capture's `DRONEPAD` records: down from the
+    /// block a pad started in, up from the block it was released in. A press that never sounded is
+    /// left out, and so is the wait of one that did.
+    pub fn as_received(
+        self,
+        side: &Sidecar,
+        set_t_ms: &[u32],
+        pads: &[DronePad],
+    ) -> Result<Script, String> {
+        let schedule = match &self {
+            Script::Resonator(script) => script.device_schedule(),
+            Script::PedalDrone(script) => script.device_schedule(),
+            Script::Patch(_) | Script::Received { .. } => return Ok(self),
         };
-        let knob_count = FxKind::Resonator.knob_count();
-        let schedule = script.device_schedule();
+        let kind = self.kind();
+        let knob_count = kind.knob_count();
         if set_t_ms.len() != knob_count + schedule.len() {
             return Err(format!(
                 "the capture holds {} CTLR OK SET replies, the script sends {}",
@@ -143,7 +178,7 @@ impl Script {
             ));
         }
         let frames_per_ms = u64::from(SAMPLE_RATE_HZ / 1000);
-        let changes = schedule
+        let mut changes = schedule
             .iter()
             .zip(&set_t_ms[knob_count..])
             .map(|(&(_, knob, position), &t)| {
@@ -152,17 +187,47 @@ impl Script {
                     .ok_or("the sidecar has no arm_t_ms to time the SETs against")?;
                 Ok((ms * frames_per_ms, knob, position))
             })
-            .collect::<Result<_, String>>()?;
+            .collect::<Result<Vec<_>, String>>()?;
+        let mut start = self.knobs_at(0);
+        let mut sounding = Vec::new();
+        if kind == FxKind::PedalDrone {
+            let gate = gate_knob();
+            let presses = start[gate] >= 0.5 || changes.iter().any(|c| c.1 == gate && c.2 >= 0.5);
+            if presses && pads.is_empty() {
+                return Err(
+                    "the script presses the pedal, but the capture holds no DRONEPAD".into(),
+                );
+            }
+            start[gate] = 0.0;
+            changes.retain(|c| c.1 != gate);
+            for pad in pads {
+                let position = match pad.did {
+                    PadChange::Sounding => 1.0,
+                    PadChange::Up => 0.0,
+                    PadChange::Waiting | PadChange::Silent => continue,
+                };
+                let frame = u64::from(pad.block) * BLOCK_FRAMES as u64;
+                changes.push((frame, gate, position));
+                if pad.did == PadChange::Sounding {
+                    sounding.push(*pad);
+                }
+            }
+            changes.sort_by_key(|c| c.0);
+        }
         Ok(Script::Received {
-            start: Script::Resonator(script).knobs_at(0),
+            kind,
+            start,
             changes,
+            pads: sounding,
         })
     }
 
     fn kind(&self) -> FxKind {
         match self {
             Script::Patch(_) => FxKind::Patch,
-            Script::Resonator(_) | Script::Received { .. } => FxKind::Resonator,
+            Script::Resonator(_) => FxKind::Resonator,
+            Script::PedalDrone(_) => FxKind::PedalDrone,
+            Script::Received { kind, .. } => *kind,
         }
     }
 
@@ -175,7 +240,8 @@ impl Script {
         match self {
             Script::Patch(a) => fill(a.controls_at(frame), self.kind()),
             Script::Resonator(a) => fill(a.controls_at(frame), self.kind()),
-            Script::Received { start, changes } => {
+            Script::PedalDrone(a) => fill(a.controls_at(frame), self.kind()),
+            Script::Received { start, changes, .. } => {
                 let mut out = *start;
                 for &(_, knob, position) in changes.iter().take_while(|c| c.0 <= frame) {
                     out[knob] = position;
@@ -247,12 +313,22 @@ impl Reference {
         let knobs_at =
             |frame: u64| script.map_or_else(|| fx.knob_positions(), |s| s.knobs_at(frame));
         let mut replay = ReplayFx::new();
-        if kind == FxKind::Resonator {
+        let mut pads = match script {
+            Some(Script::Received { pads, .. }) => pads.as_slice(),
+            _ => &[],
+        };
+        if matches!(kind, FxKind::Resonator | FxKind::PedalDrone) {
             // As the rig callback: selected at the defaults, overridden block by block.
             replay.select(kind, kind.default_knobs());
             for (block, chunk) in frames.chunks_mut(BLOCK_FRAMES).enumerate() {
                 replay.set_knobs(over_the_wire(knobs_at((block * BLOCK_FRAMES) as u64)));
                 replay.process(chunk);
+                if let Some((pad, rest)) = pads.split_first() {
+                    if pad.block as usize == block {
+                        check_root(pad, replay.pedal_drone().state())?;
+                        pads = rest;
+                    }
+                }
             }
         } else {
             replay.select(kind, knobs_at(0));
@@ -269,9 +345,32 @@ impl Reference {
     }
 }
 
+/// Whether the reference's pad took the root the device's did, to a cent.
+fn check_root(pad: &DronePad, state: PedalState) -> Result<(), CompareError> {
+    let device_hz = f64::from(pad.root_mhz) / 1000.0;
+    let reference_hz = match state {
+        PedalState::Sounding(root) => Some(f64::from(root.hz)),
+        _ => None,
+    };
+    if reference_hz.is_some_and(|hz| (1200.0 * (hz / device_hz).log2()).abs() < 1.0) {
+        return Ok(());
+    }
+    Err(CompareError::RootMismatch {
+        block: pad.block,
+        device_hz,
+        reference_hz,
+    })
+}
+
 #[derive(Debug)]
 pub enum CompareError {
     Wav(WavError),
+    /// The device's pad took another root than the reference's, which had none if `None`.
+    RootMismatch {
+        block: u32,
+        device_hz: f64,
+        reference_hz: Option<f64>,
+    },
     /// The `CTL FX` code names no effect.
     UnknownFx(u8),
     /// The reference is shorter than one alignment window.
@@ -293,6 +392,20 @@ impl fmt::Display for CompareError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             CompareError::Wav(e) => write!(f, "excerpt WAV rejected: {e:?}"),
+            CompareError::RootMismatch {
+                block,
+                device_hz,
+                reference_hz,
+            } => {
+                write!(
+                    f,
+                    "the pad of block {block} is on {device_hz:.2} Hz, the reference's "
+                )?;
+                match reference_hz {
+                    Some(hz) => write!(f, "on {hz:.2} Hz"),
+                    None => write!(f, "did not sound"),
+                }
+            }
             CompareError::UnknownFx(c) => write!(f, "unknown effect code {c}"),
             CompareError::ReferenceTooShort { have, need } => {
                 write!(f, "reference has {have} samples, need at least {need}")
@@ -801,12 +914,156 @@ mod tests {
         let mut times = vec![900; FxKind::Resonator.knob_count()];
         times.extend(a.device_schedule().iter().map(|e| 1007 + (e.0 / 48) as u32));
         let script = Script::parse(2, text, 48_000).unwrap();
-        assert!(script.clone().as_received(&side, &times[1..]).is_err());
-        let received = script.as_received(&side, &times).unwrap();
+        assert!(script.clone().as_received(&side, &times[1..], &[]).is_err());
+        let received = script.as_received(&side, &times, &[]).unwrap();
         let raw = std::fs::read(root(&format!("audio/instruments/{MAND_SOFT}.wav"))).unwrap();
         let r = Reference::from_excerpt_wav_automated(&raw, FxSetting::from_code(2), &received)
             .unwrap();
         compare(&taken, &r).unwrap().check().unwrap();
+    }
+
+    /// What the board returns for a pedal drone session, and the `DRONEPAD` records it sends: the
+    /// stage as the rig drives it, with each root analysis answered `late` blocks after it was
+    /// taken, and every scheduled `SET` landing `late_ms` after its time.
+    fn synth_drone(clip: &[u8], text: &str, late: usize, late_ms: u64) -> (Capture, Vec<DronePad>) {
+        use asperitas_dsp::{PedalDrone, RootAnswer, RootJob, RootSource};
+        use asperitas_wire::console::PadRoot;
+
+        let a = Automation::<PedalDroneControls>::parse_for(text, 48_000).unwrap();
+        let mut frames: Vec<[f32; 2]> = parse_wav(clip)
+            .unwrap()
+            .chunks_exact(2)
+            .map(|b| [asperitas_dsp::pcm::i16_to_f32(i16::from_le_bytes([b[0], b[1]])); 2])
+            .collect();
+        let mut knobs = over_the_wire(Script::PedalDrone(a.clone()).knobs_at(0));
+        let schedule = a.device_schedule();
+        let mut next = 0;
+        let mut stage = ReplayFx::new();
+        stage.select(FxKind::PedalDrone, FxKind::PedalDrone.default_knobs());
+        let mut job = RootJob::empty();
+        let mut in_flight: Option<(usize, RootAnswer)> = None;
+        let mut pads = Vec::new();
+        for (block, chunk) in frames.chunks_mut(BLOCK_FRAMES).enumerate() {
+            let frame = (block * BLOCK_FRAMES) as u64;
+            while next < schedule.len() && schedule[next].0 + late_ms * 48 <= frame {
+                knobs[schedule[next].1] = schedule[next].2;
+                next += 1;
+            }
+            stage.set_knobs(over_the_wire(knobs));
+            let before = stage.pedal_drone().state();
+            stage.process_with(chunk, |drone: &mut PedalDrone, frames| {
+                if let Some((_, answer)) = in_flight.take_if(|(due, _)| *due <= block) {
+                    drone.answer(&answer);
+                }
+                frames.iter_mut().for_each(|f| *f = drone.tick_deferred(*f));
+                if in_flight.is_none() && drone.take_analysis(&mut job) {
+                    in_flight = Some((block + 1 + late, job.run()));
+                }
+            });
+            let pad = |did, event, hz: f32, from| DronePad {
+                did,
+                block: block as u32,
+                event,
+                root_mhz: (hz * 1000.0).round() as u32,
+                from,
+            };
+            match (before, stage.pedal_drone().state()) {
+                (PedalState::Sounding(_), PedalState::Sounding(_)) => {}
+                (_, PedalState::Sounding(root)) => pads.push(pad(
+                    PadChange::Sounding,
+                    root.event,
+                    root.hz,
+                    match root.source {
+                        RootSource::Note => PadRoot::Note,
+                        RootSource::Chord => PadRoot::Chord,
+                    },
+                )),
+                (PedalState::Up, PedalState::Waiting { event }) => {
+                    pads.push(pad(PadChange::Waiting, event, 0.0, PadRoot::Nothing));
+                }
+                (PedalState::Up, PedalState::Up) => {}
+                (_, PedalState::Up) => pads.push(pad(PadChange::Up, 0, 0.0, PadRoot::Nothing)),
+                _ => {}
+            }
+        }
+        let gain = 10f64.powf(thresholds::LOOP_GAIN_DB / 20.0);
+        let mut c = replay();
+        c.samples.fill(0);
+        // The pad is low enough for the loop's AC coupling to shift it.
+        let left: Vec<f32> = frames.iter().map(|f| f[0]).collect();
+        for (s, v) in c.samples[81..].iter_mut().zip(loop_highpass(&left)) {
+            *s = (f64::from(v) * gain * FULL_SCALE)
+                .round()
+                .clamp(-FULL_SCALE, FULL_SCALE - 1.0) as i16;
+        }
+        (c, pads)
+    }
+
+    /// `text` as [`synth_drone`] delivered it with SETs `late_ms` late.
+    fn received_drone(text: &str, late_ms: u64, pads: &[DronePad]) -> Result<Script, String> {
+        let side = Sidecar::parse(
+            "asperitas-session v1\nfx_f=3\nfx_v=0\nmode=automation\nfrom=0\nto=0\nduration_s=3\n\
+             start_after_arm_s=0\nsnaps=\nsnap_level=0\nautomation=0 root_hz=440\nautomation_crc32=03d657e9\narm_t_ms=1000\n",
+        )
+        .unwrap();
+        let a = Automation::<PedalDroneControls>::parse_for(text, 48_000).unwrap();
+        let mut times = vec![900; FxKind::PedalDrone.knob_count()];
+        times.extend(
+            a.device_schedule()
+                .iter()
+                .map(|e| 1000 + late_ms as u32 + (e.0 / 48) as u32),
+        );
+        Script::parse(3, text, 48_000)
+            .unwrap()
+            .as_received(&side, &times, pads)
+    }
+
+    #[test]
+    fn a_drone_capture_is_judged_at_the_blocks_the_device_reported() {
+        let raw = std::fs::read(root(&format!("audio/instruments/{MAND_SOFT}.wav"))).unwrap();
+        let judge = |taken: &Capture, script: &Script| {
+            let fx = FxSetting::from_code(3);
+            let r = Reference::from_excerpt_wav_automated(&raw, fx, script)?;
+            compare(taken, &r).and_then(|c| c.check())
+        };
+        for (text, waits) in [
+            // Long after the onset, and released.
+            (
+                "0 swell_ms=300 fade_ms=300\n1.5 gate=1\n2.6 gate=0\n",
+                false,
+            ),
+            // Right after it, so the press waits for the root, with the filter moving.
+            ("0 swell_ms=300\n0.05 gate=1\n1 cutoff_hz=600\n", true),
+        ] {
+            let (taken, pads) = synth_drone(&raw, text, 20, 6);
+            assert_eq!(pads[0].did == PadChange::Waiting, waits, "{pads:?}");
+            assert!(pads.iter().any(|p| p.did == PadChange::Sounding));
+            let script = received_drone(text, 6, &pads).unwrap();
+            judge(&taken, &script).unwrap_or_else(|e| panic!("{text:?}: {e}"));
+
+            // A pad that starts two blocks from where it did is another signal.
+            let mut moved = pads.clone();
+            for pad in moved.iter_mut().filter(|p| p.did == PadChange::Sounding) {
+                pad.block += 2;
+            }
+            let script = received_drone(text, 6, &moved).unwrap();
+            assert!(judge(&taken, &script).is_err(), "{text:?} two blocks late");
+
+            // And so is no pad, or the script on its own clock.
+            let dry = Script::parse(3, "0 gate=0\n", 48_000).unwrap();
+            assert!(judge(&taken, &dry).is_err());
+
+            // Another root is named.
+            let mut other = pads.clone();
+            for pad in &mut other {
+                pad.root_mhz = pad.root_mhz * 9 / 8;
+            }
+            let script = received_drone(text, 6, &other).unwrap();
+            let e = judge(&taken, &script).unwrap_err();
+            assert!(matches!(e, CompareError::RootMismatch { .. }), "{e}");
+
+            assert!(received_drone(text, 6, &[]).is_err(), "lost records");
+        }
     }
 
     /// Low-pitched material: the loop's AC coupling is most of what a capture of it differs by.

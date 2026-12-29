@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use asperitas_dsp::asperitas::Controls;
 use asperitas_dsp::automation::{Automation, ControlSurface};
+use asperitas_dsp::pedal_drone::PedalDroneControls;
 use asperitas_dsp::resonator_controls::ResonatorControls;
 use asperitas_host::session::{sidecar_path, Mode, Sidecar};
 use asperitas_wire::console::is_boot;
@@ -31,7 +32,7 @@ use ruzstd::encoding::{compress_to_vec, CompressionLevel};
 
 use crate::cli::Outcome;
 use crate::control::{frame_command, level_to_wire, schedule, ControlError};
-use crate::knob::FX_RESONATOR;
+use crate::knob::{FX_PEDAL_DRONE, FX_RESONATOR};
 
 /// Sample rate the automation clock counts frames at: the device's.
 pub const DEVICE_SAMPLE_RATE: u32 = 48_000;
@@ -82,7 +83,7 @@ pub enum Motion {
 /// What a session asks the device to do.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionPlan {
-    /// Effect selection (`00` bypass, `01` patch, `02` resonator).
+    /// Effect selection (`00` bypass, `01` patch, `02` resonator, `03` pedal drone).
     pub fx_f: u8,
     /// Value sent with the effect selection.
     pub fx_v: u16,
@@ -120,11 +121,7 @@ impl SessionPlan {
                     "an automation names its own knobs; --knob does not apply".into(),
                 ));
             }
-            return if self.fx_f == FX_RESONATOR {
-                automation_timeline::<ResonatorControls>(text)
-            } else {
-                automation_timeline::<Controls>(text)
-            };
+            return Ok(expand_automation(self.fx_f, text)?.0);
         }
         let knob = self.knob.ok_or_else(|| {
             ControlError::Usage("--knob is required for sweep, soak and hold".into())
@@ -211,11 +208,7 @@ impl SessionPlan {
             Motion::Automation { text } => {
                 // A script that does not parse never reaches a sidecar: `timeline` refuses it
                 // before the session starts.
-                let end = if self.fx_f == FX_RESONATOR {
-                    last_update_frame::<ResonatorControls>(text)
-                } else {
-                    last_update_frame::<Controls>(text)
-                };
+                let end = expand_automation(self.fx_f, text).map_or(0, |(_, end)| end);
                 (
                     Mode::Automation,
                     0.0,
@@ -248,19 +241,21 @@ impl SessionPlan {
     }
 }
 
-/// The frame of the script's last device update; 0 for an empty or unparsable script.
-fn last_update_frame<C: ControlSurface>(text: &str) -> u64 {
-    Automation::<C>::parse_for(text, DEVICE_SAMPLE_RATE)
-        .ok()
-        .and_then(|a| a.device_schedule().last().map(|e| e.0))
-        .unwrap_or(0)
+/// Expand an automation script for the control surface of effect `fx_f`: the timeline, and the frame
+/// of the script's last device update (0 when it has none).
+fn expand_automation(fx_f: u8, text: &str) -> Result<(Timeline, u64), ControlError> {
+    match fx_f {
+        FX_RESONATOR => automation_timeline::<ResonatorControls>(text),
+        FX_PEDAL_DRONE => automation_timeline::<PedalDroneControls>(text),
+        _ => automation_timeline::<Controls>(text),
+    }
 }
 
-/// Expand an automation script for control surface `C`. Every knob is overridden at its starting value before the capture
+/// [`expand_automation`] for control surface `C`. Every knob is overridden at its starting value before the capture
 /// arms, then each update of [`Automation::device_schedule`] goes out at its frame's time. The
 /// wire carries a level in `0..=1`, so each knob position goes through the same
 /// `level_to_wire` the other motions use; a position outside it is refused, never clamped.
-fn automation_timeline<C: ControlSurface>(text: &str) -> Result<Timeline, ControlError> {
+fn automation_timeline<C: ControlSurface>(text: &str) -> Result<(Timeline, u64), ControlError> {
     let automation = Automation::<C>::parse_for(text, DEVICE_SAMPLE_RATE)
         .map_err(|e| ControlError::Usage(format!("automation: {e}")))?;
     let at = |frame: u64| Duration::from_secs_f64(frame as f64 / f64::from(DEVICE_SAMPLE_RATE));
@@ -274,17 +269,20 @@ fn automation_timeline<C: ControlSurface>(text: &str) -> Result<Timeline, Contro
         .map(|(k, &p)| Ok((k as u8, wire(p)?)))
         .collect::<Result<Vec<_>, ControlError>>()?;
     let mut timed = Vec::new();
+    let mut end = 0;
     for (frame, knob, position) in automation.device_schedule() {
+        end = frame;
         timed.push((at(frame), knob as u8, wire(position)?));
     }
     // The render holds each knob at its last value to the end of the clip, so the board does too:
     // the release waits for the end of the dump, as for a hold.
-    Ok(Timeline {
+    let timeline = Timeline {
         pre,
         timed,
         knobs,
         release_at: None,
-    })
+    };
+    Ok((timeline, end))
 }
 
 /// Time limits of a session.
@@ -1418,7 +1416,8 @@ mod tests {
     }
 
     fn wire_of_resonator(key: &str, value: f32) -> (u8, u16) {
-        let (id, level) = crate::knob::real_to_level(key, f64::from(value)).unwrap();
+        let (id, level) =
+            crate::knob::real_to_level(key, f64::from(value), Some(FX_RESONATOR)).unwrap();
         (id, level_to_wire(level).unwrap())
     }
 
@@ -1481,6 +1480,43 @@ mod tests {
         let side = resonator_plan("0 damping=0.1\n0.1 step damping=0.9\n").sidecar(None, None);
         assert_eq!(side.fx_f, FX_RESONATOR);
         assert!((side.duration_s - 0.1).abs() < 1e-9, "{}", side.duration_s);
+    }
+
+    fn drone_plan(text: &str) -> SessionPlan {
+        SessionPlan {
+            fx_f: FX_PEDAL_DRONE,
+            ..automation_plan(text)
+        }
+    }
+
+    #[test]
+    fn a_press_script_sets_all_seven_drone_knobs_and_moves_the_pedal_once_per_edge() {
+        let plan = drone_plan("0 swell_ms=300\n1.5 gate=1\n2.6 gate=0\n");
+        let t = plan.timeline().unwrap();
+        assert_eq!(t.knobs, (0..7).collect::<Vec<u8>>());
+        assert_eq!(t.pre.iter().map(|p| p.0).collect::<Vec<_>>(), t.knobs);
+        assert_eq!(t.pre[3], (3, 0), "the pedal starts up");
+        let swell = crate::knob::real_to_level("swell_ms", 300.0, Some(FX_PEDAL_DRONE)).unwrap();
+        assert_eq!(t.pre[4], (4, level_to_wire(swell.1).unwrap()));
+        let s = Duration::from_secs_f64;
+        assert_eq!(t.timed, [(s(1.5), 3, u16::MAX), (s(2.6), 3, 0)]);
+        assert_eq!(t.release_at, None);
+        let side = plan.sidecar(None, None);
+        assert_eq!(side.fx_f, 3);
+        assert!((side.duration_s - 2.6).abs() < 1e-9, "{}", side.duration_s);
+    }
+
+    #[test]
+    fn drone_automation_refuses_other_keys_and_a_ramped_pedal() {
+        for (text, key) in [
+            ("0 gain_db=0\n", "gain_db"),
+            ("0 root_hz=110\n", "root_hz"),
+            ("0 gate=0\n1 ramp gate=1\n", "gate"),
+        ] {
+            let e = drone_plan(text).timeline().unwrap_err().to_string();
+            assert!(e.contains(key), "{text:?}: {e}");
+        }
+        assert!(drone_plan("0 cutoff_hz=800\n").timeline().is_ok());
     }
 
     #[test]

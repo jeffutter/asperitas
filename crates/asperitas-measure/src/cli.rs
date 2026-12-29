@@ -43,7 +43,7 @@ use std::path::Path;
 
 use asperitas_host::outcome::Outcome;
 use asperitas_host::session::{sidecar_path, Mode as Motion, Sidecar};
-use asperitas_host::timing::set_t_ms_zst;
+use asperitas_host::timing::{drone_pads_zst, set_t_ms_zst};
 use asperitas_stimulus::stimulus::SineParams;
 use asperitas_wire::capture::SAMPLE_RATE_HZ;
 use clap::error::ErrorKind;
@@ -52,7 +52,7 @@ use serde_json::{json, Value};
 
 use crate::baseline::{judge_baseline, StimulusKind};
 use crate::capture::Capture;
-use crate::compare::{compare, FxSetting, Reference, Script};
+use crate::compare::{compare, CompareError, FxSetting, Reference, Script};
 use crate::soak::{judge_soak, SoakSpec};
 use crate::stimulus::Stimulus;
 use crate::sweep::{judge_sweep, SweepKind, SweepSpec};
@@ -262,8 +262,9 @@ fn resolve(args: &AnalyzeArgs) -> Result<Mode, String> {
         })?;
         let fx = FxSetting::from_code(side.fx_f);
         let set_times = set_t_ms_zst(&args.path).map_err(|e| format!("{}: {e}", args.path))?;
+        let pads = drone_pads_zst(&args.path).map_err(|e| format!("{}: {e}", args.path))?;
         let automation = automation
-            .as_received(&side, &set_times)
+            .as_received(&side, &set_times, &pads)
             .map_err(|e| format!("cannot reproduce the session: {e}"))?;
         return Ok(Mode::Excerpt(wav.clone(), fx, Some((text, automation))));
     }
@@ -327,15 +328,21 @@ fn judge_excerpt(
     script: Option<&(String, Script)>,
 ) -> Result<Judged, String> {
     let raw = std::fs::read(wav).map_err(|e| format!("{wav}: {e}"))?;
-    let reference = match script {
-        Some((_, automation)) => Reference::from_excerpt_wav_automated(&raw, fx, automation),
-        None => Reference::from_excerpt_wav_fx(&raw, fx),
-    }
-    .map_err(|e| format!("{wav}: {e}"))?;
     let mut report = json!({"excerpt": wav, "fx": fx});
     if let Some((text, _)) = script {
         report["automation"] = json!(text);
     }
+    let reference = match script {
+        Some((_, automation)) => Reference::from_excerpt_wav_automated(&raw, fx, automation),
+        None => Reference::from_excerpt_wav_fx(&raw, fx),
+    };
+    let reference = match reference {
+        Ok(reference) => reference,
+        Err(e @ CompareError::RootMismatch { .. }) => {
+            return Ok(Judged::new(report, vec![format!("comparison: {e}")]));
+        }
+        Err(e) => return Err(format!("{wav}: {e}")),
+    };
     Ok(match compare(capture, &reference) {
         Ok(c) => {
             let failures = c.check().err().map(|e| e.to_string()).into_iter().collect();

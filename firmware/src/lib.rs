@@ -18,6 +18,8 @@ pub mod flash;
 pub mod host_control;
 pub mod load;
 pub mod preset;
+#[cfg(feature = "drone")]
+pub mod root_analysis;
 
 /// Hand every panic to the shared handler, which latches the LED and flushes what it can over
 /// the console.
