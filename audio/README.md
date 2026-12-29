@@ -91,6 +91,9 @@ audio carries the annotated notes. The thresholds and reasons are in
 [`tools/prepare_chords.py`](tools/prepare_chords.py). The recorded clips share one global gain, so
 quiet players stay quiet; do not normalize them one by one.
 
+`asperitas-cli chord-corpus` scores the chord root analyzer on them; the results are in
+[docs/reference/chord-root.md](../docs/reference/chord-root.md).
+
 **Size policy.** The directory is about 5.5 MB. Keep it under 8 MB; `--check` fails above that.
 
 ```bash

@@ -30,6 +30,8 @@ The drone synth in `asperitas-dsp` (five voices, filter, envelope, controls, bou
 
 The monophonic pitch estimator in `asperitas-dsp` (method, accuracy, latency, rejection and cost) is in
 [docs/reference/pitch-tracker.md](docs/reference/pitch-tracker.md).
+The chord root analyzer for strums the tracker rejects (method, accuracy report `asperitas-cli chord-corpus`, limits) is in
+[docs/reference/chord-root.md](docs/reference/chord-root.md).
 
 Knob motion for offline renders (`asperitas-cli process --automation`) is defined in
 [docs/reference/automation.md](docs/reference/automation.md).

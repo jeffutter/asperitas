@@ -28,6 +28,20 @@ enum Command {
     Pitch(PitchArgs),
     /// Run the pitch tracker over the recorded corpus and the built-in signals and write a table.
     PitchCorpus(PitchCorpusArgs),
+    /// Run the chord root analyzer over the labelled strums and write its accuracy as Markdown.
+    ChordCorpus(ChordCorpusArgs),
+}
+
+#[derive(Parser)]
+struct ChordCorpusArgs {
+    /// Markdown file to write.
+    output: String,
+    /// Directory holding labels.csv and the clips it names.
+    #[clap(long, default_value = "audio/chords")]
+    chords_dir: String,
+    /// Score only this split (dev while tuning, so the holdout stays unseen).
+    #[clap(long)]
+    split: Option<asperitas_cli::chord_report::Split>,
 }
 
 #[derive(Parser)]
@@ -167,6 +181,10 @@ fn main() {
                 tolerance_cents: args.tolerance_cents,
             })
             .map(|table| print!("{table}"))
+        }
+        Command::ChordCorpus(args) => {
+            asperitas_cli::chord_report::run_corpus(&args.chords_dir, &args.output, args.split)
+                .map(|report| print!("{report}"))
         }
         Command::Generate(args) => generate::run_generate(&args),
         Command::Review(args) => {

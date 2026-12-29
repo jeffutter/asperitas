@@ -132,7 +132,7 @@ const HIGH_CUTOFF_HZ: f32 = 9000.0;
 
 /// One second-order low-pass section (RBJ cookbook), transposed direct form II.
 #[derive(Clone, Debug)]
-struct Biquad {
+pub(crate) struct Biquad {
     b0: f32,
     b1: f32,
     b2: f32,
@@ -143,7 +143,7 @@ struct Biquad {
 }
 
 impl Biquad {
-    fn low_pass(cutoff_hz: f32, q: f32, rate: f32) -> Self {
+    pub(crate) fn low_pass(cutoff_hz: f32, q: f32, rate: f32) -> Self {
         let w = 2.0 * core::f32::consts::PI * cutoff_hz / rate;
         let (s, c) = (sinf(w), cosf(w));
         let alpha = s / (2.0 * q);
@@ -160,14 +160,14 @@ impl Biquad {
     }
 
     #[inline]
-    fn tick(&mut self, x: f32) -> f32 {
+    pub(crate) fn tick(&mut self, x: f32) -> f32 {
         let y = self.b0 * x + self.z1;
         self.z1 = sanitize(self.b1 * x - self.a1 * y + self.z2);
         self.z2 = sanitize(self.b2 * x - self.a2 * y);
         y
     }
 
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.z1 = 0.0;
         self.z2 = 0.0;
     }

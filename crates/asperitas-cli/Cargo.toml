@@ -16,6 +16,7 @@ asperitas-measure = { version = "0.1.0", path = "../asperitas-measure" }
 asperitas-stimulus = { path = "../asperitas-stimulus", features = ["std"] }
 base64 = "0.23.1"
 clap = { version = "4", features = ["derive"] }
+csv = "1.4.0"
 hound = "3.5"
 png = "0.18.1"
 rustfft = "6.4.1"

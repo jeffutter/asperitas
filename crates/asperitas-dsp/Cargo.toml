@@ -5,8 +5,8 @@ edition = "2021"
 
 [features]
 default = []
-# Host builds. Implies `pitch` and `drone` so every host test run covers them.
-std = ["pitch", "drone"]
+# Host builds. Implies `pitch`, `drone` and `chord` so every host test run covers them.
+std = ["pitch", "drone", "chord"]
 # The pitch tracker. Off by default so the firmware image, which sits within a few hundred bytes of
 # the 128K internal flash, does not shift until the firmware uses the tracker: merely adding the
 # module moved the resonator inlining and overflowed `main` by 32 bytes.
@@ -14,6 +14,9 @@ pitch = []
 # The drone synth. Off by default for the same reason as `pitch`: builds that do not use it must not
 # shift.
 drone = []
+# The chord root analyzer. Off by default for the same reason as `pitch`. It shares the tracker's
+# low-pass section.
+chord = ["pitch"]
 
 [dependencies]
 libm = "0.2"
@@ -32,3 +35,7 @@ required-features = ["pitch"]
 [[example]]
 name = "drone_cost"
 required-features = ["drone"]
+
+[[example]]
+name = "chord_cost"
+required-features = ["chord"]

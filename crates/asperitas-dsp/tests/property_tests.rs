@@ -940,3 +940,67 @@ mod drone {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Chord root analyzer
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "chord")]
+mod chord_laws {
+    use super::*;
+    use asperitas_dsp::{chord_root, Decimator, CHORD_WINDOW};
+
+    /// A major triad with the root at `low_hz`.
+    fn triad(low_hz: f32) -> Vec<f32> {
+        (0..CHORD_WINDOW)
+            .map(|n| {
+                let t = n as f32 / 6_000.0;
+                [1.0, 1.26, 1.498, 2.0]
+                    .map(|r| 0.1 * (2.0 * std::f32::consts::PI * low_hz * r * t).sin())
+                    .iter()
+                    .sum()
+            })
+            .collect()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn any_input_gives_a_sane_answer(
+            window in prop::collection::vec(any::<f32>(), 0..3000),
+            rate in prop_oneof![Just(6_000.0f32), any::<f32>()],
+        ) {
+            let e = chord_root(&window, rate);
+            prop_assert!((0.0..=1.0).contains(&e.confidence), "{:?}", e);
+            prop_assert_eq!(e.root.is_some(), e.quality.is_some());
+            prop_assert!(e.root.is_none_or(|r| r < 12) && e.bass.is_none_or(|b| b < 12));
+        }
+
+        #[test]
+        fn level_does_not_change_the_root(low_hz in 82.0f32..330.0, gain_db in -40.0f32..200.0) {
+            let window = triad(low_hz);
+            let gain = 10.0f32.powf(gain_db / 20.0);
+            let scaled: Vec<f32> = window.iter().map(|v| v * gain).collect();
+            let root = chord_root(&window, 6_000.0).root;
+            prop_assert!(root.is_some());
+            prop_assert_eq!(chord_root(&scaled, 6_000.0).root, root);
+        }
+
+        #[test]
+        fn the_decimator_recovers_from_any_input(
+            input in prop::collection::vec(any::<f32>(), 0..200),
+        ) {
+            let mut d = Decimator::new(48_000.0);
+            for x in input {
+                d.tick(x);
+            }
+            for _ in 0..48_000 {
+                d.tick(0.0);
+            }
+            for _ in 0..64 {
+                prop_assert!(d.tick(0.0).is_none_or(|y| y.abs() < 1e-3));
+            }
+        }
+    }
+}

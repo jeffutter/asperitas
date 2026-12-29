@@ -76,6 +76,8 @@ The confidence ceiling is 0.8 (the default clarity threshold, so a rejected inpu
 | C3 E3 G3 Bb3 D4 voicing                                            | 0.48            |
 | C3 Eb3 F#3 A3 (diminished seventh)                                 | 0.48            |
 
+The root of a chord comes from a separate analysis, [chord-root.md](chord-root.md).
+
 ## Hard cuts
 
 The low band's 64 ms window outlives a hard cut, and it cannot see a fundamental above about 750 Hz

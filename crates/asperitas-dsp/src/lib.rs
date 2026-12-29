@@ -3,6 +3,8 @@
 pub mod asperitas;
 #[cfg(feature = "std")]
 pub mod automation;
+#[cfg(feature = "chord")]
+pub mod chord;
 #[cfg(feature = "drone")]
 pub mod drone;
 pub mod envelope;
@@ -25,6 +27,10 @@ mod smooth;
 pub mod tracked_resonator;
 
 pub use asperitas::{Asperitas, Controls, ASPERITAS_PARAMS, KNOB_COUNT};
+#[cfg(feature = "chord")]
+pub use chord::{
+    chord_root, ChordEstimate, ChordQuality, Decimator, CHORD_DECIMATION, CHORD_WINDOW,
+};
 #[cfg(feature = "drone")]
 pub use drone::{Drone, DroneControls, DroneParams, DRONE_KNOB_COUNT, DRONE_PARAMS};
 pub use envelope::{EnvelopeFollower, EnvelopeParams, ENVELOPE_PARAMS};
