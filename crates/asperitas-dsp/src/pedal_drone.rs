@@ -625,8 +625,9 @@ mod tests {
 
     #[test]
     fn an_answer_for_a_finished_event_is_ignored() {
-        // The strum's answer is out when the next note starts.
-        let x = play(1.4, &[(0.1, C_MAJOR, 1.0), (0.32, D, 2.0)]);
+        // The strum's answer is out when the next note starts. That note is loud enough to be the
+        // root over the strum still ringing.
+        let x = play(1.4, &[(0.1, C_MAJOR, 1.0), (0.32, D, 4.0)]);
         let state = run_deferred(&x, &[(1.2, true)], 60, |_| true);
         assert!(near(root(state[block(1.2)]).hz, 50));
 

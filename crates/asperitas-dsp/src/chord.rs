@@ -6,14 +6,15 @@
 //! note's own pitch class.
 //!
 //! The caller owns the window. [`Decimator`] streams 48 kHz audio down to the 6 kHz the analysis
-//! needs, so [`CHORD_WINDOW`] samples cost 8 KB rather than 64 KB. One call is about 330 000
+//! needs, so [`CHORD_WINDOW`] samples cost 8 KB rather than 64 KB. One call is about 560 000
 //! filter steps: run it outside the audio callback.
 //!
 //! # Method
 //!
-//! 1. The magnitude at every semitone from C2 to E6 under a Hann window, at three tunings a
-//!    quarter tone apart in total, keeping the largest, so an instrument a little off A440 still
-//!    lands on its notes.
+//! 1. The magnitude at every semitone from C2 to E6 under a Hann window, at tunings up to 25 cents
+//!    either way, keeping the largest, so an instrument a little off A440 still lands on its
+//!    notes. The resolution is the same in Hz everywhere, so a high semitone needs more tunings
+//!    than a low one: three at C2, twelve at E6.
 //! 2. The tonality gate: the share of the energy held by the eight strongest semitones. A strum
 //!    puts nearly all of it there and white noise spreads it out. The template match cannot do
 //!    this job, because some template always fits noise well.
@@ -40,7 +41,7 @@
 use crate::pitch::Biquad;
 use crate::smooth::sanitize;
 use core::f32::consts::PI;
-use libm::{cosf, exp2f, sinf, sqrtf};
+use libm::{ceilf, cosf, exp2f, sinf, sqrtf};
 
 /// Input samples per sample out of [`Decimator`].
 pub const CHORD_DECIMATION: usize = 8;
@@ -52,8 +53,13 @@ pub const CHORD_WINDOW: usize = 2048;
 const LOW_NOTE: usize = 36;
 /// Semitones analysed, up to E6.
 const NOTES: usize = 53;
-/// Offsets each semitone is measured at, in semitones.
-const TUNINGS: [f32; 3] = [-0.25, 0.0, 0.25];
+/// How far off its pitch each semitone is measured, in semitones either way.
+const TUNING_SPAN: f32 = 0.25;
+/// The most bins (window lengths per second) between the tunings a semitone is measured at. Past
+/// that a tone between two of them reads too weak: the Hann main lobe ends 2 bins from the tone.
+const TUNING_BINS: f32 = 1.5;
+/// Tunings measured in one pass over the window.
+const LANES: usize = 3;
 /// Shortest usable window in seconds. A shorter one cannot separate low semitones.
 const MIN_WINDOW_S: f32 = 0.17;
 /// RMS below which a window counts as silence (-80 dBFS).
@@ -61,10 +67,10 @@ const RMS_FLOOR: f32 = 1e-4;
 /// Semitones counted by the tonality gate, and the least share of the energy they must hold.
 const GATE_NOTES: usize = 8;
 const GATE_SHARE: f32 = 0.6;
-/// Semitones from a note to its harmonics 2 to 6, and how much weaker each is taken to be than
-/// the one before.
+/// Semitones from a note to its harmonics 2 to 6, and the level each is taken to have, as a share
+/// of the one before.
 const HARMONICS: [usize; 5] = [12, 19, 24, 28, 31];
-const HARMONIC_DECAY: f32 = 0.3;
+const HARMONIC_DECAY: f32 = 0.55;
 /// Fraction of the strongest note below which a note is ignored.
 const NOTE_FLOOR: f32 = 0.06;
 /// The same for the bass, which must also stand clear of its neighbours: they may reach at most
@@ -181,12 +187,23 @@ pub fn chord_root(window: &[f32], rate_hz: f32) -> ChordEstimate {
     }
 
     let mut level = [0.0f32; NOTES];
-    // Which of `TUNINGS` each level was read at.
+    // The tuning each level was read at.
     let mut tuning = [0.0f32; NOTES];
     for i in 0..NOTES {
-        let hz = TUNINGS.map(|t| note_hz((LOW_NOTE + i) as f32 + t));
-        let (amplitude, at) = strongest_tone(centred(), window.len(), rate_hz, hz);
-        (level[i], tuning[i]) = (amplitude, TUNINGS[at]);
+        let hz = |t: f32| note_hz((LOW_NOTE + i) as f32 + t);
+        let bins = (hz(TUNING_SPAN) - hz(-TUNING_SPAN)) * count / rate_hz;
+        // Whole passes, so that no lane is idle.
+        let passes = (ceilf(bins / TUNING_BINS) as usize + 1).div_ceil(LANES);
+        let last = (passes * LANES - 1) as f32;
+        for pass in 0..passes {
+            let tunings: [f32; LANES] = core::array::from_fn(|lane| {
+                TUNING_SPAN * (2.0 * (pass * LANES + lane) as f32 / last - 1.0)
+            });
+            let (amplitude, at) = strongest_tone(centred(), window.len(), rate_hz, tunings.map(hz));
+            if amplitude > level[i] {
+                (level[i], tuning[i]) = (amplitude, tunings[at]);
+            }
+        }
     }
 
     let energy = |l: &[f32]| l.iter().map(|v| v * v).sum::<f32>();
@@ -214,16 +231,16 @@ pub fn chord_root(window: &[f32], rate_hz: f32) -> ChordEstimate {
     // One tone reads in the semitones beside its own too. Such a leak is strongest at the tuning
     // nearest the louder neighbour and well below it. A struck note beside a louder one is
     // strongest nearer its own pitch, or nearly as loud.
-    let outer = TUNINGS[TUNINGS.len() - 1];
     // `lean` is the neighbour's tuning, positive towards semitone `i`.
     let leaked = |i: usize, neighbour: f32, lean: f32| {
         // Halfway between two semitones a tone is equally strong in both.
-        let most = if lean >= outer { 1.0 } else { LEAK_MOST };
+        let most = if lean >= TUNING_SPAN { 1.0 } else { LEAK_MOST };
         level[i] < neighbour && level[i] <= most * neighbour
     };
     for (i, n) in note.iter_mut().enumerate() {
-        let from_below = i > 0 && tuning[i] == -outer && leaked(i, below(i), tuning[i - 1]);
-        let from_above = i + 1 < NOTES && tuning[i] == outer && leaked(i, above(i), -tuning[i + 1]);
+        let from_below = i > 0 && tuning[i] == -TUNING_SPAN && leaked(i, below(i), tuning[i - 1]);
+        let from_above =
+            i + 1 < NOTES && tuning[i] == TUNING_SPAN && leaked(i, above(i), -tuning[i + 1]);
         if from_below || from_above {
             *n = 0.0;
         }
@@ -295,28 +312,28 @@ fn strongest_tone(
     samples: impl Iterator<Item = f32>,
     len: usize,
     rate_hz: f32,
-    hz: [f32; 3],
+    hz: [f32; LANES],
 ) -> (f32, usize) {
     // The Hann window's cosine, by rotation: one sine and cosine per call and no table.
     let step = 2.0 * PI / len as f32;
     let (step_sin, step_cos) = (sinf(step), cosf(step));
     let (mut sin, mut cos) = (0.0f32, 1.0f32);
     let k = hz.map(|f| 2.0 * cosf(2.0 * PI * f / rate_hz));
-    let (mut s1, mut s2) = ([0.0f32; 3], [0.0f32; 3]);
+    let (mut s1, mut s2) = ([0.0f32; LANES], [0.0f32; LANES]);
     for x in samples {
         let x = x * (1.0 - cos);
         (cos, sin) = (
             cos * step_cos - sin * step_sin,
             sin * step_cos + cos * step_sin,
         );
-        for t in 0..3 {
+        for t in 0..LANES {
             let s = x + k[t] * s1[t] - s2[t];
             s2[t] = s1[t];
             s1[t] = s;
         }
     }
     let (mut power, mut strongest) = (0.0f32, 0);
-    for t in 0..3 {
+    for t in 0..LANES {
         let p = s1[t] * s1[t] + s2[t] * s2[t] - k[t] * s1[t] * s2[t];
         if p > power {
             (power, strongest) = (p, t);
@@ -470,6 +487,28 @@ mod tests {
                     let got = chord_root(&strum_with(&notes, 0.0, spread), RATE);
                     let want = Some((root % 12) as u8);
                     assert_eq!(got.root, want, "{shape:?} on {root} {spread}: {got:?}");
+                }
+            }
+        }
+    }
+
+    /// High up a semitone is many bins wide, so an instrument off A440 must not fall between the
+    /// probes.
+    #[test]
+    fn a_high_root_off_pitch_is_found() {
+        for root in 60..=84 {
+            for notes in [
+                [root - 5, root, root + 4],
+                [root - 8, root - 5, root],
+                [root - 9, root - 5, root],
+            ] {
+                for cents in [-12.5, 0.0, 12.5] {
+                    for spread in SPREADS {
+                        let notes = notes.map(|n| (n, 1.0));
+                        let got = chord_root(&strum_with(&notes, cents, spread), RATE);
+                        let want = Some((root % 12) as u8);
+                        assert_eq!(got.root, want, "{notes:?} {cents} c {spread}: {got:?}");
+                    }
                 }
             }
         }

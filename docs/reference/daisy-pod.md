@@ -554,6 +554,10 @@ carry no audio verdict**: the figures below come from the device's own records.
 | Root analysis, 180 ms window | 5.1 to 7.6 ms | `rig: root analysis ... us=`: wall time in thread mode, with the audio callbacks that preempt it |
 | Root analysis, 341 ms window | 9.7 to 14.2 ms | the same |
 
+**The analysis has since become longer** and these times are not measured again: the 180 ms window now
+takes 1.3 times the filter steps and the 341 ms one 1.7 times. In proportion that is about 7 to 10 ms and
+17 to 24 ms, an estimate. A press that waits for the root would start about 1.5 ms later.
+
 Both analysis times are longer while a pad sounds, because the callback then takes more of the processor.
 `main` also has its controls and LEDs to serve, which `rig` does not.
 

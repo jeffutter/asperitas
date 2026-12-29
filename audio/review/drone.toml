@@ -165,14 +165,14 @@ script = """
 """
 
 [[case]]
-name = "F# minor 7 (wrong root)"
+name = "F# minor 7"
 clip = "../chords/20_Fs_min7_p03.wav"
 processor = "pedal-drone"
 tail_s = 4.9
 reference = "dry"
 note = """
-KNOWN MISS. Guitar strum labelled F# minor 7. The pad takes A, the third of the chord: listen \
-for how wrong that sounds."""
+Guitar strum labelled F# minor 7. The pad takes the root F#. The A in the chord is the loudest \
+note."""
 script = """
 0.6 gate=1
 3.6 gate=0

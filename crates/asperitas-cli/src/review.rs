@@ -1491,7 +1491,7 @@ mod tests {
             ("F minor, inverted", "F (chord)"),
             ("D# minor, pressed at 0.25 s", "D# (chord)"),
             ("D# minor, pressed at 0.6 s (wrong root)", "A (chord)"),
-            ("F# minor 7 (wrong root)", "A (chord)"),
+            ("F# minor 7", "F# (chord)"),
             ("G# 7 (wrong root)", "F# (chord)"),
             ("voicing: dark", "D (chord)"),
             ("voicing: bright", "D (chord)"),

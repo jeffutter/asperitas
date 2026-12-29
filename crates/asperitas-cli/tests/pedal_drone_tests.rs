@@ -31,7 +31,7 @@ fn a_press_after_a_strum_takes_its_root() {
     const PRESSES_S: [f64; 3] = [0.25, 0.6, 1.0];
     let clips = score_corpus(&repo("audio/chords"), None).unwrap();
     let at_onset = STARTS_MS.iter().position(|ms| *ms == 0).unwrap();
-    for (split, floors) in [(Split::Dev, [19, 17, 18]), (Split::Holdout, [14, 12, 11])] {
+    for (split, floors) in [(Split::Dev, [18, 18, 19]), (Split::Holdout, [14, 12, 11])] {
         let mut hits = [0; PRESSES_S.len()];
         let mut analyzer = 0;
         let mut total = 0;
