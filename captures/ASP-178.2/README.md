@@ -36,6 +36,9 @@ Slot 0 holds the single note, 2 the run and 3 the strum.
 drone runs here set seven knobs and used an earlier voicing, so it cannot judge them: retake them with
 the firmware and the tool from the same commit.
 
+The scripts name the envelope controls `swell_ms` and `fade_ms`. They are now `attack_ms` and
+`release_ms`: rename them before a script is played again.
+
 ## Repeating them with a signal
 
 Connect one Pod output jack to the input jack with a stereo 3.5 mm cable. For each slot, build as above,

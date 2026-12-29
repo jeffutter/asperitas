@@ -741,7 +741,7 @@ mod drone {
     use super::*;
     use asperitas_dsp::{Drone, DroneParams, DRONE_PARAMS};
 
-    /// Params in and a little beyond the table range. The swell and fade are short enough for the
+    /// Params in and a little beyond the table range. The envelope is short enough for the
     /// blocks the laws run.
     fn arb_params(gate: impl Strategy<Value = bool>) -> impl Strategy<Value = DroneParams> {
         let [root, level, cutoff, ..] = DRONE_PARAMS;
@@ -751,7 +751,14 @@ mod drone {
             cutoff.min * 0.5..=cutoff.max * 2.0,
             -0.2f32..=1.2,
             gate,
-            (0.0f32..=50.0, 0.0f32..=50.0, -5.0f32..=40.0, -0.2f32..=1.2),
+            (
+                0.0f32..=50.0,
+                0.0f32..=50.0,
+                -5.0f32..=40.0,
+                -0.2f32..=1.2,
+                0.0f32..=50.0,
+                -0.2f32..=1.2,
+            ),
         )
             .prop_map(
                 |(
@@ -760,45 +767,57 @@ mod drone {
                     cutoff_hz,
                     resonance,
                     gate,
-                    (swell_ms, fade_ms, detune_cents, saw),
+                    (attack_ms, release_ms, detune_cents, saw, decay_ms, sustain),
                 )| DroneParams {
                     root_hz,
                     level_db,
                     cutoff_hz,
                     resonance,
                     gate,
-                    swell_ms,
-                    fade_ms,
+                    attack_ms,
+                    release_ms,
                     detune_cents,
                     saw,
+                    decay_ms,
+                    sustain,
                 },
             )
     }
 
     fn arb_hostile_params() -> impl Strategy<Value = DroneParams> {
         let h = arb_hostile_f32;
-        (h(), h(), h(), h(), any::<bool>(), (h(), h(), h(), h())).prop_map(
-            |(
-                root_hz,
-                level_db,
-                cutoff_hz,
-                resonance,
-                gate,
-                (swell_ms, fade_ms, detune_cents, saw),
-            )| {
-                DroneParams {
+        (
+            h(),
+            h(),
+            h(),
+            h(),
+            any::<bool>(),
+            (h(), h(), h(), h(), h(), h()),
+        )
+            .prop_map(
+                |(
                     root_hz,
                     level_db,
                     cutoff_hz,
                     resonance,
                     gate,
-                    swell_ms,
-                    fade_ms,
-                    detune_cents,
-                    saw,
-                }
-            },
-        )
+                    (attack_ms, release_ms, detune_cents, saw, decay_ms, sustain),
+                )| {
+                    DroneParams {
+                        root_hz,
+                        level_db,
+                        cutoff_hz,
+                        resonance,
+                        gate,
+                        attack_ms,
+                        release_ms,
+                        detune_cents,
+                        saw,
+                        decay_ms,
+                        sustain,
+                    }
+                },
+            )
     }
 
     /// The linear level, whatever the input. A drone that was silent starts at its own level.
@@ -838,17 +857,29 @@ mod drone {
             10.0f32..=60.0,
             10.0f32..=60.0,
             0.0f32..=1.0,
+            (10.0f32..=60.0, 0.0f32..=1.0),
         )
             .prop_map(
-                |(root_hz, level_db, cutoff_hz, resonance, swell_ms, fade_ms, saw)| DroneParams {
+                |(
+                    root_hz,
+                    level_db,
+                    cutoff_hz,
+                    resonance,
+                    attack_ms,
+                    release_ms,
+                    saw,
+                    (decay_ms, sustain),
+                )| DroneParams {
                     root_hz,
                     level_db,
                     cutoff_hz,
                     resonance,
                     gate: true,
-                    swell_ms,
-                    fade_ms,
+                    attack_ms,
+                    release_ms,
                     saw,
+                    decay_ms,
+                    sustain,
                     ..DroneParams::default()
                 },
             )
@@ -890,15 +921,15 @@ mod drone {
             }
         }
 
-        /// A press, a change of every setting while held, a release, a press part-way through the
-        /// fade and a last release are no rougher than a held drone can be, plus the bends the
+        /// A press, a change of every setting while held, and releases and presses part-way through
+        /// every stage of the envelope are no rougher than a held drone can be, plus the bends the
         /// envelope and the level glide are meant to have.
         #[test]
         fn transitions_do_not_click(
             a in arb_smooth_params(),
             b in arb_smooth_params(),
             hold in 3000usize..6000,
-            faded in 0.05f32..0.95,
+            part in 0.05f32..0.95,
         ) {
             let louder = bound(&a, 0.0).max(bound(&b, 0.0));
             // The roughest a held drone gets: the edges of five full saws, a jump of about 1
@@ -906,14 +937,25 @@ mod drone {
             // drift reaches. Calculated, because the edges take minutes to line up in a render.
             let cutoff = a.cutoff_hz.max(b.cutoff_hz) * 2f32.powf(0.25);
             let edges = louder * (core::f32::consts::TAU * cutoff / RATE).powi(2);
-            // The level glides exponentially over 20 ms, so its slope starts abruptly: at most the
-            // step over the time constant, times a signal of about a half.
-            let corner = 0.5 * (bound(&a, 0.0) - bound(&b, 0.0)).abs() / (0.02 * RATE);
-            // The curvature of a smoothstep over the shortest ramp.
-            let ramp_ms = a.swell_ms.min(b.fade_ms).min(a.fade_ms);
-            let curve = louder * 6.0 / (ramp_ms * RATE / 1000.0).powi(2);
-            let allowed = edges + corner + curve + EPSILON;
+            // The level and the sustain glide exponentially over 20 ms, so their slopes start
+            // abruptly: at most the step over the time constant, times a signal of about a half.
+            let step = (bound(&a, 0.0) - bound(&b, 0.0)).abs()
+                + louder * (a.sustain - b.sustain).abs();
+            let corner = 0.5 * step / (0.02 * RATE);
+            // The envelope is a product of two smoothsteps, one for the attack and release and one
+            // for the decay, each at most 1.5 times as steep as its ramp and curved by at most 6
+            // over the square of its length.
+            let rate = |ms: f32| 1000.0 / (ms * RATE);
+            let attack = rate(a.attack_ms.min(b.attack_ms));
+            let release = rate(a.release_ms.min(b.release_ms));
+            let decay = rate(a.decay_ms.min(b.decay_ms));
+            let curve = louder * 6.0 * (attack.max(release) + decay).powi(2);
+            // A ramp that turns round part-way bends by the sum of its two slopes. A press in a
+            // release turns both ramps at once, the decay's to the attack's rate.
+            let turn = 0.5 * louder * 1.5 * ((attack + release) + (decay + attack));
+            let allowed = edges + corner + curve + turn + EPSILON;
 
+            let samples = |ms: f32| (ms * RATE / 1000.0) as usize;
             let released = DroneParams { gate: false, ..b.clone() };
             let mut d = Drone::new(RATE, &released);
             let mut y = Vec::new();
@@ -921,7 +963,17 @@ mod drone {
                 (&released, 10),
                 (&a, hold),
                 (&b, hold),
-                (&released, (faded * b.fade_ms * RATE / 1000.0) as usize),
+                (&released, samples(part * b.release_ms)),
+                (&a, hold),
+                (&released, hold),
+                // Released mid-attack, and pressed again.
+                (&a, samples(part * a.attack_ms)),
+                (&released, samples(part * b.release_ms)),
+                (&a, hold),
+                (&released, hold),
+                // Released mid-decay, and pressed again.
+                (&a, samples(a.attack_ms + part * a.decay_ms)),
+                (&released, samples(part * b.release_ms)),
                 (&a, hold),
                 (&released, hold),
             ] {
@@ -933,18 +985,18 @@ mod drone {
         }
 
         #[test]
-        fn exactly_silent_once_the_fade_is_over(
+        fn exactly_silent_once_the_release_is_over(
             params in arb_params(Just(true)),
-            fade_ms in 10.0f32..200.0,
+            release_ms in 10.0f32..200.0,
             hold in 1usize..10_000,
         ) {
-            let mut p = DroneParams { fade_ms, ..params };
+            let mut p = DroneParams { release_ms, ..params };
             let mut d = Drone::new(RATE, &p);
             render_block(&mut d, &vec![Frame::default(); hold]);
             p.gate = false;
             d.set_params(&p);
-            let fade = (fade_ms * RATE / 1000.0) as usize + 2;
-            render_block(&mut d, &vec![Frame::default(); fade]);
+            let release = (release_ms * RATE / 1000.0) as usize + 2;
+            render_block(&mut d, &vec![Frame::default(); release]);
             for f in render_block(&mut d, &[Frame::default(); 5000]) {
                 prop_assert_eq!(f, [0.0, 0.0]);
             }
@@ -965,7 +1017,7 @@ mod pedal_drone {
     fn arb_controls(
         gate: impl Strategy<Value = bool>,
     ) -> impl Strategy<Value = PedalDroneControls> {
-        (prop::array::uniform8(-0.2f32..=1.2), gate).prop_map(|(mut positions, gate)| {
+        (prop::array::uniform10(-0.2f32..=1.2), gate).prop_map(|(mut positions, gate)| {
             let pedal = PEDAL_DRONE_PARAMS
                 .iter()
                 .position(|p| p.name == "gate")
@@ -976,7 +1028,7 @@ mod pedal_drone {
     }
 
     fn arb_hostile_controls() -> impl Strategy<Value = PedalDroneControls> {
-        prop::array::uniform8(arb_hostile_f32())
+        prop::array::uniform10(arb_hostile_f32())
             .prop_map(|positions| PedalDroneControls { positions })
     }
 

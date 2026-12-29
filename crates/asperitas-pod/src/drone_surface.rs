@@ -2,16 +2,26 @@
 //! LEDs show. Pure logic, as [`crate::resonator_surface`] is for the resonator.
 //!
 //! - button 1 is the pedal: down while it is held;
-//! - knob 1 is the filter cutoff, knob 2 the pad's level;
 //! - an encoder turn moves the resonance by [`RESONANCE_STEP`] per detent;
-//! - the encoder click and button 2 do nothing.
+//! - the two knobs work a page of two controls, which button 2 and the encoder's click select while
+//!   they are held:
 //!
-//! Swell, fade, detune and saw have no control here and stay at their defaults, unless a host override
-//! merged in downstream of [`DroneSurface::positions`] sets them.
+//! | Held | Knob 1 | Knob 2 |
+//! |---|---|---|
+//! | neither | cutoff | level |
+//! | button 2, with or without the click | attack | release |
+//! | the click | decay | sustain |
+//!
+//! A change of page moves nothing. Each control of the new page keeps its value until its knob has
+//! moved more than [`PICKUP_DISTANCE`](crate::resonator_surface::PICKUP_DISTANCE), and then takes the
+//! knob's position. At boot cutoff and level follow the knobs at once.
+//!
+//! Detune and saw have no control here and stay at their defaults, unless a host override merged in
+//! downstream of [`DroneSurface::positions`] sets them.
 
 use crate::encoder::ControlEvent;
 use crate::resonator_surface::{
-    led2_shown, led_level, led_root_colour, Rgb, BLUE, CYAN, RGB_OFF, TRACKED_GAP_PERIOD,
+    led2_shown, led_level, led_root_colour, Pickup, Rgb, BLUE, CYAN, RGB_OFF, TRACKED_GAP_PERIOD,
 };
 use asperitas_dsp::{PedalDroneControls, PedalState, PEDAL_DRONE_KNOB_COUNT};
 
@@ -20,6 +30,16 @@ const LEVEL: usize = 0;
 const CUTOFF: usize = 1;
 const RESONANCE: usize = 2;
 const GATE: usize = 3;
+const ATTACK: usize = 4;
+const RELEASE: usize = 5;
+const DECAY: usize = 8;
+const SUSTAIN: usize = 9;
+
+/// The controls of the two knobs, in knob order.
+type Page = [usize; 2];
+const TONE: Page = [CUTOFF, LEVEL];
+const ATTACK_RELEASE: Page = [ATTACK, RELEASE];
+const DECAY_SUSTAIN: Page = [DECAY, SUSTAIN];
 
 /// How far one encoder detent moves the resonance, as a fraction of its range.
 pub const RESONANCE_STEP: f32 = 0.05;
@@ -27,17 +47,24 @@ pub const RESONANCE_STEP: f32 = 0.05;
 /// The Pod's state for the pedal drone.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DroneSurface {
-    pedal: bool,
-    /// Position in `0..=1`.
-    resonance: f32,
+    /// Every control as last set, whichever page the knobs work.
+    positions: [f32; PEDAL_DRONE_KNOB_COUNT],
+    button2: bool,
+    click: bool,
+    /// The page the knobs worked at the last [`Self::positions`].
+    page: Page,
+    pickup: [Pickup; 2],
 }
 
 impl Default for DroneSurface {
-    /// Pedal up, resonance at its default.
+    /// Nothing held, every control at its default.
     fn default() -> Self {
         Self {
-            pedal: false,
-            resonance: PedalDroneControls::default().positions[RESONANCE],
+            positions: PedalDroneControls::default().positions,
+            button2: false,
+            click: false,
+            page: TONE,
+            pickup: [Pickup::default(); 2],
         }
     }
 }
@@ -46,28 +73,35 @@ impl DroneSurface {
     /// Apply one decoded control event.
     pub fn apply_event(&mut self, event: ControlEvent) {
         match event {
-            ControlEvent::Button1Press => self.pedal = true,
-            ControlEvent::Button1Release => self.pedal = false,
+            ControlEvent::Button1Press => self.positions[GATE] = 1.0,
+            ControlEvent::Button1Release => self.positions[GATE] = 0.0,
             ControlEvent::EncoderDelta(detents) => {
-                let moved = self.resonance + RESONANCE_STEP * f32::from(detents);
-                self.resonance = moved.clamp(0.0, 1.0);
+                let moved = self.positions[RESONANCE] + RESONANCE_STEP * f32::from(detents);
+                self.positions[RESONANCE] = moved.clamp(0.0, 1.0);
             }
-            ControlEvent::ClickPress
-            | ControlEvent::ClickRelease
-            | ControlEvent::Button2Press
-            | ControlEvent::Button2Release => {}
+            ControlEvent::ClickPress => self.click = true,
+            ControlEvent::ClickRelease => self.click = false,
+            ControlEvent::Button2Press => self.button2 = true,
+            ControlEvent::Button2Release => self.button2 = false,
         }
     }
 
-    /// All control positions for the two knob readings, which are passed on as given: clamping and
-    /// NaN handling belong to [`PedalDroneControls`].
-    pub fn positions(&self, [cutoff, level]: [f32; 2]) -> [f32; PEDAL_DRONE_KNOB_COUNT] {
-        let mut positions = PedalDroneControls::default().positions;
-        positions[LEVEL] = level;
-        positions[CUTOFF] = cutoff;
-        positions[RESONANCE] = self.resonance;
-        positions[GATE] = if self.pedal { 1.0 } else { 0.0 };
-        positions
+    /// All control positions for the two knob readings. A reading that sets a control is passed on
+    /// as given: clamping and NaN handling belong to [`PedalDroneControls`].
+    pub fn positions(&mut self, knobs: [f32; 2]) -> [f32; PEDAL_DRONE_KNOB_COUNT] {
+        let page = match (self.button2, self.click) {
+            (true, _) => ATTACK_RELEASE,
+            (false, true) => DECAY_SUSTAIN,
+            (false, false) => TONE,
+        };
+        if page != self.page {
+            self.page = page;
+            self.pickup = core::array::from_fn(|k| Pickup::hold(self.positions[page[k]], knobs[k]));
+        }
+        for (k, control) in page.into_iter().enumerate() {
+            self.positions[control] = self.pickup[k].follow(knobs[k]);
+        }
+        self.positions
     }
 }
 
@@ -112,13 +146,17 @@ mod tests {
 
     const KNOBS: [f32; 2] = [0.3, 0.7];
 
-    /// The position of the control called `name`, so that a reordered table fails here.
-    fn position(surface: &DroneSurface, name: &str) -> f32 {
-        let i = PEDAL_DRONE_PARAMS
+    /// The index of the control called `name`, so that a reordered table fails here.
+    fn index(name: &str) -> usize {
+        PEDAL_DRONE_PARAMS
             .iter()
             .position(|p| p.name == name)
-            .unwrap();
-        surface.positions(KNOBS)[i]
+            .unwrap()
+    }
+
+    /// The position of the control called `name`, with the knobs at [`KNOBS`].
+    fn position(surface: &DroneSurface, name: &str) -> f32 {
+        surface.clone().positions(KNOBS)[index(name)]
     }
 
     fn surface_after(events: &[ControlEvent]) -> DroneSurface {
@@ -170,33 +208,102 @@ mod tests {
     }
 
     #[test]
-    fn everything_else_stays_at_its_default_and_the_other_inputs_do_nothing() {
-        let default = DroneSurface::default();
-        for name in [
-            "swell_ms",
-            "fade_ms",
-            "detune_cents",
-            "saw",
-            "resonance",
-            "gate",
-        ] {
-            let i = PEDAL_DRONE_PARAMS
-                .iter()
-                .position(|p| p.name == name)
-                .unwrap();
-            assert_eq!(
-                default.positions(KNOBS)[i],
-                PedalDroneControls::default().positions[i],
-                "{name}"
-            );
+    fn at_boot_the_knobs_set_cutoff_and_level_at_once_and_the_rest_is_default() {
+        let mut want = PedalDroneControls::default().positions;
+        want[index("cutoff_hz")] = KNOBS[0];
+        want[index("level_db")] = KNOBS[1];
+        assert_eq!(DroneSurface::default().positions(KNOBS), want);
+    }
+
+    /// The events that open each page and close it again, and its controls in knob order.
+    const PAGES: [([ControlEvent; 2], [&str; 2]); 2] = [
+        (
+            [ControlEvent::Button2Press, ControlEvent::Button2Release],
+            ["attack_ms", "release_ms"],
+        ),
+        (
+            [ControlEvent::ClickPress, ControlEvent::ClickRelease],
+            ["decay_ms", "sustain"],
+        ),
+    ];
+
+    #[test]
+    fn each_page_sets_its_two_controls_and_no_other() {
+        let mut s = DroneSurface::default();
+        let mut want = s.positions(KNOBS);
+        let mut knobs = KNOBS;
+        for ([open, close], names) in PAGES {
+            s.apply_event(open);
+            assert_eq!(s.positions(knobs), want, "opening {names:?}");
+            for (k, name) in names.into_iter().enumerate() {
+                knobs[k] = if knobs[k] < 0.5 { 0.81 } else { 0.22 };
+                want[index(name)] = knobs[k];
+                assert_eq!(s.positions(knobs), want, "{name}");
+            }
+            // Cutoff and level are where they were, though the knobs are not.
+            s.apply_event(close);
+            assert_eq!(s.positions(knobs), want, "closing {names:?}");
         }
-        for event in [
-            ControlEvent::ClickPress,
-            ControlEvent::ClickRelease,
-            ControlEvent::Button2Press,
-            ControlEvent::Button2Release,
-        ] {
-            assert_eq!(surface_after(&[event]), default, "{event:?}");
+        // Both pages kept their settings, and are still in force.
+        assert_eq!(want[index("cutoff_hz")], KNOBS[0]);
+        assert_eq!(want[index("level_db")], KNOBS[1]);
+    }
+
+    #[test]
+    fn a_knob_takes_a_control_over_past_the_pickup_distance_and_keeps_it() {
+        let mut s = DroneSurface::default();
+        s.positions(KNOBS);
+        for ([open, close], [first, second]) in PAGES {
+            let before = s.positions(KNOBS);
+            s.apply_event(open);
+            s.positions(KNOBS);
+            assert_eq!(s.positions([KNOBS[0] + 0.019, KNOBS[1] - 0.019]), before);
+            let got = s.positions([KNOBS[0] + 0.021, KNOBS[1]]);
+            assert_eq!(got[index(first)], KNOBS[0] + 0.021);
+            assert_eq!(got[index(second)], before[index(second)]);
+            assert_eq!(s.positions(KNOBS)[index(first)], KNOBS[0]);
+            // Back on the first page the knobs have to move again as well.
+            s.apply_event(close);
+            s.positions(KNOBS);
+            let near = s.positions([KNOBS[0] - 0.019, KNOBS[1]]);
+            assert_eq!(near[index("cutoff_hz")], KNOBS[0]);
+            let past = s.positions([KNOBS[0] - 0.021, KNOBS[1]]);
+            assert_eq!(past[index("cutoff_hz")], KNOBS[0] - 0.021);
+            s.positions(KNOBS);
+        }
+    }
+
+    #[test]
+    fn button_two_wins_over_the_click() {
+        let mut s = surface_after(&[ControlEvent::ClickPress, ControlEvent::Button2Press]);
+        let before = s.positions(KNOBS);
+        let moved = [0.6, 0.4];
+        let mut want = before;
+        want[index("attack_ms")] = moved[0];
+        want[index("release_ms")] = moved[1];
+        assert_eq!(s.positions(moved), want);
+        // Letting go of it leaves the click's page, which moves nothing by itself.
+        s.apply_event(ControlEvent::Button2Release);
+        assert_eq!(s.positions(moved), want);
+        want[index("decay_ms")] = 0.1;
+        assert_eq!(s.positions([0.1, moved[1]]), want);
+    }
+
+    #[test]
+    fn the_pedal_and_the_encoder_turn_work_on_every_page() {
+        let pages: [&[ControlEvent]; 3] = [
+            &[],
+            &[ControlEvent::Button2Press],
+            &[ControlEvent::ClickPress],
+        ];
+        for held in pages {
+            let mut s = surface_after(held);
+            let mut want = s.positions(KNOBS);
+            s.apply_event(ControlEvent::Button1Press);
+            s.apply_event(ControlEvent::EncoderDelta(2));
+            want[index("gate")] = 1.0;
+            want[index("resonance")] += 2.0 * RESONANCE_STEP;
+            assert_eq!(s.positions(KNOBS), want, "{held:?}");
         }
     }
 

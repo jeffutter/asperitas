@@ -1417,7 +1417,7 @@ mod tests {
         let params = DroneParams {
             root_hz,
             gate: true,
-            swell_ms: 300.0,
+            attack_ms: 300.0,
             ..DroneParams::default()
         };
         let mut pad = vec![[0.0; 2]; 96_000];

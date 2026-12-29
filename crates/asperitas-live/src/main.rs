@@ -25,8 +25,8 @@ enum EffectArg {
     /// `spread`, `excitation_preset`, `follower_depth`, `walk_depth`, `root_source`, ...).
     Resonator,
     /// The dry signal and a synth drone on the root of what was just played, held with the space
-    /// bar (`level_db`, `cutoff_hz`, `resonance`, `swell_ms`, `fade_ms`, `detune_cents`,
-    /// `saw`).
+    /// bar (`level_db`, `cutoff_hz`, `resonance`, `attack_ms`, `release_ms`, `detune_cents`,
+    /// `saw`, `decay_ms`, `sustain`).
     PedalDrone,
 }
 
@@ -58,7 +58,7 @@ struct Args {
 
     /// Knob values in real units, as for `asperitas-cli process` with the same effect:
     /// `cutoff_hz=2000 gain_db=-6` for asperitas, `root_hz=220 damping=0.4` for resonator,
-    /// `cutoff_hz=600 swell_ms=800` for pedal-drone. The
+    /// `cutoff_hz=600 attack_ms=800` for pedal-drone. The
     /// resonator also takes `follower_depth`, `walk_depth`, `follower_attack_ms`,
     /// `follower_release_ms`, `walk_rate_hz`, `root_source` (1 manual, 2 tracked),
     /// `root_offset_semitones` and `root_offset_cents`.

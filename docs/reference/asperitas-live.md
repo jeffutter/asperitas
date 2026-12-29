@@ -82,7 +82,7 @@ tracking almost nothing beyond the always-running tracker.
 ## Pedal drone
 
 ```
-cargo run -p asperitas-live --release -- --effect pedal-drone --line-in --params cutoff_hz=600 swell_ms=800
+cargo run -p asperitas-live --release -- --effect pedal-drone --line-in --params cutoff_hz=600 attack_ms=800
 ```
 
 Play, then press the **space bar**: a pad swells on the root of what you just played, under the dry
@@ -92,9 +92,9 @@ signal ([pedal-drone.md](pedal-drone.md)). The view says which of two ways the k
 - **Toggled** in any other: press for down, press again for up. Auto-repeat looks like more presses
   there, so a press within 600 ms of the one before is ignored; wait that long between two presses.
 
-The other keys are `q`/`a` level, `w`/`s` cutoff, `e`/`d` resonance, `r`/`f` swell, `t`/`g` fade,
-`y`/`h` detune and `u`/`j` saw. `--params` takes `level_db`, `cutoff_hz`, `resonance`, `swell_ms`, `fade_ms`,
-`detune_cents` and `saw`. Without a terminal there is no pedal. The view does not show the captured root.
+The other keys are `q`/`a` level, `w`/`s` cutoff, `e`/`d` resonance, `r`/`f` attack, `t`/`g`
+release, `y`/`h` detune, `u`/`j` saw, `i`/`k` decay and `o`/`l` sustain. `--params` takes `level_db`, `cutoff_hz`, `resonance`, `attack_ms`, `release_ms`,
+`detune_cents`, `saw`, `decay_ms` and `sustain`. Without a terminal there is no pedal. The view does not show the captured root.
 
 The output is bit for bit that of `asperitas-cli process --processor pedal-drone` for the same
 controls, at every host buffer size and with no added delay, line-in included: the stage counts samples

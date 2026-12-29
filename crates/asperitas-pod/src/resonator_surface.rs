@@ -49,18 +49,44 @@ const OFFSET_CENTS: usize = 12;
 /// The tracked-root offset range in cents (48 semitones either way).
 const OFFSET_LIMIT_CENTS: i32 = 4800;
 
-/// Knob travel, as a fraction of its range, that takes a control back after a recall.
+/// Knob travel, as a fraction of its range, that takes a control back from the value held for it.
 pub const PICKUP_DISTANCE: f32 = 0.02;
 
 /// The control position of each knob, in knob order.
 const KNOB_POSITIONS: [usize; 2] = [STRUCTURE, DAMPING];
 
-/// A recalled value standing in for a knob.
+/// What a control shows: its knob, or a value that stands in until the knob moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Pickup(Option<Held>);
+
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Pickup {
+struct Held {
     value: f32,
-    /// Where the knob was at the recall.
+    /// Where the knob was when the value took over.
     anchor: f32,
+}
+
+impl Pickup {
+    /// `value` stands in for a knob that is now at `knob`.
+    pub(crate) fn hold(value: f32, knob: f32) -> Self {
+        Self(Some(Held {
+            value,
+            anchor: knob,
+        }))
+    }
+
+    pub(crate) fn is_holding(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// The control's value with its knob at `knob`. Once the knob has moved more than
+    /// [`PICKUP_DISTANCE`] the control follows it for good.
+    pub(crate) fn follow(&mut self, knob: f32) -> f32 {
+        self.0 = self
+            .0
+            .filter(|held| (knob - held.anchor).abs() <= PICKUP_DISTANCE || knob.is_nan());
+        self.0.map_or(knob, |held| held.value)
+    }
 }
 
 /// One excitation preset's modulation settings, in real units.
@@ -246,7 +272,7 @@ pub struct ResonatorSurface {
     fine: bool,
     gesture: PresetGesture,
     last_knobs: [f32; 2],
-    pickup: [Option<Pickup>; 2],
+    pickup: [Pickup; 2],
 }
 
 impl Default for ResonatorSurface {
@@ -256,7 +282,7 @@ impl Default for ResonatorSurface {
             fine: false,
             gesture: PresetGesture::default(),
             last_knobs: [0.0; 2],
-            pickup: [None; 2],
+            pickup: [Pickup::default(); 2],
         };
         surface.recall_modulation();
         surface
@@ -353,10 +379,7 @@ impl ResonatorSurface {
     pub fn recall(&mut self, recalled: &ResonatorControls) {
         self.controls = recalled.clone();
         self.pickup = core::array::from_fn(|k| {
-            Some(Pickup {
-                value: recalled.positions[KNOB_POSITIONS[k]],
-                anchor: self.last_knobs[k],
-            })
+            Pickup::hold(recalled.positions[KNOB_POSITIONS[k]], self.last_knobs[k])
         });
     }
 
@@ -382,7 +405,7 @@ impl ResonatorSurface {
 
     /// Whether a recalled value still stands in for each knob, as of the last [`Self::positions`].
     pub fn held_knobs(&self) -> [bool; 2] {
-        self.pickup.map(|p| p.is_some())
+        self.pickup.map(|p| p.is_holding())
     }
 
     /// All control positions for the two knob readings: structure and damping from the
@@ -392,10 +415,7 @@ impl ResonatorSurface {
         self.last_knobs = knobs;
         let mut positions = self.controls.positions;
         for (k, index) in KNOB_POSITIONS.into_iter().enumerate() {
-            if self.pickup[k].is_some_and(|p| (knobs[k] - p.anchor).abs() > PICKUP_DISTANCE) {
-                self.pickup[k] = None;
-            }
-            positions[index] = self.pickup[k].map_or(knobs[k], |p| p.value);
+            positions[index] = self.pickup[k].follow(knobs[k]);
         }
         positions
     }

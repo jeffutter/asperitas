@@ -22,7 +22,7 @@ tail_s = 2.9
 reference = "dry"
 note = """
 Mandolin, open A picked softly. Pressed at 0.6 s, held 3 s. The basic gesture with the default \
-voicing: listen to the swell, the level against the note, and the fade."""
+voicing: listen to the attack, the level against the note, and the release."""
 script = """
 0.6 gate=1
 3.6 gate=0
@@ -252,10 +252,10 @@ clip = "../instruments/octave_mandolin_chord.wav"
 processor = "pedal-drone"
 tail_s = 1.5
 note = """
-Fast swell and fade. Same clip and press as 'chord, octave mandolin', which has the default \
+Fast attack and release. Same clip and press as 'chord, octave mandolin', which has the default \
 voicing."""
 script = """
-0 swell_ms=300 fade_ms=600
+0 attack_ms=300 release_ms=600
 0.6 gate=1
 3.6 gate=0
 """
@@ -266,10 +266,10 @@ clip = "../instruments/octave_mandolin_chord.wav"
 processor = "pedal-drone"
 tail_s = 3.9
 note = """
-Slow swell and fade; the pad reaches full level only at the release. Same clip and press as \
+Slow attack and release; the pad reaches full level only at the release. Same clip and press as \
 'chord, octave mandolin', which has the default voicing."""
 script = """
-0 swell_ms=3000 fade_ms=3000
+0 attack_ms=3000 release_ms=3000
 0.6 gate=1
 3.6 gate=0
 """

@@ -58,8 +58,8 @@ knobs.txt` renders a clip through it (see [resonator.md](resonator.md#command-li
 ## Drone keys
 
 `Automation<DroneControls>` uses the same grammar and latch for the drone. The keys are `root_hz`,
-`level_db`, `cutoff_hz`, `resonance`, `gate`, `swell_ms`, `fade_ms`, `detune_cents` and `saw`, with the
-units, ranges and defaults in [drone.md](drone.md#controls). `gate` is the pedal: 1 is held, 0 is
+`level_db`, `cutoff_hz`, `resonance`, `gate`, `attack_ms`, `release_ms`, `detune_cents`, `saw`,
+`decay_ms` and `sustain`, with the units, ranges and defaults in [drone.md](drone.md#controls). `gate` is the pedal: 1 is held, 0 is
 released, and it is step-only.
 
 ## Pedal drone keys

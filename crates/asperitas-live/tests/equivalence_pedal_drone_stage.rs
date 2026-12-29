@@ -19,7 +19,7 @@ const BLOCK: usize = 32;
 /// Every control starts at its default, because the stage does. A press long after a note with the
 /// filter moving under it, and one during the fade.
 const SCRIPT: &str = "\
-0.01 swell_ms=100 fade_ms=150 detune_cents=12
+0.01 attack_ms=100 release_ms=150 detune_cents=12
 0.32 gate=1
 0.4 ramp cutoff_hz=2500 resonance=0.6
 0.5 gate=0

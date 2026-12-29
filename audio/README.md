@@ -126,7 +126,7 @@ modulation and tracking over the 440 Hz pluck: `modulated` (`follower_depth=0.5`
 `walk_depth=0.5`, `walk_rate_hz=2`, root 440) and `tracked` (`root_source=2`, manual root 110,
 which the tracker overrides to about 440).
 
-The one `drone` golden is its default voicing held from the start with a 200 ms swell. The drone
+The one `drone` golden is its default voicing held from the start with a 200 ms attack. The drone
 ignores its input, so the pluck only sets the length.
 
 **Size policy.** The goldens total about 15.1 MB (`du -sk audio/goldens`). Keep them under about

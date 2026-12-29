@@ -223,7 +223,7 @@ pub fn parse_resonator_controls(raw: &[String]) -> Result<ResonatorControls, Str
 }
 
 /// As [`parse_asperitas_controls`], for the pedal drone (real units, as
-/// `--params cutoff_hz=600 swell_ms=800`).
+/// `--params cutoff_hz=600 attack_ms=800`).
 pub fn parse_pedal_drone_controls(raw: &[String]) -> Result<PedalDroneControls, String> {
     controls_from_pairs(&parse_param_pairs(raw)?)
 }
@@ -753,7 +753,7 @@ mod tests {
         let peak = |y: &[Frame]| y.iter().flatten().fold(0.0f32, |m, v| m.max(v.abs()));
 
         // Pressed at 0.5 s, released at 2 s, silent by 2.5 s.
-        let base = "0 swell_ms=300 fade_ms=500\n0.5 gate=1\n";
+        let base = "0 attack_ms=300 release_ms=500\n0.5 gate=1\n";
         let plain = render(&format!("{base}2 gate=0\n"));
         let at = |s: f32| (s * 48_000.0) as usize;
         assert_eq!(peak(&plain[..at(0.5)]), 0.0);

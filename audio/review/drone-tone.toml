@@ -1,10 +1,10 @@
-# Tone and swell of the drone pad, side by side; see docs/reference/review.md (Drone review).
+# Tone and attack of the drone pad, side by side; see docs/reference/review.md (Drone review).
 # Render and open:
 #   cargo run --release -p asperitas-cli -- review audio/review/drone-tone.toml /private/tmp/drone-tone-review.html
 #   open /private/tmp/drone-tone-review.html
-# Paths resolve relative to this file. The NEW DEFAULT cases set nothing but the pedal, so they
-# are always the defaults in the code. The level of the saw cases brings them to the loudness the
-# sawtooth pad had. A test in crates/asperitas-cli/src/review.rs pins the roots.
+# Paths resolve relative to this file. The DEFAULT cases set nothing but the pedal, so they are
+# always the defaults in the code; every other case sets what it differs in. The level of the full
+# saw cases is that of the saw pad this one replaced, matched in loudness to saw 0.35. A test in crates/asperitas-cli/src/review.rs pins the roots.
 
 output_format = "flac"
 # From audio/README.md, section Attribution: required on any page with these clips.
@@ -16,206 +16,203 @@ from 44.1 to 48 kHz, one gain applied, short fades added, chords relabelled. The
 this page add a synthesized pad to them."""
 
 [[case]]
-name = "single note: current pad"
+name = "single note: full saw"
 clip = "../instruments/mandolin_single_note_soft.wav"
 processor = "pedal-drone"
 tail_s = 2.9
 reference = "dry"
 note = """
-Mandolin, open A picked softly. The pad as it was: full saw, 1.5 s swell. Compare every other \
+Mandolin, open A picked softly. Full saw, brighter filter, more detune, 1.5 s attack. Compare every other \
 'single note' case with this one."""
 script = """
-0 saw=1 cutoff_hz=900 resonance=0.25 detune_cents=7 swell_ms=1500 level_db=-14.85
+0 saw=1 cutoff_hz=900 resonance=0.25 detune_cents=7 attack_ms=1500 level_db=-14.85
 0.6 gate=1
 3.6 gate=0
 """
 
 [[case]]
-name = "single note: NEW DEFAULT"
+name = "single note: saw 0.35, 0.6 s attack"
 clip = "../instruments/mandolin_single_note_soft.wav"
 processor = "pedal-drone"
 tail_s = 2.9
 note = """
-Mandolin, open A picked softly. Softer harmonics, a slightly darker filter, less detune, 0.6 s \
-swell. Compare with 'single note: current pad'."""
+More of the saw than the default and a slower attack. Compare with 'single note: DEFAULT'."""
+script = """
+0 saw=0.35 attack_ms=600
+0.6 gate=1
+3.6 gate=0
+"""
+
+[[case]]
+name = "single note: DEFAULT"
+clip = "../instruments/mandolin_single_note_soft.wav"
+processor = "pedal-drone"
+tail_s = 2.9
+note = """
+The default voicing: close to a sine, like an organ, with a 0.4 s attack. Compare with \
+'single note: full saw'."""
 script = """
 0.6 gate=1
 3.6 gate=0
 """
 
 [[case]]
-name = "single note: rounder"
+name = "single note: saw 0.6, 0.6 s attack"
 clip = "../instruments/mandolin_single_note_soft.wav"
 processor = "pedal-drone"
 tail_s = 2.9
 note = """
-The new default with fewer harmonics still, close to a sine. Compare with 'single note: NEW \
-DEFAULT'."""
+More of the saw still. Compare with 'single note: saw 0.35, 0.6 s attack'."""
 script = """
-0 saw=0.1
+0 saw=0.6 attack_ms=600
 0.6 gate=1
 3.6 gate=0
 """
 
 [[case]]
-name = "single note: half way"
-clip = "../instruments/mandolin_single_note_soft.wav"
-processor = "pedal-drone"
-tail_s = 2.9
-note = """
-The new default with more of the saw left in. Compare with 'single note: NEW DEFAULT'."""
-script = """
-0 saw=0.6
-0.6 gate=1
-3.6 gate=0
-"""
-
-[[case]]
-name = "chord: current pad"
+name = "chord: full saw"
 clip = "../instruments/octave_mandolin_chord.wav"
 processor = "pedal-drone"
 tail_s = 2.9
 reference = "dry"
 note = """
-Octave mandolin, a strummed chord. The pad as it was: full saw, 1.5 s swell. Compare every \
+Octave mandolin, a strummed chord. Full saw, brighter filter, more detune, 1.5 s attack. Compare every \
 other 'chord' case with this one."""
 script = """
-0 saw=1 cutoff_hz=900 resonance=0.25 detune_cents=7 swell_ms=1500 level_db=-14.85
+0 saw=1 cutoff_hz=900 resonance=0.25 detune_cents=7 attack_ms=1500 level_db=-14.85
 0.6 gate=1
 3.6 gate=0
 """
 
 [[case]]
-name = "chord: NEW DEFAULT"
+name = "chord: saw 0.35, 0.6 s attack"
 clip = "../instruments/octave_mandolin_chord.wav"
 processor = "pedal-drone"
 tail_s = 2.9
 note = """
-Octave mandolin, a strummed chord. Softer harmonics, a slightly darker filter, less detune, \
-0.6 s swell. Compare with 'chord: current pad'."""
+More of the saw than the default and a slower attack. Compare with 'chord: DEFAULT'."""
+script = """
+0 saw=0.35 attack_ms=600
+0.6 gate=1
+3.6 gate=0
+"""
+
+[[case]]
+name = "chord: DEFAULT"
+clip = "../instruments/octave_mandolin_chord.wav"
+processor = "pedal-drone"
+tail_s = 2.9
+note = """
+The default voicing: close to a sine, like an organ, with a 0.4 s attack. Compare with \
+'chord: full saw'."""
 script = """
 0.6 gate=1
 3.6 gate=0
 """
 
 [[case]]
-name = "chord: rounder"
+name = "chord: saw 0.6, 0.6 s attack"
 clip = "../instruments/octave_mandolin_chord.wav"
 processor = "pedal-drone"
 tail_s = 2.9
 note = """
-The new default with fewer harmonics still, close to a sine. Compare with 'chord: NEW \
-DEFAULT'."""
+More of the saw still. Compare with 'chord: saw 0.35, 0.6 s attack'."""
 script = """
-0 saw=0.1
+0 saw=0.6 attack_ms=600
 0.6 gate=1
 3.6 gate=0
 """
 
 [[case]]
-name = "chord: half way"
+name = "chord: saw 0.35, 0.4 s attack"
 clip = "../instruments/octave_mandolin_chord.wav"
 processor = "pedal-drone"
 tail_s = 2.9
 note = """
-The new default with more of the saw left in. Compare with 'chord: NEW DEFAULT'."""
+As 'chord: saw 0.35, 0.6 s attack' with a faster attack."""
 script = """
-0 saw=0.6
+0 saw=0.35 attack_ms=400
 0.6 gate=1
 3.6 gate=0
 """
 
 [[case]]
-name = "chord: new tone, 0.4 s swell"
+name = "chord: saw 0.35, 0.8 s attack"
 clip = "../instruments/octave_mandolin_chord.wav"
 processor = "pedal-drone"
 tail_s = 2.9
 note = """
-The new default with a faster swell. Compare with 'chord: NEW DEFAULT' (0.6 s)."""
+As 'chord: saw 0.35, 0.6 s attack' with a slower attack."""
 script = """
-0 swell_ms=400
+0 saw=0.35 attack_ms=800
 0.6 gate=1
 3.6 gate=0
 """
 
 [[case]]
-name = "chord: new tone, 0.8 s swell"
+name = "chord: full saw, only darker"
 clip = "../instruments/octave_mandolin_chord.wav"
 processor = "pedal-drone"
 tail_s = 2.9
 note = """
-The new default with a slower swell. Compare with 'chord: NEW DEFAULT' (0.6 s)."""
+The full saw with the filter an octave lower and nothing else changed: what the cutoff knob \
+alone can do. Compare with 'chord: full saw' and 'chord: DEFAULT'."""
 script = """
-0 swell_ms=800
+0 saw=1 cutoff_hz=450 resonance=0.25 detune_cents=7 attack_ms=1500 level_db=-14.85
 0.6 gate=1
 3.6 gate=0
 """
 
 [[case]]
-name = "chord: old saw, only darker"
-clip = "../instruments/octave_mandolin_chord.wav"
-processor = "pedal-drone"
-tail_s = 2.9
-note = """
-The old pad with the filter an octave lower and nothing else changed: what the cutoff knob \
-alone can do. Compare with 'chord: current pad' and 'chord: NEW DEFAULT'."""
-script = """
-0 saw=1 cutoff_hz=450 resonance=0.25 detune_cents=7 swell_ms=1500 level_db=-14.85
-0.6 gate=1
-3.6 gate=0
-"""
-
-[[case]]
-name = "low root: current pad"
+name = "low root: full saw"
 clip = "../chords/08_F_min_p02.wav"
 processor = "pedal-drone"
 tail_s = 5.1
 reference = "dry"
 note = """
-Guitar strum, F minor: the lowest pad on this page. The pad as it was: full saw, 1.5 s swell. \
+Guitar strum, F minor: the lowest pad on this page. Full saw, brighter filter, more detune, 1.5 s attack. \
 Compare every other 'low root' case with this one."""
 script = """
-0 saw=1 cutoff_hz=900 resonance=0.25 detune_cents=7 swell_ms=1500 level_db=-14.85
+0 saw=1 cutoff_hz=900 resonance=0.25 detune_cents=7 attack_ms=1500 level_db=-14.85
 0.6 gate=1
 3.6 gate=0
 """
 
 [[case]]
-name = "low root: NEW DEFAULT"
+name = "low root: saw 0.35, 0.6 s attack"
 clip = "../chords/08_F_min_p02.wav"
 processor = "pedal-drone"
 tail_s = 5.1
 note = """
-Guitar strum, F minor: the lowest pad on this page. Softer harmonics, a slightly darker \
-filter, less detune, 0.6 s swell. Compare with 'low root: current pad'."""
+More of the saw than the default and a slower attack. Compare with 'low root: DEFAULT'."""
+script = """
+0 saw=0.35 attack_ms=600
+0.6 gate=1
+3.6 gate=0
+"""
+
+[[case]]
+name = "low root: DEFAULT"
+clip = "../chords/08_F_min_p02.wav"
+processor = "pedal-drone"
+tail_s = 5.1
+note = """
+The default voicing: close to a sine, like an organ, with a 0.4 s attack. Compare with \
+'low root: full saw'."""
 script = """
 0.6 gate=1
 3.6 gate=0
 """
 
 [[case]]
-name = "low root: rounder"
+name = "low root: saw 0.6, 0.6 s attack"
 clip = "../chords/08_F_min_p02.wav"
 processor = "pedal-drone"
 tail_s = 5.1
 note = """
-The new default with fewer harmonics still, close to a sine. Compare with 'low root: NEW \
-DEFAULT'."""
+More of the saw still. Compare with 'low root: saw 0.35, 0.6 s attack'."""
 script = """
-0 saw=0.1
-0.6 gate=1
-3.6 gate=0
-"""
-
-[[case]]
-name = "low root: half way"
-clip = "../chords/08_F_min_p02.wav"
-processor = "pedal-drone"
-tail_s = 5.1
-note = """
-The new default with more of the saw left in. Compare with 'low root: NEW DEFAULT'."""
-script = """
-0 saw=0.6
+0 saw=0.6 attack_ms=600
 0.6 gate=1
 3.6 gate=0
 """

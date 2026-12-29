@@ -134,7 +134,7 @@ mod tests {
     }
 
     const TWO_PRESSES: &str = "\
-0    swell_ms=50 fade_ms=200
+0    attack_ms=50 release_ms=200
 0.5  gate=1
 0.9  gate=0
 2.0  gate=1

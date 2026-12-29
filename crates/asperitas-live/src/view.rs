@@ -84,10 +84,12 @@ impl ViewSurface for PedalDroneControls {
         ("cutoff", 'w', 's'),
         ("resonance", 'e', 'd'),
         ("pedal", ' ', ' '),
-        ("swell", 'r', 'f'),
-        ("fade", 't', 'g'),
+        ("attack", 'r', 'f'),
+        ("release", 't', 'g'),
         ("detune", 'y', 'h'),
         ("saw", 'u', 'j'),
+        ("decay", 'i', 'k'),
+        ("sustain", 'o', 'l'),
     ];
     const PEDAL: Option<usize> = Some(3);
 
@@ -277,6 +279,7 @@ pub fn render_view<C: ViewSurface>(
 mod tests {
     use super::*;
     use asperitas_dsp::asperitas::ASPERITAS_PARAMS;
+    use asperitas_dsp::pedal_drone::PEDAL_DRONE_KNOB_COUNT;
 
     /// [`super::handle_key`] where neither the pedal mode nor the time matters.
     fn handle_key<C: ViewSurface>(controls: &C, key: KeyEvent) -> Action<C> {
@@ -627,7 +630,10 @@ mod tests {
             PedalDroneControls::PARAMS.len()
         );
         assert_eq!(PedalDroneControls::PARAMS[3].name, "gate");
-        let c = PedalDroneControls::default();
+        // From mid-travel, because the sustain's default is its maximum.
+        let mid = PedalDroneControls {
+            positions: [0.5; PEDAL_DRONE_KNOB_COUNT],
+        };
         let mut seen = std::collections::HashSet::new();
         for (i, &(label, up, down)) in PedalDroneControls::KEYS.iter().enumerate() {
             assert!(label.len() <= 9, "{label}");
@@ -635,11 +641,12 @@ mod tests {
                 continue;
             }
             assert!(seen.insert(up) && seen.insert(down), "{label}: key reused");
-            let Action::Set(next) = handle_key(&c, press(up)) else {
+            let Action::Set(next) = handle_key(&mid, press(up)) else {
                 panic!("{label}: {up} did nothing");
             };
-            assert!(next.positions[i] > c.positions[i], "{label}");
+            assert!(next.positions[i] > mid.positions[i], "{label}");
         }
+        let c = PedalDroneControls::default();
         assert!(readout_line(&c, 3).ends_with("[space]  up"));
         let Action::Set(held) = handle_key(&c, press(' ')) else {
             panic!("space did nothing");

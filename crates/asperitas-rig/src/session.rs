@@ -1490,14 +1490,14 @@ mod tests {
     }
 
     #[test]
-    fn a_press_script_sets_all_eight_drone_knobs_and_moves_the_pedal_once_per_edge() {
-        let plan = drone_plan("0 swell_ms=300\n1.5 gate=1\n2.6 gate=0\n");
+    fn a_press_script_sets_all_ten_drone_knobs_and_moves_the_pedal_once_per_edge() {
+        let plan = drone_plan("0 attack_ms=300\n1.5 gate=1\n2.6 gate=0\n");
         let t = plan.timeline().unwrap();
-        assert_eq!(t.knobs, (0..8).collect::<Vec<u8>>());
+        assert_eq!(t.knobs, (0..10).collect::<Vec<u8>>());
         assert_eq!(t.pre.iter().map(|p| p.0).collect::<Vec<_>>(), t.knobs);
         assert_eq!(t.pre[3], (3, 0), "the pedal starts up");
-        let swell = crate::knob::real_to_level("swell_ms", 300.0, Some(FX_PEDAL_DRONE)).unwrap();
-        assert_eq!(t.pre[4], (4, level_to_wire(swell.1).unwrap()));
+        let attack = crate::knob::real_to_level("attack_ms", 300.0, Some(FX_PEDAL_DRONE)).unwrap();
+        assert_eq!(t.pre[4], (4, level_to_wire(attack.1).unwrap()));
         let s = Duration::from_secs_f64;
         assert_eq!(t.timed, [(s(1.5), 3, u16::MAX), (s(2.6), 3, 0)]);
         assert_eq!(t.release_at, None);

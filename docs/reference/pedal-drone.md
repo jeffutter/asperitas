@@ -19,7 +19,7 @@ with the feature `drone`: button 1 is the pedal, see
 | pressed, nothing recent | silent until the next press, whatever is played meanwhile |
 | held | the root stays; new notes sound dry and change nothing in the pad |
 | released | the pad fades on the same root |
-| pressed during a fade | the pad swells from where it was and glides to the new root |
+| pressed during a fade | the pad swells from where it was to full level and glides to the new root |
 
 The 6 s count from the onset, so a note that has rung for longer no longer counts.
 
@@ -28,13 +28,13 @@ The output is dry plus pad and is not clamped. While the pad is silent it is the
 ## Controls
 
 Those of the [drone](drone.md#controls) without `root_hz`, which is an error here: `level_db`,
-`cutoff_hz`, `resonance`, `gate` (the pedal), `swell_ms`, `fade_ms`, `detune_cents`, `saw`. Ranges and
-defaults are the drone's own table.
+`cutoff_hz`, `resonance`, `gate` (the pedal), `attack_ms`, `release_ms`, `detune_cents`, `saw`, `decay_ms`, `sustain`.
+Ranges and defaults are the drone's own table.
 
 ## Command line
 
 ```
-0    swell_ms=800 fade_ms=1000
+0    attack_ms=800 release_ms=1000
 0.6  gate=1                        # press
 2.0  gate=0                        # release
 ```

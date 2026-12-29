@@ -1029,11 +1029,11 @@ mod tests {
         for (text, waits) in [
             // Long after the onset, and released.
             (
-                "0 swell_ms=300 fade_ms=300\n1.5 gate=1\n2.6 gate=0\n",
+                "0 attack_ms=300 release_ms=300\n1.5 gate=1\n2.6 gate=0\n",
                 false,
             ),
             // Right after it, so the press waits for the root, with the filter moving.
-            ("0 swell_ms=300\n0.05 gate=1\n1 cutoff_hz=600\n", true),
+            ("0 attack_ms=300\n0.05 gate=1\n1 cutoff_hz=600\n", true),
         ] {
             let (taken, pads) = synth_drone(&raw, text, 20, 6);
             assert_eq!(pads[0].did == PadChange::Waiting, waits, "{pads:?}");

@@ -17,18 +17,19 @@
 //!    resonance do between samples, so it stays stable while they move. Interpolated biquad
 //!    coefficients give no such guarantee (see the module `smooth`).
 //! 4. A soft limiter with a ceiling of 1, the identity up to half of it.
-//! 5. The swell/fade envelope and the output level.
+//! 5. The attack, decay, sustain and release envelope, and the output level.
 //!
 //! # Guarantees
 //!
 //! - Bound: the limiter output is at most 1 in magnitude and the envelope at most 1, so the output
 //!   never exceeds the linear level, which is at most 1.
-//! - Envelope: its position moves linearly in time and the amplitude is the smoothstep of it, which
-//!   has zero slope at both ends. The position is continuous when the gate flips part-way.
-//! - Silence: the output is exactly zero from `fade_ms` after the gate drops (within a sample or
-//!   two of rounding), and an idle drone does no work.
+//! - Envelope: every ramp moves linearly in time and the amplitude is a smoothstep of it, which has
+//!   zero slope at both ends. The amplitude is continuous whenever the gate flips, and after a
+//!   release it only falls.
+//! - Silence: the output is exactly zero from `release_ms` after the gate drops (within a sample or
+//!   two of rounding), whatever the envelope was doing, and an idle drone does no work.
 //! - A press from silence starts at the current settings, with no glide from an earlier root. A
-//!   press during a fade swells from where the fade was, and the root glides.
+//!   press during a release rises to full level from where the release was, and the root glides.
 
 use crate::excitation::soft_limit;
 use crate::param::{ParamSpec, Taper};
@@ -39,7 +40,7 @@ use core::f32::consts::{LN_2, PI, SQRT_2};
 use libm::{ceilf, expf as exp, logf as ln, powf, sqrtf, tanf};
 
 /// Number of controls in [`DRONE_PARAMS`].
-pub const DRONE_KNOB_COUNT: usize = 9;
+pub const DRONE_KNOB_COUNT: usize = 11;
 
 /// Parameter table for [`Drone`]; the only source of its ranges, tapers and defaults. `gate` is a
 /// switch: 1 is held, 0 is released.
@@ -85,15 +86,15 @@ pub const DRONE_PARAMS: [ParamSpec; DRONE_KNOB_COUNT] = [
         default: 0.0,
     },
     ParamSpec {
-        name: "swell_ms",
+        name: "attack_ms",
         unit: "ms",
         min: 10.0,
         max: 10_000.0,
         taper: Taper::Log,
-        default: 600.0,
+        default: 400.0,
     },
     ParamSpec {
-        name: "fade_ms",
+        name: "release_ms",
         unit: "ms",
         min: 10.0,
         max: 10_000.0,
@@ -114,7 +115,23 @@ pub const DRONE_PARAMS: [ParamSpec; DRONE_KNOB_COUNT] = [
         min: 0.0,
         max: 1.0,
         taper: Taper::Linear,
-        default: 0.35,
+        default: 0.1,
+    },
+    ParamSpec {
+        name: "decay_ms",
+        unit: "ms",
+        min: 10.0,
+        max: 10_000.0,
+        taper: Taper::Log,
+        default: 1000.0,
+    },
+    ParamSpec {
+        name: "sustain",
+        unit: "",
+        min: 0.0,
+        max: 1.0,
+        taper: Taper::Linear,
+        default: 1.0,
     },
 ];
 
@@ -123,10 +140,12 @@ const LEVEL: usize = 1;
 const CUTOFF: usize = 2;
 const RESONANCE: usize = 3;
 const GATE: usize = 4;
-const SWELL: usize = 5;
-const FADE: usize = 6;
+const ATTACK: usize = 5;
+const RELEASE: usize = 6;
 const DETUNE: usize = 7;
 const SAW: usize = 8;
+const DECAY: usize = 9;
+const SUSTAIN: usize = 10;
 
 /// How one voice relates to the root.
 struct Voicing {
@@ -196,7 +215,7 @@ const PAN_SEED: u32 = 0x200;
 const CUTOFF_SEED: u32 = 0x300;
 
 const ROOT_SMOOTH_MS: f32 = 50.0;
-/// Level, cutoff, resonance, detune and saw.
+/// Level, cutoff, resonance, detune, saw and sustain.
 const SMOOTH_MS: f32 = 20.0;
 
 /// Range the cutoff is held in after the drift: Hz, and a fraction of the sample rate.
@@ -209,7 +228,7 @@ const MAX_Q: f32 = 8.0;
 /// Largest phase step per sample; the polyBLEP correction needs less than half a cycle.
 const MAX_PHASE_STEP: f32 = 0.49;
 
-/// The envelope position at full level.
+/// The end of an envelope ramp.
 const FULL: u32 = 1 << 31;
 
 /// Parameters for [`Drone`]. NaN becomes the table default and other values clamp to the table
@@ -223,13 +242,17 @@ pub struct DroneParams {
     /// The drone sounds while this is true.
     pub gate: bool,
     /// Time from silence to full level.
-    pub swell_ms: f32,
-    /// Time from full level to silence.
-    pub fade_ms: f32,
+    pub attack_ms: f32,
+    /// Time from full level or `sustain` to silence. A release during the attack is over sooner.
+    pub release_ms: f32,
     /// How far the two copies of the root sit either side of it.
     pub detune_cents: f32,
     /// How much of a saw's harmonics the voices have: 1 is a saw, 0 almost a sine.
     pub saw: f32,
+    /// Time from full level to `sustain`, once the attack is over.
+    pub decay_ms: f32,
+    /// The level a held drone settles at, as a fraction of full level in linear amplitude.
+    pub sustain: f32,
 }
 
 impl Default for DroneParams {
@@ -247,10 +270,12 @@ impl DroneParams {
             cutoff_hz: v[CUTOFF],
             resonance: v[RESONANCE],
             gate: v[GATE] >= 0.5,
-            swell_ms: v[SWELL],
-            fade_ms: v[FADE],
+            attack_ms: v[ATTACK],
+            release_ms: v[RELEASE],
             detune_cents: v[DETUNE],
             saw: v[SAW],
+            decay_ms: v[DECAY],
+            sustain: v[SUSTAIN],
         }
     }
 }
@@ -323,10 +348,104 @@ fn waveform(p: f32, dt: f32, saw: f32) -> f32 {
     saw * (x - poly_blep(p, dt)) + (1.0 - saw) * round
 }
 
+/// The amplitude over a press: attack to full level, decay to the sustain level, release to silence.
+///
+/// It is the product of two smoothsteps, one of a ramp from silence to full level and one of a ramp
+/// from full level down to `sustain`, so each has its own timing and neither can lift the other
+/// above 1. The ramps are integers, 0 to [`FULL`], because the step of a long one is close to the
+/// resolution of an `f32` near 1 and rounding would change its length.
+struct Envelope {
+    /// How far the attack has come. 0 is silence.
+    position: u32,
+    /// How far the decay has come.
+    decayed: u32,
+    decaying: bool,
+    /// The gate at the last tick.
+    held: bool,
+    attack_step: u32,
+    decay_step: u32,
+    release_step: u32,
+    sustain: Smoother,
+}
+
+impl Envelope {
+    /// A silent envelope that has yet to be configured.
+    fn new() -> Self {
+        Self {
+            position: 0,
+            decayed: 0,
+            decaying: false,
+            held: false,
+            attack_step: FULL,
+            decay_step: FULL,
+            release_step: FULL,
+            sustain: Smoother::new(1.0, SMOOTH_MS, 48_000.0),
+        }
+    }
+
+    /// Take the times and the sustain level from sanitised `params`.
+    fn configure(&mut self, params: &DroneParams, sample_rate_hz: f32) {
+        // Rounded up, so a ramp never takes longer than asked.
+        let step = |ms: f32| {
+            let samples = (ms * sample_rate_hz / 1000.0).max(1.0);
+            ceilf(FULL as f32 / samples) as u32
+        };
+        self.attack_step = step(params.attack_ms);
+        self.decay_step = step(params.decay_ms);
+        self.release_step = step(params.release_ms);
+        self.sustain.update_sample_rate(SMOOTH_MS, sample_rate_hz);
+        self.sustain.set_target(params.sustain);
+    }
+
+    fn is_silent(&self) -> bool {
+        self.position == 0
+    }
+
+    fn reset(&mut self) {
+        self.position = 0;
+    }
+
+    /// The gain of the next sample, in `0..=1`.
+    #[inline]
+    fn tick(&mut self, gate: bool) -> f32 {
+        if self.position == 0 {
+            self.decayed = 0;
+            self.decaying = false;
+            self.sustain.snap();
+        }
+        if gate && !self.held {
+            self.decaying = false;
+        } else if gate && self.position == FULL && self.decayed == 0 {
+            self.decaying = true;
+        }
+        self.held = gate;
+
+        self.position = if gate {
+            self.position.saturating_add(self.attack_step).min(FULL)
+        } else {
+            self.position.saturating_sub(self.release_step)
+        };
+        if self.decaying {
+            // Through a release too: stopping here would bend the fall for nothing.
+            self.decayed = self.decayed.saturating_add(self.decay_step).min(FULL);
+        } else if gate {
+            // An attack from part-way through a release takes back what had decayed.
+            self.decayed = self.decayed.saturating_sub(self.attack_step);
+        }
+
+        let smoothstep = |ramp: u32| {
+            let x = ramp as f32 / FULL as f32;
+            x * x * (3.0 - 2.0 * x)
+        };
+        let dip = (1.0 - self.sustain.advance()) * smoothstep(self.decayed);
+        smoothstep(self.position) * (1.0 - dip)
+    }
+}
+
 /// The drone synth. See the module docs.
 pub struct Drone {
     sample_rate_hz: f32,
-    /// Sanitised params. The envelope steps derive from these and the sample rate, so
+    /// Sanitised params. The envelope's steps derive from these and the sample rate, so
     /// `set_params` and `set_sample_rate` commute.
     params: DroneParams,
     voices: [Voice; VOICES.len()],
@@ -341,11 +460,7 @@ pub struct Drone {
     level: Smoother,
     /// The two states of each channel's low-pass.
     filter: [[f32; 2]; 2],
-    /// Envelope position, 0 (silent) to [`FULL`]. An integer, because the step of a long swell is
-    /// close to the resolution of an `f32` near 1 and rounding would change the swell's length.
-    position: u32,
-    swell_step: u32,
-    fade_step: u32,
+    envelope: Envelope,
 }
 
 impl Default for Drone {
@@ -368,9 +483,7 @@ impl Default for Drone {
             saw: Smoother::new(0.0, SMOOTH_MS, FS),
             level: Smoother::new(0.0, SMOOTH_MS, FS),
             filter: [[0.0; 2]; 2],
-            position: 0,
-            swell_step: FULL,
-            fade_step: FULL,
+            envelope: Envelope::new(),
         };
         d.set_params(&DroneParams::default());
         d.reset();
@@ -386,16 +499,6 @@ impl Drone {
         d.set_params(params);
         d.reset();
         d
-    }
-
-    fn update_envelope_steps(&mut self) {
-        // Rounded up, so a swell or fade never takes longer than asked.
-        let step = |ms: f32| {
-            let samples = (ms * self.sample_rate_hz / 1000.0).max(1.0);
-            ceilf(FULL as f32 / samples) as u32
-        };
-        self.swell_step = step(self.params.swell_ms);
-        self.fade_step = step(self.params.fade_ms);
     }
 
     /// Put everything a press starts from in place: settings at their targets, phases staggered,
@@ -484,7 +587,7 @@ impl Processor for Drone {
         ] {
             s.update_sample_rate(SMOOTH_MS, hz);
         }
-        self.update_envelope_steps();
+        self.envelope.configure(&self.params, hz);
     }
 
     fn set_params(&mut self, params: &Self::Params) {
@@ -494,10 +597,12 @@ impl Processor for Drone {
             cutoff_hz: clean(params.cutoff_hz, &DRONE_PARAMS[CUTOFF]),
             resonance: clean(params.resonance, &DRONE_PARAMS[RESONANCE]),
             gate: params.gate,
-            swell_ms: clean(params.swell_ms, &DRONE_PARAMS[SWELL]),
-            fade_ms: clean(params.fade_ms, &DRONE_PARAMS[FADE]),
+            attack_ms: clean(params.attack_ms, &DRONE_PARAMS[ATTACK]),
+            release_ms: clean(params.release_ms, &DRONE_PARAMS[RELEASE]),
             detune_cents: clean(params.detune_cents, &DRONE_PARAMS[DETUNE]),
             saw: clean(params.saw, &DRONE_PARAMS[SAW]),
+            decay_ms: clean(params.decay_ms, &DRONE_PARAMS[DECAY]),
+            sustain: clean(params.sustain, &DRONE_PARAMS[SUSTAIN]),
         };
         self.root.ln.set_target(ln(p.root_hz));
         self.level.set_target(powf(10.0, p.level_db / 20.0));
@@ -508,24 +613,18 @@ impl Processor for Drone {
         self.detune.set_target(p.detune_cents);
         self.saw.set_target(p.saw);
         self.params = p;
-        self.update_envelope_steps();
+        self.envelope.configure(&self.params, self.sample_rate_hz);
     }
 
     /// The next frame of the drone. The input is ignored.
     fn tick(&mut self, _input: Frame) -> Frame {
-        if self.position == 0 {
+        if self.envelope.is_silent() {
             if !self.params.gate {
                 return [0.0, 0.0];
             }
             self.start();
         }
-        self.position = if self.params.gate {
-            self.position.saturating_add(self.swell_step).min(FULL)
-        } else {
-            self.position.saturating_sub(self.fade_step)
-        };
-        let x = self.position as f32 / FULL as f32;
-        let gain = x * x * (3.0 - 2.0 * x) * self.level.advance();
+        let gain = self.envelope.tick(self.params.gate) * self.level.advance();
         let sum = self.tick_voices();
         self.tick_filter(sum.map(|s| SUM_GAIN * s))
             .map(|s| gain * soft_limit(s, 1.0))
@@ -534,7 +633,7 @@ impl Processor for Drone {
     /// Silence, with the drift walks back at the start of their sequences. The params are kept: if
     /// the gate is on, the next tick starts a new press.
     fn reset(&mut self) {
-        self.position = 0;
+        self.envelope.reset();
         for v in &mut self.voices {
             v.pitch_drift.reset();
             v.pan_drift.reset();
@@ -585,6 +684,7 @@ impl DroneControls {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     const FS: f32 = 48_000.0;
 
@@ -592,8 +692,8 @@ mod tests {
     fn held() -> DroneParams {
         DroneParams {
             gate: true,
-            swell_ms: 10.0,
-            fade_ms: 10.0,
+            attack_ms: 10.0,
+            release_ms: 10.0,
             ..DroneParams::default()
         }
     }
@@ -770,10 +870,9 @@ mod tests {
     }
 
     #[test]
-    fn the_default_is_softer_than_a_saw_and_swells_in_under_a_second() {
+    fn the_default_is_almost_a_sine_and_swells_quickly_to_a_level_it_holds() {
         let p = DroneParams::default();
-        assert!(p.saw < 1.0, "{}", p.saw);
-        assert!((400.0..=800.0).contains(&p.swell_ms), "{}", p.swell_ms);
+        assert_eq!((p.saw, p.attack_ms, p.sustain), (0.1, 400.0, 1.0));
     }
 
     #[test]
@@ -793,34 +892,156 @@ mod tests {
         assert!((0.3..0.5).contains(&peak(&y)), "{}", peak(&y));
     }
 
+    fn envelope(fs: f32, params: &DroneParams) -> Envelope {
+        let mut e = Envelope::new();
+        e.configure(params, fs);
+        e
+    }
+
+    /// The gains of `n` ticks at `gate`.
+    fn gains(e: &mut Envelope, gate: bool, n: usize) -> Vec<f32> {
+        (0..n).map(|_| e.tick(gate)).collect()
+    }
+
+    /// Ticks at `gate` until the gain is within a millionth of `level`, which it must reach.
+    fn ticks_to(e: &mut Envelope, gate: bool, level: f32) -> i64 {
+        let n = (0..10_000_000).find(|_| (e.tick(gate) - level).abs() < 1e-6);
+        n.expect("the level is never reached") + 1
+    }
+
     #[test]
-    fn envelope_reaches_full_at_swell_ms_and_silence_at_fade_ms() {
+    fn each_stage_takes_its_time() {
         for fs in [44_100.0, 48_000.0, 96_000.0] {
             for ms in [10.0f32, 1500.0, 10_000.0] {
-                let mut p = DroneParams {
-                    swell_ms: ms,
-                    fade_ms: ms,
+                let p = DroneParams {
+                    attack_ms: ms,
+                    decay_ms: ms,
+                    release_ms: ms,
+                    sustain: 0.4,
                     ..held()
                 };
                 let n = (ms * fs / 1000.0) as i64;
-                let mut d = Drone::new(fs, &p);
-                let count = |d: &mut Drone, end: u32| {
-                    let mut ticks = 0;
-                    while d.position != end {
-                        d.tick([0.0; 2]);
-                        ticks += 1;
+                // Rounding the step up shortens a ramp by at most a thousandth. Close to its end a
+                // smoothstep is within the millionth, which is another thousandth.
+                let near = |t: i64| t <= n + 2 && t >= n - n / 500 - 1;
+                let mut e = envelope(fs, &p);
+                let up = ticks_to(&mut e, true, 1.0);
+                assert!(near(up), "attack {fs} {ms}: {up} of {n}");
+                let down = ticks_to(&mut e, true, 0.4);
+                assert!(near(down), "decay {fs} {ms}: {down} of {n}");
+                // It stays there.
+                for g in gains(&mut e, true, 1000) {
+                    assert!((g - 0.4).abs() < 2e-6, "{g}");
+                }
+                let off = ticks_to(&mut e, false, 0.0);
+                assert!(near(off), "release {fs} {ms}: {off} of {n}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_release_from_any_stage_only_falls_and_ends_in_exact_silence() {
+        let p = DroneParams {
+            attack_ms: 100.0,
+            decay_ms: 100.0,
+            release_ms: 50.0,
+            sustain: 0.3,
+            ..held()
+        };
+        // Mid-attack, mid-decay and from sustain.
+        for ticks in [2400, 7200, 12_000] {
+            let mut e = envelope(FS, &p);
+            gains(&mut e, true, ticks);
+            let fall = gains(&mut e, false, 2402);
+            assert!(fall.windows(2).all(|w| w[1] <= w[0]), "{ticks}");
+            assert!(fall[1000] > 0.0, "{ticks}");
+            assert_eq!(fall[2401], 0.0, "{ticks}");
+        }
+    }
+
+    #[test]
+    fn a_press_during_a_release_rises_to_full_within_the_attack_and_decays_again() {
+        let p = DroneParams {
+            attack_ms: 100.0,
+            decay_ms: 100.0,
+            release_ms: 50.0,
+            sustain: 0.3,
+            ..held()
+        };
+        // Released mid-attack, mid-decay and from sustain, for a while and for a moment.
+        for ticks in [2400, 7200, 12_000] {
+            for released in [1, 1200, 2300] {
+                let mut e = envelope(FS, &p);
+                gains(&mut e, true, ticks);
+                let from = *gains(&mut e, false, released).last().unwrap();
+                let rise = gains(&mut e, true, 14_400);
+                let full = rise.iter().position(|g| *g == 1.0).unwrap();
+                assert!(full <= 4800, "{ticks} {released}: {full}");
+                assert!(rise[0] >= from && rise[..=full].windows(2).all(|w| w[1] >= w[0]));
+                assert!((rise[14_399] - 0.3).abs() < 1e-6, "{}", rise[14_399]);
+            }
+        }
+    }
+
+    #[test]
+    fn at_full_sustain_the_decay_is_not_heard() {
+        let render = |decay_ms| {
+            let p = DroneParams { decay_ms, ..held() };
+            run(&mut Drone::new(FS, &p), 10_000)
+        };
+        assert_eq!(render(10.0), render(10_000.0));
+    }
+
+    fn arb_time() -> impl Strategy<Value = f32> {
+        prop_oneof![Just(10.0f32), Just(10_000.0), 10.0f32..200.0]
+    }
+
+    fn arb_envelope() -> impl Strategy<Value = DroneParams> {
+        let sustain = prop_oneof![Just(0.0f32), Just(1.0), 0.0f32..=1.0];
+        (arb_time(), arb_time(), arb_time(), sustain).prop_map(
+            |(attack_ms, decay_ms, release_ms, sustain)| DroneParams {
+                attack_ms,
+                decay_ms,
+                release_ms,
+                sustain,
+                ..DroneParams::default()
+            },
+        )
+    }
+
+    proptest! {
+        /// Whatever the settings and wherever the gate flips, the gain has no jump. A smoothstep is
+        /// at most 1.5 times as steep as its ramp.
+        #[test]
+        fn the_envelope_never_jumps(
+            steps in prop::collection::vec((arb_envelope(), any::<bool>(), 1usize..8000), 1..20),
+        ) {
+            let mut e = Envelope::new();
+            // Glides as the envelope's own does.
+            let mut sustain = Smoother::new(1.0, SMOOTH_MS, FS);
+            let mut level = 1.0f32;
+            let mut last = 0.0f32;
+            for (p, gate, ticks) in steps {
+                e.configure(&p, FS);
+                sustain.set_target(p.sustain);
+                let rate = |ms: f32| 1000.0 / (ms * FS);
+                // Up, or down; the decay runs beside either and is taken back at the attack's rate.
+                let position = rate(if gate { p.attack_ms } else { p.release_ms });
+                let decay = rate(p.decay_ms).max(rate(p.attack_ms));
+                for n in 0..ticks {
+                    if e.is_silent() {
+                        sustain.snap();
+                        level = p.sustain;
                     }
-                    ticks
-                };
-                // Rounding the step up shortens a ramp by at most a thousandth.
-                let near = |t: i64| t <= n + 2 && t >= n - n / 1000 - 1;
-                let up = count(&mut d, FULL);
-                assert!(near(up), "swell {fs} {ms}: {up} of {n}");
-                p.gate = false;
-                d.set_params(&p);
-                let down = count(&mut d, 0);
-                assert!(near(down), "fade {fs} {ms}: {down} of {n}");
-                assert_eq!(peak(&run(&mut d, 100)), 0.0);
+                    let g = e.tick(gate);
+                    prop_assert!((0.0..=1.0).contains(&g), "{}", g);
+                    let moved = sustain.advance();
+                    let glide = (moved - level).abs();
+                    level = moved;
+                    let allowed = 1.5 * (position + decay) + glide + 1e-6;
+                    prop_assert!((g - last).abs() <= allowed, "{} to {} at {}", last, g, n);
+                    last = g;
+                }
             }
         }
     }

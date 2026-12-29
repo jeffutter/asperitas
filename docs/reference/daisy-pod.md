@@ -479,28 +479,40 @@ Building `main` with the feature `drone` runs the [pedal drone](pedal-drone.md):
 button 1, and a pad swells on its root. It replaces the default patch, and enabling it together with
 `resonator` is a compile error.
 
-`cd firmware && make build BINARY=main FEATURES="seed3 drone" LAYOUT=bootloaded` (164,604 bytes against
-491,520). The RTT-only internal build fits too, at 111,984 bytes of 131,072.
+`cd firmware && make build BINARY=main FEATURES="seed3 drone" LAYOUT=bootloaded` (166,716 bytes against
+491,520). The RTT-only internal build fits too, at 113,704 bytes of 131,072.
 
 The mapping and the LEDs are host-tested (`asperitas_pod::drone_surface`). On a board, `main` enumerates,
 its audio keeps running (`AUDIO_EXIT` 0), and a press sent by the host turns LED 2 blue with nothing
 played, and off again on release (read from the LED's GPIO output registers, not by eye). Not tried on a
-board: button 1, the knobs, and the sound of the pad.
+board: button 1, the knobs and their pages, and the sound of the pad.
 
 | Input | Control |
 |---|---|
 | Button 1, held | The pedal (`gate`) |
 | Knob 1 | `cutoff_hz` |
 | Knob 2 | `level_db` |
+| Knob 1 while button 2 is held | `attack_ms` |
+| Knob 2 while button 2 is held | `release_ms` |
+| Knob 1 while the encoder is pressed | `decay_ms` |
+| Knob 2 while the encoder is pressed | `sustain` |
 | Encoder turn | `resonance`, 5 % of its range per detent, stopping at the ends |
-| Encoder click, button 2 | Nothing |
 
-`swell_ms`, `fade_ms`, `detune_cents` and `saw` stay at their defaults. The host can override every control
-(`CTL SET`), with these ids:
+Button 2 wins when the encoder is pressed as well. The pedal and the encoder turn work the same whatever
+is held.
 
-| Id | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
-|---|---|---|---|---|---|---|---|---|
-| Control | `level_db` | `cutoff_hz` | `resonance` | `gate` | `swell_ms` | `fade_ms` | `detune_cents` | `saw` |
+**Holding or letting go of button 2 or the encoder moves no control.** A control keeps its value until its
+knob has moved more than 2 % of its travel, and then jumps to the knob's position. That goes for `cutoff_hz` and
+`level_db` too when the knobs come back to them. At power-on those two follow the knobs at once.
+
+The envelope settings are lost at power-off, and no LED shows which pair the knobs work.
+
+`detune_cents` and `saw` stay at their defaults. The host can override every control (`CTL SET`), with
+these ids:
+
+| Id | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Control | `level_db` | `cutoff_hz` | `resonance` | `gate` | `attack_ms` | `release_ms` | `detune_cents` | `saw` | `decay_ms` | `sustain` |
 
 There are no presets, and `display` is ignored.
 
@@ -534,7 +546,7 @@ The callback never runs the root analysis. `firmware/src/root_analysis.rs`, whic
 `rig` uses too, copies the window to a task in thread mode, below audio and the controls, which run on the same interrupt executors as in the resonator build.
 While an analysis runs, the console and the LED blink wait for it.
 
-Statics take 34,684 bytes of DTCM, 8 KB of it the copy of the window. That leaves 96,388 bytes for the
+Statics take 34,832 bytes of DTCM, 8 KB of it the copy of the window. That leaves 96,240 bytes for the
 stack. `main` used 39,344 of them, measured as under [stack headroom](#stack-headroom-and-overruns) with
 nothing played, so without a root analysis. The `rig` build with the drone, which did run analyses, used
 50,944 of its 78,432.
@@ -570,11 +582,11 @@ From press to pad, in parts:
 | Note or strum to pad, pressed before the root is known | 191 ms (note), 188 ms (strum) after the clip's first sample | block of `DRONEPAD did=sounding` times 0.667 ms |
 | - of that, until the 180 ms window is full | 185.4 and 182.8 ms | first sample where the offline render, which analyses in no time, differs from the clip. The 3 to 5 ms over 180 are the clip's own start and the onset detector |
 | - of that, the analysis and the wait for the next block | 5.2 ms | the difference; the analysis itself logged 5.3 ms |
-| Swell | `swell_ms`, 600 ms by default | the control's value, not measured |
+| Attack | `attack_ms`, 400 ms by default | the control's value, not measured |
 | Converters, in and out together | 81 samples, 1.7 ms | the loop delay of [earlier captures](asperitas-rig.md) |
 
-So a press after the note has rung for 0.2 s starts the swell within about 6 ms, and a press together with
-the note about 0.19 s after it. The swell itself is by far the longest part.
+So a press after the note has rung for 0.2 s starts the attack within about 6 ms, and a press together with
+the note about 0.19 s after it. The attack itself is by far the longest part.
 
 ## No Pod support exists in daisy-embassy
 

@@ -309,8 +309,8 @@ mod tests {
         let mut c = PedalDroneControls::default();
         for (name, value) in [
             ("gate", f32::from(u8::from(pedal))),
-            ("swell_ms", 20.0),
-            ("fade_ms", 100.0),
+            ("attack_ms", 20.0),
+            ("release_ms", 100.0),
         ] {
             let i = PEDAL_DRONE_PARAMS
                 .iter()
@@ -398,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn a_release_fades_to_the_dry_input_in_fade_ms() {
+    fn a_release_fades_to_the_dry_input_in_release_ms() {
         let x = play(1.5, &[(0.1, A, 1.0)]);
         let (y, state) = run(&x, &[(0.6, true), (1.0, false)]);
         assert_eq!(state[at(1.0)], PedalState::Up);

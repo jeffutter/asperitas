@@ -18,7 +18,7 @@ use asperitas_live::{
 /// A press after the first note, one 20 ms after a later note (so it waits for its root), knob
 /// moves while held, and presses and releases off the block grid.
 const SCRIPT: &str = "\
-0 swell_ms=100 fade_ms=150
+0 attack_ms=100 release_ms=150
 0.2501 gate=1
 0.35 ramp cutoff_hz=2500
 0.5 gate=0
@@ -112,7 +112,7 @@ fn engine_matches_cli_process_at_any_host_buffer_size() {
 #[test]
 fn fixed_controls_match_with_uncut_host_buffers() {
     let clip = clip();
-    let script = "0 swell_ms=100\n";
+    let script = "0 attack_ms=100\n";
     let automation = Automation::<PedalDroneControls>::parse_for(script, SAMPLE_RATE).unwrap();
     let slot = Arc::new(ControlSlot::new(&automation.controls_at(0)));
     let held = {

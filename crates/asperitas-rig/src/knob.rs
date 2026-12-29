@@ -197,16 +197,18 @@ mod tests {
     }
 
     #[test]
-    fn the_drone_has_eight_knobs_and_the_pedal_is_the_fourth() {
+    fn the_drone_has_ten_knobs_and_the_pedal_is_the_fourth() {
         let names = [
             "level_db",
             "cutoff_hz",
             "resonance",
             "gate",
-            "swell_ms",
-            "fade_ms",
+            "attack_ms",
+            "release_ms",
             "detune_cents",
             "saw",
+            "decay_ms",
+            "sustain",
         ];
         for (i, name) in names.iter().enumerate() {
             assert_eq!(
@@ -215,8 +217,8 @@ mod tests {
                 "{name}"
             );
         }
-        assert!(check_knob_for_stage(FX_PEDAL_DRONE, 7).is_ok());
-        assert!(check_knob_for_stage(FX_PEDAL_DRONE, 8).is_err());
+        assert!(check_knob_for_stage(FX_PEDAL_DRONE, 9).is_ok());
+        assert!(check_knob_for_stage(FX_PEDAL_DRONE, 10).is_err());
         assert_eq!(resolve_knob("gate", None).unwrap(), 3);
         assert_eq!(real_to_level("gate", 1.0, None).unwrap(), (3, 1.0));
         let e = usage(resolve_knob("gain_db", Some(FX_PEDAL_DRONE)).unwrap_err());

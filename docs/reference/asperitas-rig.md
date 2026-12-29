@@ -285,8 +285,8 @@ asperitas-rig session --out run.console.zst --fx-f 3 --max-seconds 60 automation
 ```
 
 `press.txt` is an automation file with the [pedal drone's keys](automation.md#pedal-drone-keys). Knob ids:
-`00` `level_db`, `01` `cutoff_hz`, `02` `resonance`, `03` `gate` (the pedal), `04` `swell_ms`, `05`
-`fade_ms`, `06` `detune_cents`, `07` `saw`. Other builds refuse `f=03`, because the stage costs about 23 KB of RAM.
+`00` `level_db`, `01` `cutoff_hz`, `02` `resonance`, `03` `gate` (the pedal), `04` `attack_ms`, `05`
+`release_ms`, `06` `detune_cents`, `07` `saw`, `08` `decay_ms`, `09` `sustain`. Other builds refuse `f=03`, because the stage costs about 23 KB of RAM.
 
 The stage analyses the root outside the callback, as `main` does, and reports two things:
 
