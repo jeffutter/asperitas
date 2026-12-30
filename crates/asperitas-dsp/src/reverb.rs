@@ -9,6 +9,10 @@
 //!
 //! [`Reverb::wet`] returns the reverberation alone.
 //!
+//! The plate runs at half the sample rate, on the mean of each pair of samples, and its output is
+//! interpolated back. That halves what it costs and the room it takes. The tail is darkened far
+//! below the half rate's limit anyway.
+//!
 //! # Guarantees
 //!
 //! - **Bounded.** Each output is saturated to within 1.
@@ -29,7 +33,7 @@ use crate::random_walk::{RandomWalk, RandomWalkParams};
 use crate::smooth::{clean, sanitize, Smoother};
 
 /// Buffer length for the plate at 48 kHz.
-pub const REVERB_BUFFER_SAMPLES: usize = 65_536;
+pub const REVERB_BUFFER_SAMPLES: usize = 32_768;
 
 /// Number of controls in [`REVERB_PARAMS`].
 pub const REVERB_KNOB_COUNT: usize = 2;
@@ -194,7 +198,12 @@ pub struct Reverb<B: BorrowMut<[f32]>> {
     lines: [Line; LINES],
     /// Where each output listens, in samples back.
     taps: [[usize; 7]; 2],
-    sample_rate_hz: f32,
+    /// The rate the plate runs at, half the sample rate.
+    plate_hz: f32,
+    /// The first sample of a pair, waiting for the second.
+    held: Option<f32>,
+    /// What the plate put out for the last pair.
+    latest: Frame,
     controls: ReverbControls,
     mix: Smoother,
     decay: Smoother,
@@ -213,7 +222,9 @@ impl<B: BorrowMut<[f32]>> Reverb<B> {
             buffer,
             lines: [Line::default(); LINES],
             taps: [[1; 7]; 2],
-            sample_rate_hz: 48_000.0,
+            plate_hz: 24_000.0,
+            held: None,
+            latest: [0.0; 2],
             controls: controls.clone(),
             mix: Smoother::new(0.0, SMOOTH_MS, 48_000.0),
             decay: Smoother::new(0.0, SMOOTH_MS, 48_000.0),
@@ -241,13 +252,14 @@ impl<B: BorrowMut<[f32]>> Reverb<B> {
         if !(hz.is_finite() && hz > 0.0) {
             return;
         }
-        self.sample_rate_hz = hz;
+        let plate_hz = 0.5 * hz;
+        self.plate_hz = plate_hz;
         self.mix.update_sample_rate(SMOOTH_MS, hz);
-        self.decay.update_sample_rate(SMOOTH_MS, hz);
+        self.decay.update_sample_rate(SMOOTH_MS, plate_hz);
         for walk in &mut self.moves {
-            walk.set_sample_rate(hz);
+            walk.set_sample_rate(plate_hz);
         }
-        self.damping_alpha = one_pole(DAMPING_HZ, hz);
+        self.damping_alpha = one_pole(DAMPING_HZ, plate_hz);
         self.reset();
     }
 
@@ -275,12 +287,14 @@ impl<B: BorrowMut<[f32]>> Reverb<B> {
         }
         self.damped = [0.0; 2];
         self.out = [0.0; 2];
+        self.held = None;
+        self.latest = [0.0; 2];
     }
 
     /// Cut the buffer into the lines, shrinking them all alike if it is too short.
     fn lay_out(&mut self) {
         let len = self.buffer.borrow().len();
-        let mut scale = (self.sample_rate_hz / PAPER_HZ).min(1e6);
+        let mut scale = (self.plate_hz / PAPER_HZ).min(1e6);
         let total = LENGTHS.iter().sum::<usize>() as f32 + 4.0 * EXCURSION;
         // Two samples per line are lost to rounding and interpolation.
         scale = scale.min(len.saturating_sub(3 * LINES) as f32 / total);
@@ -319,11 +333,31 @@ impl<B: BorrowMut<[f32]>> Reverb<B> {
             return [0.0; 2];
         }
         let [left, right] = input.map(|v| sanitize(v).clamp(-16.0, 16.0));
+        let x = 0.5 * (left + right);
+        let newest = self.latest;
+        let out = match self.held.take() {
+            None => {
+                self.held = Some(x);
+                newest
+            }
+            Some(first) => {
+                let next = self.plate(0.5 * (first + x));
+                self.latest = next;
+                core::array::from_fn(|c| 0.5 * (newest[c] + next[c]))
+            }
+        };
+        let mix = self.mix.advance();
+        out.map(|v| mix * v)
+    }
+
+    /// One sample of the plate, at its own rate.
+    #[inline]
+    fn plate(&mut self, input: f32) -> Frame {
         let decay = self.decay.advance();
         let diffusion = (decay + 0.15).clamp(0.25, 0.5);
         let buffer = self.buffer.borrow_mut();
 
-        let mut x = 0.5 * (left + right);
+        let mut x = input;
         for (line, g) in self.lines.iter_mut().zip(INPUT_GAINS) {
             x = line.all_pass(buffer, x, g, line.delay as f32);
         }
@@ -344,14 +378,13 @@ impl<B: BorrowMut<[f32]>> Reverb<B> {
             self.out[side] = half[3].delayed(buffer, v);
         }
 
-        let mix = self.mix.advance();
         core::array::from_fn(|channel| {
             let sum: f32 = TAPS[channel]
                 .iter()
                 .zip(&self.taps[channel])
                 .map(|(&(line, _, sign), &ago)| sign * self.lines[line].at(buffer, ago))
                 .sum();
-            mix * saturate(OUTPUT_GAIN * sum)
+            saturate(OUTPUT_GAIN * sum)
         })
     }
 }

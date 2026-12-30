@@ -34,7 +34,7 @@ been judged by ear.
 
 In `drone-echo` a plate reverb (Dattorro, "Effect Design, Part 1", 1997) hears the pad and the
 echoes, never the dry signal, so what is played with the pedal up stays dry. Its method, guarantees
-and buffer (`REVERB_BUFFER_SAMPLES`, 256 KiB) are in the module docs of `reverb.rs`.
+and buffer (`REVERB_BUFFER_SAMPLES`, 128 KiB) are in the module docs of `reverb.rs`.
 
 | key | range | taper | default | |
 |---|---|---|--:|---|
@@ -56,6 +56,9 @@ In `drone-echo` the drone's `gate` is the pedal for the echo too:
 `echo` alone has no pedal and always records. In code this is `Echo::set_held`.
 
 ## How it works
+
+The echo and the reverb both run at half the sample rate, on the mean of each pair of samples, and
+their output is interpolated back. The dry signal is untouched.
 
 1. **Recording.** While held, the mono input, high-passed at 80 Hz and with its attacks ducked by
    `echo_soften` (the gain is how far an envelope that takes 60 ms to rise is behind the peaks), plus the echoes times the feedback, is high-passed at 80 Hz again, goes
@@ -88,10 +91,12 @@ The proofs are in the module docs, the tests in `echo.rs` and `tests/property_te
 
 ## The buffer
 
-The caller provides it, so that the firmware can put it in SDRAM. `ECHO_BUFFER_SAMPLES` is 557056
-`f32`, a little over 2 MiB. The last 32768 hold the delays of the smear; of the rest Half is the line and half the history a press reads from, 5.46 s each at 48 kHz. The octave up reaches back three lengths, 4.8 s at the longest. A
-shorter buffer or a higher sample rate caps the length at about a third of the buffer, and with less
-than two crossfades of room (about 13300 samples at 48 kHz) there is no echo. It needs no clearing.
+The caller provides it, so that the firmware can put it in SDRAM. `ECHO_BUFFER_SAMPLES` is 278528
+`f32`, a little over 1 MiB. The last 16384 hold the delays of the smear; of the rest half is the line
+and half the history a press reads from, 5.46 s each at 48 kHz. The octave up reaches back three
+lengths, 4.8 s at the longest. A shorter buffer or a higher sample rate caps the length at about a
+third of the buffer, and with less than two crossfades of room (about 7300 samples at 48 kHz) there
+is no echo. It needs no clearing.
 
 ## Command line
 
@@ -109,6 +114,6 @@ A page of rendered takes across length, feedback and mix, for listening:
 
 ## Cost
 
-`cargo run --release -p asperitas-dsp --features std --example echo_cost`, on the development Mac:
-0.6 to 0.8 us per 32-frame block, 0.1 % of its 667 us. That says little about the device, where the buffer
-is in slower memory. The cost there has not been measured.
+On the board, worst of 6000 blocks with the buffers in cached SDRAM: echo 101 us and reverb 94 us of
+the 667 us block ([`captures/ASP-191/`](../../captures/ASP-191/README.md)). On a development machine:
+`cargo run --release -p asperitas-dsp --features std --example echo_cost`.

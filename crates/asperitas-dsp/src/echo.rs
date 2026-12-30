@@ -29,6 +29,13 @@
 //! all-pass delays, which blurs attacks and, being in the loop, blurs each repeat further. The
 //! low-pass darkens each repeat and limits what the octave-up reader folds back.
 //!
+//! # Half rate
+//!
+//! All of the above runs at half the sample rate, on the mean of each pair of samples, and the
+//! echoes are interpolated back. That halves what it costs and the buffer it takes, and the
+//! recording is darkened far below the half rate's limit anyway. Lengths and times below the
+//! interface, in samples, count at that rate.
+//!
 //! # The pedal
 //!
 //! A caller with a pedal ([`Echo::set_held`]) lets in only what is played while it is down, and what
@@ -74,8 +81,8 @@ use crate::random_walk::{RandomWalk, RandomWalkParams};
 use crate::smooth::{clean, sanitize, Smoother};
 
 /// Buffer length for the whole range of `echo_length_ms` at 48 kHz: line and history of 5.46 s
-/// each, and the all-pass stages that smear them; a little over 2 MiB.
-pub const ECHO_BUFFER_SAMPLES: usize = 524_288 + SMEAR_SAMPLES;
+/// each, and the all-pass stages that smear them; a little over 1 MiB.
+pub const ECHO_BUFFER_SAMPLES: usize = 262_144 + SMEAR_SAMPLES;
 
 /// Number of controls in [`ECHO_PARAMS`].
 pub const ECHO_KNOB_COUNT: usize = 9;
@@ -202,7 +209,7 @@ const SMEAR_GAIN: f32 = 0.7;
 const SMEAR_FLOOR: f32 = 1e-6;
 /// Room for the stages of both lines, at the end of the buffer. Enough for 48 kHz; at a higher rate
 /// or in a short buffer the delays shrink to fit.
-const SMEAR_SAMPLES: usize = 32_768;
+const SMEAR_SAMPLES: usize = 16_384;
 
 /// An attack is what rises faster than this follows.
 const SOFTEN_RISE_MS: f32 = 60.0;
@@ -382,7 +389,12 @@ pub struct Echo<B: BorrowMut<[f32]>> {
     restart: bool,
     /// Samples recorded since the last reset.
     clock: u64,
+    /// The rate the echo runs at, half the sample rate.
     sample_rate_hz: f32,
+    /// The first sample of a pair, waiting for the second.
+    pending: Option<f32>,
+    /// The echoes of the last pair.
+    latest: Frame,
     /// The controls the targets below were derived from.
     controls: EchoControls,
     width: f32,
@@ -447,7 +459,9 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
             catch: None,
             restart: false,
             clock: 0,
-            sample_rate_hz: 48_000.0,
+            sample_rate_hz: 24_000.0,
+            pending: None,
+            latest: [0.0; 2],
             controls: controls.clone(),
             width: 0.0,
             length: 0,
@@ -527,6 +541,25 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
         if self.max_length < 2 * self.fade {
             return [0.0; 2];
         }
+        let [left, right] = input.map(|v| sanitize(v).clamp(-MAX_INPUT, MAX_INPUT));
+        let mono = 0.5 * (left + right);
+        let newest = self.latest;
+        match self.pending.take() {
+            None => {
+                self.pending = Some(mono);
+                newest
+            }
+            Some(first) => {
+                let next = self.advance(0.5 * (first + mono));
+                self.latest = next;
+                core::array::from_fn(|c| 0.5 * (newest[c] + next[c]))
+            }
+        }
+    }
+
+    /// One sample of the echo, at its own rate.
+    #[inline]
+    fn advance(&mut self, input: f32) -> Frame {
         self.follow_length();
 
         let octave_level = OCTAVE_LEVEL * self.octaves.advance();
@@ -665,9 +698,7 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
     }
 
     #[inline]
-    fn record(&mut self, input: Frame, echoes: f32) {
-        let [left, right] = input.map(|v| sanitize(v).clamp(-MAX_INPUT, MAX_INPUT));
-        let mono = 0.5 * (left + right);
+    fn record(&mut self, mono: f32, echoes: f32) {
         self.highpass = sanitize(self.highpass + self.highpass_alpha * (mono - self.highpass));
         let dry = self
             .softener
@@ -736,6 +767,7 @@ impl<B: BorrowMut<[f32]>> Processor for Echo<B> {
         if !(hz.is_finite() && hz > 0.0) {
             return;
         }
+        let hz = 0.5 * hz;
         self.sample_rate_hz = hz;
         for smoother in [
             &mut self.send,
@@ -815,6 +847,8 @@ impl<B: BorrowMut<[f32]>> Processor for Echo<B> {
         self.place = 0.0;
         self.ending = None;
         self.grain = self.next_grain();
+        self.pending = None;
+        self.latest = [0.0; 2];
     }
 }
 
