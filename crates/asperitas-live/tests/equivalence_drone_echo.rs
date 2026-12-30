@@ -97,7 +97,7 @@ fn engine_matches_cli_process_at_any_host_buffer_size() {
     assert!(presses.iter().any(|p| p.root().is_some()), "{presses:?}");
     let first_press = (0.2501 * f64::from(SAMPLE_RATE)) as usize;
     let echo = first_difference(&want, &clip).expect("the echo never sounded");
-    assert!(echo < first_press, "no echo before the pad, at {echo}");
+    assert!(echo >= first_press, "an echo with the pedal up, at {echo}");
     for external in [false, true] {
         for host in [1, 31, 33, 128, 480, 1024] {
             let got = live(&clip, external, || host);

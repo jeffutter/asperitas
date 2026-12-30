@@ -184,14 +184,14 @@ contain GuitarSet audio, so keep the attribution wherever they are published.
 
 ## Echo review
 
-[audio/review/echo.toml](../../audio/review/echo.toml) holds the cases for the [echo](echo.md): length
-on a single note, feedback on a fast run, mix on a chord, and the echo beside the held drone on a chord
-and a guitar strum. The cases named "DEFAULT" set no echo knob. The roots of the drone cases are pinned
-by a test in `review.rs`.
+[audio/review/echo.toml](../../audio/review/echo.toml) holds the cases for the [echo](echo.md) under
+the pedal: a take with two presses and playing between them (`echo-pedal-take.wav`, corpus clips on a
+timeline) at the defaults, without the drone, at full mix and at the longest length, and a guitar
+strum. The cases named "DEFAULT" set no echo knob. The roots are pinned by a test in `review.rs`.
 
 ```bash
 cargo run --release -p asperitas-cli -- review audio/review/echo.toml /private/tmp/echo-review.html
 open /private/tmp/echo-review.html
 ```
 
-The page is about 11 MB and deterministic. It contains GuitarSet audio, so keep the attribution.
+The page is about 6 MB and deterministic. It contains GuitarSet audio, so keep the attribution.

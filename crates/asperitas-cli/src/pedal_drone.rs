@@ -253,17 +253,15 @@ mod tests {
     }
 
     #[test]
-    fn drone_echo_is_the_two_renders_added_and_logs_the_same_presses() {
+    fn drone_echo_echoes_only_from_the_pedal_and_logs_the_same_presses() {
         let clip = two_notes();
         let with_echo = format!("0 echo_length_ms=300\n{TWO_PRESSES}");
         let both = process_with("drone-echo", &clip, &[], Some(&with_echo)).unwrap();
         let drone = process(&clip, &[], Some(TWO_PRESSES)).unwrap();
-        let echo = process_with("echo", &clip, &["echo_length_ms=300"], None).unwrap();
-        for n in 0..clip.len() {
-            for ch in 0..2 {
-                let sum = drone[n][ch] + echo[n][ch] - clip[n][ch];
-                assert!((both[n][ch] - sum).abs() < 1e-6, "{n}");
-            }
+        // Nothing before the first press; then echoes, still there after the release.
+        assert_eq!(both[..AT(0.5)], drone[..AT(0.5)]);
+        for range in [AT(0.5)..AT(0.9), AT(1.1)..AT(1.4)] {
+            assert_ne!(both[range.clone()], drone[range]);
         }
         let presses = render_with_echo(
             &Automation::parse_for(&with_echo, 48_000).unwrap(),

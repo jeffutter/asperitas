@@ -148,8 +148,8 @@ fn drone_echo_render_does_not_allocate() {
     let before = ALLOCS.with(|c| c.get());
     for (i, input) in clip.chunks(480).cycle().take(400).enumerate() {
         let mut controls = DroneEchoControls::default();
-        // The echo alone, then the pad alone once the echoes are over, then both.
-        controls.positions[3] = f32::from(u8::from(i % 60 >= 30 && i >= 100));
+        // Both, then the pad alone once the echoes are over, then both.
+        controls.positions[3] = f32::from(u8::from(i % 60 >= 30));
         controls.positions[10] = f32::from(u8::from(!(100..300).contains(&i)));
         controls.positions[12] = (i % 7) as f32 / 10.0;
         slot.write(&controls);

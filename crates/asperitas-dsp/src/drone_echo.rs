@@ -4,7 +4,9 @@
 //! output = input + pad + echoes
 //! ```
 //!
-//! The echo hears only the input, never the pad. Each part keeps its own guarantees: see
+//! The echo hears only the input, never the pad. The drone's pedal (`gate`) holds both: the echo
+//! takes in what is played while it is down and what was just played when it goes down, and after
+//! the release its tail rings out beside the fading pad. Each part keeps its own guarantees: see
 //! [`pedal_drone`](crate::pedal_drone) and [`echo`](crate::echo).
 
 use core::borrow::BorrowMut;
@@ -66,6 +68,14 @@ impl DroneEchoControls {
     }
 }
 
+fn pedal_down(controls: &DroneEchoControls) -> bool {
+    let gate = DRONE_ECHO_PARAMS
+        .iter()
+        .position(|p| p.name == "gate")
+        .expect("the drone has a gate");
+    DRONE_ECHO_PARAMS[gate].from_normalised(controls.positions[gate]) >= 0.5
+}
+
 /// The drone and the echo in parallel. See the module docs. The parts are public for a caller that
 /// runs the drone's root analysis elsewhere.
 pub struct DroneEcho<B: BorrowMut<[f32]>> {
@@ -76,9 +86,13 @@ pub struct DroneEcho<B: BorrowMut<[f32]>> {
 impl<B: BorrowMut<[f32]>> DroneEcho<B> {
     /// Both parts having heard nothing. See [`Echo::new`] for `buffer`.
     pub fn new(sample_rate_hz: f32, buffer: B, controls: &DroneEchoControls) -> Self {
+        let mut echo = Echo::new(sample_rate_hz, buffer, &controls.echo());
+        echo.set_held(pedal_down(controls));
+        // A pedal that starts up has nothing to ramp down from.
+        echo.reset();
         Self {
             drone: PedalDrone::new(sample_rate_hz, &controls.drone()),
-            echo: Echo::new(sample_rate_hz, buffer, &controls.echo()),
+            echo,
         }
     }
 }
@@ -94,6 +108,7 @@ impl<B: BorrowMut<[f32]>> Processor for DroneEcho<B> {
     fn set_params(&mut self, controls: &DroneEchoControls) {
         self.drone.set_params(&controls.drone());
         self.echo.set_params(&controls.echo());
+        self.echo.set_held(pedal_down(controls));
     }
 
     fn tick(&mut self, input: Frame) -> Frame {
@@ -134,6 +149,8 @@ mod tests {
         let mut both = DroneEcho::new(FS, buffer(), &up);
         let mut drone = PedalDrone::new(FS, &up.drone());
         let mut echo = Echo::new(FS, buffer(), &up.echo());
+        echo.set_held(false);
+        echo.reset();
         let (mut pad_peak, mut echo_peak) = (0.0f32, 0.0f32);
         for n in 0..3 * 48_000 {
             let t = n as f32 / FS;
@@ -142,6 +159,7 @@ mod tests {
             if n == 24_000 {
                 both.set_params(&down);
                 drone.set_params(&down.drone());
+                echo.set_held(true);
             }
             let (y, with_pad, echoes) = (both.tick(x), drone.tick(x), echo.wet(x));
             for ch in 0..2 {
@@ -166,6 +184,55 @@ mod tests {
         let c = DroneEchoControls::default();
         assert_eq!(c.drone(), PedalDroneControls::default());
         assert_eq!(c.echo(), EchoControls::default());
+    }
+
+    /// Echo peak per half second for a note at `note_s` and the pedal down over `held`.
+    fn echo_peaks(note_s: f32, held: (f32, f32)) -> Vec<f32> {
+        let up = DroneEchoControls::default();
+        let mut down = up.clone();
+        down.positions[index("gate")] = 1.0;
+        let mut with = DroneEcho::new(FS, vec![0.0; ECHO_BUFFER_SAMPLES], &up);
+        let mut peaks = vec![0.0f32; 16];
+        for n in 0..8 * 48_000 {
+            let t = n as f32 / FS;
+            if n == (held.0 * FS) as usize {
+                with.set_params(&down);
+            }
+            if n == (held.1 * FS) as usize {
+                with.set_params(&up);
+            }
+            let age = t - note_s;
+            let v = if (0.0..0.3).contains(&age) {
+                0.4 * (TAU * ((220.0 * t) % 1.0)).sin() * (1.0 - age / 0.3)
+            } else {
+                0.0
+            };
+            let echoes = with.echo.wet([v; 2]);
+            let slot = &mut peaks[n / 24_000];
+            *slot = slot.max(echoes[0].abs()).max(echoes[1].abs());
+            with.drone.tick([v; 2]);
+        }
+        peaks
+    }
+
+    #[test]
+    fn the_pedal_lets_in_what_was_just_played_and_what_is_played_while_down() {
+        let loudest = |p: &[f32]| p.iter().fold(0.0f32, |a, v| a.max(*v));
+        // Just before the press, and while it is down.
+        assert!(loudest(&echo_peaks(0.5, (1.0, 2.0))) > 0.05);
+        assert!(loudest(&echo_peaks(1.2, (1.0, 2.0))) > 0.05);
+        // After the release, long before the press, and with no press at all.
+        assert!(loudest(&echo_peaks(2.5, (1.0, 2.0))) < 1e-6);
+        assert!(loudest(&echo_peaks(0.5, (3.0, 4.0))) < 1e-6);
+        assert!(loudest(&echo_peaks(0.5, (9.0, 9.5))) < 1e-6);
+    }
+
+    #[test]
+    fn the_tail_rings_on_after_the_release() {
+        let p = echo_peaks(0.5, (1.0, 2.0));
+        // Half seconds 6 to 10: from 1 s to 3 s after the release.
+        assert!(p[6..10].iter().any(|v| *v > 0.005), "{p:?}");
+        assert!(p[14] < p[4], "{p:?}");
     }
 
     #[test]

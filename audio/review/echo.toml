@@ -1,4 +1,4 @@
-# Reverse echoes across length, feedback and mix, alone and beside the drone pad; see
+# The pedal holding the drone and the reverse echoes, and the echoes on their own; see
 # docs/reference/review.md (Echo review).
 # Render and open:
 #   cargo run --release -p asperitas-cli -- review audio/review/echo.toml /private/tmp/echo-review.html
@@ -6,6 +6,8 @@
 # Paths resolve relative to this file. The DEFAULT cases set no echo knob, so they are always the
 # defaults in the code; every other case sets what it differs in. A test in
 # crates/asperitas-cli/src/review.rs pins the roots of the drone cases.
+# echo-pedal-take.wav is corpus clips placed on a timeline: the octave mandolin chord at 0 s and the
+# soft mandolin note at 5 and 8.5 s.
 
 output_format = "flac"
 # From audio/README.md, section Attribution: required on any page with these clips.
@@ -17,192 +19,76 @@ from 44.1 to 48 kHz, one gain applied, short fades added, chords relabelled. The
 this page add reversed echoes of them and a synthesized pad."""
 
 [[case]]
-name = "single note: DEFAULT"
-clip = "../instruments/mandolin_single_note_soft.wav"
-processor = "echo"
-tail_s = 5.0
-reference = "dry"
-note = """
-Mandolin, open A picked softly, every knob at its default (length 500 ms, feedback 0.35, mix \
-0.5). Listen for the note coming back reversed, swelling into its attack. Compare every other \
-'single note' case with this one."""
-
-[[case]]
-name = "single note: length 150 ms"
-clip = "../instruments/mandolin_single_note_soft.wav"
-processor = "echo"
-tail_s = 5.0
-note = """
-Only the length changed. Short grains, and no octaves at this length: listen for whether it \
-reads as an echo or as a stutter. Compare with 'single note: DEFAULT'."""
-params = ["echo_length_ms=150"]
-
-[[case]]
-name = "single note: length 1000 ms"
-clip = "../instruments/mandolin_single_note_soft.wav"
-processor = "echo"
-tail_s = 5.0
-note = """
-Only the length changed. Length also sets the octaves: none up to 200 ms, full at 1600 ms. \
-Compare with 'single note: DEFAULT'."""
-params = ["echo_length_ms=1000"]
-
-[[case]]
-name = "single note: length 1600 ms"
-clip = "../instruments/mandolin_single_note_soft.wav"
-processor = "echo"
-tail_s = 5.0
-note = """
-Only the length changed, to the longest there is. Length also sets the octaves: none up to 200 \
-ms, full at 1600 ms. Listen for whether the octaves are too much. Compare with 'single note: \
-length 1000 ms'."""
-params = ["echo_length_ms=1600"]
-
-[[case]]
-name = "fast run: DEFAULT"
-clip = "../instruments/mandolin_fast_run.wav"
-processor = "echo"
-tail_s = 5.0
-reference = "dry"
-note = """
-Mandolin, a fast run, every knob at its default. The echoes sound under the playing here: listen \
-for whether they get in its way. Compare every other 'fast run' case with this one."""
-
-[[case]]
-name = "fast run: feedback 0"
-clip = "../instruments/mandolin_fast_run.wav"
-processor = "echo"
-tail_s = 5.0
-note = """
-Only the feedback changed: every note comes back once. Compare with 'fast run: DEFAULT'."""
-params = ["echo_feedback=0"]
-
-[[case]]
-name = "fast run: feedback 0.7"
-clip = "../instruments/mandolin_fast_run.wav"
-processor = "echo"
-tail_s = 5.0
-note = """
-Only the feedback changed. Listen for how the repeats pile up and get darker. Compare with 'fast \
-run: DEFAULT'."""
-params = ["echo_feedback=0.7"]
-
-[[case]]
-name = "fast run: feedback 0.95"
-clip = "../instruments/mandolin_fast_run.wav"
-processor = "echo"
-tail_s = 9.0
-note = """
-Only the feedback changed, to the most there is. The clip ends before the echoes do. Listen for \
-whether this is a texture or a mess. Compare with 'fast run: feedback 0.7'."""
-params = ["echo_feedback=0.95"]
-
-[[case]]
-name = "chord: DEFAULT"
-clip = "../instruments/octave_mandolin_chord.wav"
-processor = "echo"
-tail_s = 6.0
-reference = "dry"
-note = """
-Octave mandolin, a strummed chord, every knob at its default. Compare every other 'chord' case \
-with this one."""
-
-[[case]]
-name = "chord: mix 0.25"
-clip = "../instruments/octave_mandolin_chord.wav"
-processor = "echo"
-tail_s = 6.0
-note = """
-Only the mix changed: echoes at half the default level. The dry signal stays the same. Compare \
-with 'chord: DEFAULT'."""
-params = ["echo_mix=0.25"]
-
-[[case]]
-name = "chord: mix 1"
-clip = "../instruments/octave_mandolin_chord.wav"
-processor = "echo"
-tail_s = 6.0
-note = """
-Only the mix changed: echoes at twice the default level. The dry signal stays the same. Compare \
-with 'chord: DEFAULT'."""
-params = ["echo_mix=1"]
-
-[[case]]
-name = "chord: length 1600 ms, feedback 0.6"
-clip = "../instruments/octave_mandolin_chord.wav"
-processor = "echo"
-tail_s = 6.0
-note = """
-Length and feedback changed: the longest echoes, which have the most octaves, and more repeats. \
-Listen for whether the octaves build up too much. Compare with 'chord: DEFAULT'."""
-params = ["echo_length_ms=1600", "echo_feedback=0.6"]
-
-[[case]]
-name = "drone and chord: drone alone"
-clip = "../instruments/octave_mandolin_chord.wav"
-processor = "pedal-drone"
-tail_s = 6.0
-reference = "dry"
-note = """
-The same chord with the drone on D held from 0.6 to 3.6 s and no echoes. Compare the other \
-'drone and chord' cases with this one."""
-script = """
-0.6 gate=1
-3.6 gate=0
-"""
-
-[[case]]
-name = "drone and chord: DEFAULT echo"
-clip = "../instruments/octave_mandolin_chord.wav"
+name = "pedal take: DEFAULT"
+clip = "echo-pedal-take.wav"
 processor = "drone-echo"
-tail_s = 6.0
+tail_s = 10.0
+reference = "dry"
 note = """
-The same press, with the echo at its defaults beside the drone on D. The echoes do not contain \
-the drone. Listen for whether they stay clear of it. Compare with 'drone and chord: drone alone' \
-and 'chord: DEFAULT'."""
+D chord at 0 s, pedal down from 0.6 to 3.6 s. A single note at 5 s with the pedal up: it should \
+stay dry while the chord's tail rings. The same note at 8.5 s, pedal down from 9.1 to 10.5 s. \
+Length 1000 ms, feedback 0.6."""
 script = """
 0.6 gate=1
 3.6 gate=0
+9.1 gate=1
+10.5 gate=0
 """
 
 [[case]]
-name = "drone and chord: length 1000 ms, feedback 0.6"
-clip = "../instruments/octave_mandolin_chord.wav"
+name = "pedal take: echoes without the drone"
+clip = "echo-pedal-take.wav"
 processor = "drone-echo"
-tail_s = 6.0
+tail_s = 10.0
 note = """
-The same press, with length and feedback changed: longer echoes, more octaves and more repeats \
-beside the drone on D. Listen for mud. Compare with 'drone and chord: DEFAULT echo'."""
+The same presses with the drone turned all the way down, to hear the echo tails on their own."""
 script = """
-0 echo_length_ms=1000 echo_feedback=0.6
+0 level_db=-60
 0.6 gate=1
 3.6 gate=0
+9.1 gate=1
+10.5 gate=0
 """
 
 [[case]]
-name = "guitar and drone: DEFAULT echo"
+name = "pedal take: mix 1"
+clip = "echo-pedal-take.wav"
+processor = "drone-echo"
+tail_s = 10.0
+note = """
+Only the mix changed: echoes at twice the default level."""
+script = """
+0 echo_mix=1
+0.6 gate=1
+3.6 gate=0
+9.1 gate=1
+10.5 gate=0
+"""
+
+[[case]]
+name = "pedal take: length 1600 ms"
+clip = "echo-pedal-take.wav"
+processor = "drone-echo"
+tail_s = 10.0
+note = """
+Only the length changed, to the longest there is, which also has the most octaves."""
+script = """
+0 echo_length_ms=1600
+0.6 gate=1
+3.6 gate=0
+9.1 gate=1
+10.5 gate=0
+"""
+
+[[case]]
+name = "guitar: DEFAULT"
 clip = "../chords/08_F_min_p02.wav"
 processor = "drone-echo"
-tail_s = 6.0
+tail_s = 10.0
 reference = "dry"
 note = """
-Guitar strum, F minor, with the drone on F held from 0.6 to 3.6 s and the echo at its defaults. \
-The lowest drone on this page: listen for mud."""
+Guitar strum, F minor, pedal down from 0.6 to 3.6 s, then released to ring out."""
 script = """
-0.6 gate=1
-3.6 gate=0
-"""
-
-[[case]]
-name = "guitar and drone: length 1000 ms, feedback 0.6"
-clip = "../chords/08_F_min_p02.wav"
-processor = "drone-echo"
-tail_s = 6.0
-note = """
-The same press, with length and feedback changed: longer echoes, more octaves and more repeats \
-beside the drone on F. Compare with 'guitar and drone: DEFAULT echo'."""
-script = """
-0 echo_length_ms=1000 echo_feedback=0.6
 0.6 gate=1
 3.6 gate=0
 """

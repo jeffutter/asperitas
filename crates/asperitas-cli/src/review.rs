@@ -1596,16 +1596,17 @@ mod tests {
                 }
                 other => panic!("{}: {other}", c.name),
             };
-            let want = if c.name.starts_with("guitar") {
-                "F (chord)"
+            // The take's second press is on the single note.
+            let want: &[&str] = if c.name.starts_with("guitar") {
+                &["F (chord)"]
             } else {
-                "D (chord)"
+                &["D (chord)", "A (note)"]
             };
             let roots: Vec<String> = presses.iter().map(root_label).collect();
-            assert_eq!(roots, [want], "{}", c.name);
+            assert_eq!(roots, want, "{}", c.name);
             drone_cases += 1;
         }
-        assert_eq!((m.case.len(), drone_cases), (17, 5));
+        assert_eq!((m.case.len(), drone_cases), (5, 5));
     }
 
     /// The name and the roots of each case of a committed pedal drone manifest, one root per press.

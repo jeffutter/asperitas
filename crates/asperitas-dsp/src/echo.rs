@@ -25,6 +25,20 @@
 //! with the input and the echoes in mono. The high-pass keeps the input's DC out of the loop. The
 //! low-pass darkens each repeat and limits what the octave-up reader folds back.
 //!
+//! # The pedal
+//!
+//! A caller with a pedal ([`Echo::set_held`]) lets in only what is played while it is down, and what
+//! was just played when it goes down. Releasing it stops the recording; the feedback goes on, so the
+//! tail rings out.
+//!
+//! The input is also kept in a second line, the history, filtered and saturated as the recording is.
+//! A press starts a new grain, and the grains from then on hear the line plus the stretch of history
+//! of up to one grain length before the press, so what was just played comes back reversed at once.
+//! Nothing already recorded is heard twice. The grain that fades out at the press does not hear the
+//! new stretch, so the press does not click.
+//!
+//! An echo nobody calls `set_held` on is always held.
+//!
 //! # Guarantees
 //!
 //! - **Bounded.** The saturation gives at most 1 and the low-pass is an average of what went in, so
@@ -32,8 +46,9 @@
 //!   each sum to 1, and pan and mix are at most 1. So no output exceeds its input by more than 1, at
 //!   any feedback.
 //! - **Decaying.** The saturation never raises a magnitude and no read reaches further back than
-//!   three lengths (and a millisecond). So once the input is silent, the peak of the line falls at
-//!   least by the feedback factor in every three lengths. A high-pass inside the loop would break
+//!   three lengths (and a millisecond). So once the input is silent or the pedal up, and three lengths
+//!   have passed since the last press, the peak of the line falls at least by the feedback factor in
+//!   every three lengths. A high-pass inside the loop would break
 //!   this, as its peak gain is above 1.
 //! - **Off means over.** Off stops the recording and the feedback. What is in the line plays out
 //!   within three lengths. Once the smoothers have reached exactly zero too, less than a second
@@ -42,8 +57,8 @@
 //!
 //! # The buffer
 //!
-//! A buffer of [`ECHO_BUFFER_SAMPLES`] holds the longest echo at 48 kHz. A shorter one, or a higher
-//! sample rate, caps the length, and one too short for a grain gives no echo. The contents need no
+//! A buffer of [`ECHO_BUFFER_SAMPLES`] is split into the line and the history and holds the longest
+//! echo at 48 kHz. A shorter one, or a higher sample rate, caps the length, and one too short for a grain gives no echo. The contents need no
 //! initialising: anything older than the last reset reads as silence.
 
 use core::borrow::BorrowMut;
@@ -56,8 +71,9 @@ use crate::processor::{Frame, Processor};
 use crate::random_walk::{RandomWalk, RandomWalkParams};
 use crate::smooth::{clean, sanitize, Smoother};
 
-/// Buffer length for the whole range of `echo_length_ms` at 48 kHz: 5.46 s, 1 MiB.
-pub const ECHO_BUFFER_SAMPLES: usize = 262_144;
+/// Buffer length for the whole range of `echo_length_ms` at 48 kHz, line and history: 5.46 s each,
+/// 2 MiB.
+pub const ECHO_BUFFER_SAMPLES: usize = 524_288;
 
 /// Number of controls in [`ECHO_PARAMS`].
 pub const ECHO_KNOB_COUNT: usize = 5;
@@ -86,7 +102,7 @@ pub const ECHO_PARAMS: [ParamSpec; ECHO_KNOB_COUNT] = [
         min: 100.0,
         max: 1600.0,
         taper: Taper::Log,
-        default: 500.0,
+        default: 1000.0,
     },
     ParamSpec {
         name: "echo_feedback",
@@ -94,7 +110,7 @@ pub const ECHO_PARAMS: [ParamSpec; ECHO_KNOB_COUNT] = [
         min: 0.0,
         max: 0.95,
         taper: Taper::Linear,
-        default: 0.35,
+        default: 0.6,
     },
     ParamSpec {
         name: "echo_width",
@@ -173,6 +189,8 @@ struct Grain {
     age: usize,
     /// Left and right gain. The octaves use them swapped.
     gains: Frame,
+    /// The history it hears besides the line.
+    catch: Option<Catch>,
 }
 
 /// Odd, within 1, and never larger than its argument.
@@ -192,13 +210,29 @@ fn one_pole(corner_hz: f32, sample_rate_hz: f32) -> f32 {
     1.0 - expf(-TAU * corner_hz / sample_rate_hz)
 }
 
+/// The stretch of history a press lets in: the `length` samples before the one numbered `at`.
+#[derive(Clone, Copy)]
+struct Catch {
+    at: u64,
+    length: usize,
+}
+
 /// The reverse echo. See the module docs.
 pub struct Echo<B: BorrowMut<[f32]>> {
     buffer: B,
     /// Where the next sample goes.
     write: usize,
-    /// Samples written since the last reset, up to the buffer length.
+    /// Samples written since the last reset, up to the line length.
     written: usize,
+    held: bool,
+    /// Samples since the pedal last let go, up to the line length. After a reset, the line length.
+    since_release: usize,
+    /// The last press, for the grains that start from now on.
+    catch: Option<Catch>,
+    /// A press is waiting for its grain.
+    restart: bool,
+    /// Samples recorded since the last reset.
+    clock: u64,
     sample_rate_hz: f32,
     /// The controls the targets below were derived from.
     controls: EchoControls,
@@ -219,6 +253,7 @@ pub struct Echo<B: BorrowMut<[f32]>> {
     lowpass_alpha: f32,
     highpass: f32,
     lowpass: [f32; 2],
+    history_lowpass: [f32; 2],
     grain: Grain,
     /// The grain that fades out while `grain` fades in.
     ending: Option<Grain>,
@@ -247,6 +282,11 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
             buffer,
             write: 0,
             written: 0,
+            held: true,
+            since_release: 0,
+            catch: None,
+            restart: false,
+            clock: 0,
             sample_rate_hz: 48_000.0,
             controls: controls.clone(),
             width: 0.0,
@@ -269,9 +309,11 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
             lowpass_alpha: 0.0,
             highpass: 0.0,
             lowpass: [0.0; 2],
+            history_lowpass: [0.0; 2],
             grain: Grain {
                 age: 0,
                 gains: [0.0; 2],
+                catch: None,
             },
             ending: None,
             place: 0.0,
@@ -280,6 +322,28 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
         echo.set_sample_rate(48_000.0);
         echo.set_sample_rate(sample_rate_hz);
         echo
+    }
+
+    /// Put the pedal down or up. See the module docs.
+    pub fn set_held(&mut self, held: bool) {
+        if held == self.held {
+            return;
+        }
+        self.held = held;
+        self.set_send();
+        if !held {
+            self.since_release = 0;
+            self.restart = false;
+            return;
+        }
+        let just_played = self.length.min(self.since_release).min(self.written);
+        if just_played > 0 && self.controls.value(ON) >= 0.5 {
+            self.catch = Some(Catch {
+                at: self.clock,
+                length: just_played,
+            });
+            self.restart = true;
+        }
     }
 
     /// The echoes alone, without the input, for mixing with other effects on the same input.
@@ -302,14 +366,13 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
         let mut mono = 0.0;
         let mut wet = [0.0f32; 2];
         for (grain, window) in [(Some(self.grain), fade_in), (self.ending, 1.0 - fade_in)] {
-            let Some(Grain { age, gains }) = grain else {
+            let Some(Grain { age, gains, catch }) = grain else {
                 continue;
             };
-            let unison = window * unison_level * self.read(2 + 4 * age, offset);
+            let read = |half_samples| self.read(half_samples, offset, catch);
+            let unison = window * unison_level * read(2 + 4 * age);
             let octaves = if octave_level > 0.0 {
-                window
-                    * octave_level
-                    * (self.read(2 + 6 * age, offset) + self.read(2 + 3 * age, offset))
+                window * octave_level * (read(2 + 6 * age) + read(2 + 3 * age))
             } else {
                 0.0
             };
@@ -334,7 +397,8 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
     fn follow_length(&mut self) {
         if self.grain.age >= self.fade {
             self.ending = None;
-            if self.grain.age >= self.length - self.fade {
+            if self.restart || self.grain.age >= self.length - self.fade {
+                self.restart = false;
                 self.ending = Some(self.grain);
                 self.grain = self.next_grain();
             }
@@ -350,33 +414,53 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
         Grain {
             age: 0,
             gains: [sqrtf(0.5 * (1.0 - pan)), sqrtf(0.5 * (1.0 + pan))],
+            catch: self.catch,
         }
     }
 
     /// The line `half_samples / 2 + offset` samples behind the write head, 1 being the newest one.
     #[inline]
-    fn read(&self, half_samples: usize, offset: f32) -> f32 {
+    fn read(&self, half_samples: usize, offset: f32, catch: Option<Catch>) -> f32 {
         let past = offset + if half_samples % 2 == 1 { 0.5 } else { 0.0 };
         let whole = past as usize;
         let fraction = past - whole as f32;
         let distance = half_samples / 2 + whole;
-        let newer = self.at(distance);
-        newer + fraction * (self.at(distance + 1) - newer)
+        let newer = self.at(distance, catch);
+        newer + fraction * (self.at(distance + 1, catch) - newer)
     }
 
-    /// The sample written `distance` samples ago, and silence from before the last reset.
+    /// The sample written `distance` samples ago, with what `catch` adds to it, and silence from
+    /// before the last reset.
     #[inline]
-    fn at(&self, distance: usize) -> f32 {
+    fn at(&self, distance: usize, catch: Option<Catch>) -> f32 {
         if distance > self.written {
             return 0.0;
         }
-        let buffer = self.buffer.borrow();
         let index = if distance <= self.write {
             self.write - distance
         } else {
-            self.write + buffer.len() - distance
+            self.write + self.line_length() - distance
         };
-        buffer[index]
+        let buffer = self.buffer.borrow();
+        let line = buffer[index];
+        let Some(Catch { at, length }) = catch else {
+            return line;
+        };
+        // How far before the press the sample is.
+        let before = (distance as u64).saturating_sub(self.clock - at) as usize;
+        if before == 0 || before > length {
+            return line;
+        }
+        // Ramped at both ends: into what is recorded from the press on, and out of the past.
+        let ramp = (self.fade / 2).max(1);
+        let gain = (before.min(length - before) as f32 / ramp as f32).min(1.0);
+        (line + gain * buffer[self.line_length() + index]).clamp(-1.0, 1.0)
+    }
+
+    /// Length of the line, and of the history after it in the buffer.
+    #[inline]
+    fn line_length(&self) -> usize {
+        self.buffer.borrow().len() / 2
     }
 
     #[inline]
@@ -384,26 +468,40 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
         let [left, right] = input.map(|v| sanitize(v).clamp(-MAX_INPUT, MAX_INPUT));
         let mono = 0.5 * (left + right);
         self.highpass = sanitize(self.highpass + self.highpass_alpha * (mono - self.highpass));
-        let send = self.send.advance() * (mono - self.highpass);
+        let dry = mono - self.highpass;
+        let send = self.send.advance() * dry;
         let mut x = saturate(send + self.feedback.advance() * echoes);
-        for state in &mut self.lowpass {
+        let mut heard = saturate(dry);
+        for (state, history) in self.lowpass.iter_mut().zip(&mut self.history_lowpass) {
             *state = sanitize(*state + self.lowpass_alpha * (x - *state));
             x = *state;
+            *history = sanitize(*history + self.lowpass_alpha * (heard - *history));
+            heard = *history;
         }
+        let length = self.line_length();
+        let write = self.write;
         let buffer = self.buffer.borrow_mut();
-        buffer[self.write] = x;
-        self.write += 1;
-        if self.write == buffer.len() {
-            self.write = 0;
+        buffer[write] = x;
+        buffer[length + write] = heard;
+        self.write = if write + 1 == length { 0 } else { write + 1 };
+        self.written = (self.written + 1).min(length);
+        self.clock += 1;
+        if !self.held {
+            self.since_release = (self.since_release + 1).min(length);
         }
-        self.written = (self.written + 1).min(buffer.len());
+    }
+
+    /// Recording is open while the echo is on and the pedal down.
+    fn set_send(&mut self) {
+        let open = self.held && self.controls.value(ON) >= 0.5;
+        self.send.set_target(f32::from(u8::from(open)));
     }
 
     /// Derive everything from the controls. The smoothed ones glide there.
     fn update_targets(&mut self) {
+        self.set_send();
         let c = &self.controls;
         let on = c.value(ON) >= 0.5;
-        self.send.set_target(f32::from(u8::from(on)));
         self.feedback
             .set_target(if on { c.value(FEEDBACK) } else { 0.0 });
         self.mix.set_target(c.value(MIX));
@@ -443,7 +541,7 @@ impl<B: BorrowMut<[f32]>> Processor for Echo<B> {
         // The octave up reaches three lengths back, plus the flutter, the sample it starts at and
         // the one it interpolates to.
         let spare = (2.0 * self.flutter_samples) as usize;
-        let room = self.buffer.borrow().len();
+        let room = self.line_length();
         self.max_length = room.saturating_sub(spare).saturating_sub(4) / 3;
         // No grain can be longer than the buffer, so neither need a fade be. This also keeps the
         // arithmetic in range at absurd rates.
@@ -471,17 +569,21 @@ impl<B: BorrowMut<[f32]>> Processor for Echo<B> {
     fn reset(&mut self) {
         self.write = 0;
         self.written = 0;
+        self.since_release = self.line_length();
+        self.catch = None;
+        self.restart = false;
+        self.clock = 0;
         self.update_targets();
         self.feedback.snap();
         self.mix.snap();
         self.bloom.snap();
         // The recording fades in, so that a signal already there does not start with a step.
         self.send = Smoother::new(0.0, SMOOTH_MS, self.sample_rate_hz);
-        self.send
-            .set_target(f32::from(u8::from(self.controls.value(ON) >= 0.5)));
+        self.set_send();
         self.flutter.reset();
         self.highpass = 0.0;
         self.lowpass = [0.0; 2];
+        self.history_lowpass = [0.0; 2];
         self.place = 0.0;
         self.ending = None;
         self.grain = self.next_grain();
@@ -626,10 +728,10 @@ mod tests {
     /// the input within the shorter grain.
     #[test]
     fn a_short_buffer_or_a_high_rate_caps_the_length() {
-        for (rate, len) in [(FS, 6_000), (FS, 48_000), (192_000.0, ECHO_BUFFER_SAMPLES)] {
+        for (rate, len) in [(FS, 12_000), (FS, 96_000), (192_000.0, ECHO_BUFFER_SAMPLES)] {
             let c = controls(&[(LENGTH, 1600.0), (FEEDBACK, 0.95), (MIX, 1.0)]);
             let mut echo = Echo::new(rate, vec![f32::NAN; len], &c);
-            assert!(3 * echo.length <= len && echo.length >= 2 * echo.fade);
+            assert!(6 * echo.length <= len && echo.length >= 2 * echo.fade);
             let mut peak = 0.0f32;
             for _ in 0..4 {
                 for v in sine(440.0, len) {
