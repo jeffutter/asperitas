@@ -16,7 +16,7 @@ The guitar clips are adapted from GuitarSet by Qingyang Xi, Rachel M. Bittner, J
 Xuzhou Ye and Juan P. Bello, https://doi.org/10.5281/zenodo.3371780, licensed under CC BY 4.0, \
 https://creativecommons.org/licenses/by/4.0/. Changes made: cut to single strums, resampled \
 from 44.1 to 48 kHz, one gain applied, short fades added, chords relabelled. The renders on \
-this page add reversed echoes of them and a synthesized pad."""
+this page add reversed echoes of them, a synthesized pad and a reverb."""
 
 [[case]]
 name = "pedal take: DEFAULT"
@@ -26,7 +26,7 @@ tail_s = 10.0
 reference = "dry"
 note = """
 \
-D chord, pedal down from 0.6 to 3.6 s; a single note at 3.9 s with the pedal up; the note again at 5.2 s, pedal down from 5.7 to 7.2 s. Octaves 1, smear 1, soften 0.7."""
+D chord, pedal down from 0.6 to 3.6 s; a single note at 3.9 s with the pedal up; the note again at 5.2 s, pedal down from 5.7 to 7.2 s. Drift 0.7, reverb mix 0.5 and decay 0.75."""
 script = """
 0.6 gate=1
 3.6 gate=0
@@ -35,14 +35,14 @@ script = """
 """
 
 [[case]]
-name = "pedal take: soften 0"
+name = "pedal take: no reverb"
 clip = "echo-pedal-take.wav"
 processor = "drone-echo"
 tail_s = 10.0
 note = """
-Attacks as played."""
+Drift only."""
 script = """
-0 echo_soften=0
+0 reverb_mix=0
 0.6 gate=1
 3.6 gate=0
 5.7 gate=1
@@ -50,14 +50,14 @@ script = """
 """
 
 [[case]]
-name = "pedal take: soften 1"
+name = "pedal take: no reverb, no drift"
 clip = "echo-pedal-take.wav"
 processor = "drone-echo"
 tail_s = 10.0
 note = """
-The most softening."""
+As it was before this round."""
 script = """
-0 echo_soften=1
+0 reverb_mix=0 echo_drift=0
 0.6 gate=1
 3.6 gate=0
 5.7 gate=1
@@ -72,34 +72,34 @@ tail_s = 10.0
 reference = "dry"
 note = """
 \
-Guitar strum, F minor, pedal down from 0.6 to 3.6 s. Octaves 1, smear 1, soften 0.7."""
+Guitar strum, F minor, pedal down from 0.6 to 3.6 s. Drift 0.7, reverb mix 0.5 and decay 0.75."""
 script = """
 0.6 gate=1
 3.6 gate=0
 """
 
 [[case]]
-name = "guitar: soften 0"
+name = "guitar: no reverb"
 clip = "../chords/08_F_min_p02.wav"
 processor = "drone-echo"
 tail_s = 10.0
 note = """
-Attacks as played."""
+Drift only."""
 script = """
-0 echo_soften=0
+0 reverb_mix=0
 0.6 gate=1
 3.6 gate=0
 """
 
 [[case]]
-name = "guitar: soften 1"
+name = "guitar: no reverb, no drift"
 clip = "../chords/08_F_min_p02.wav"
 processor = "drone-echo"
 tail_s = 10.0
 note = """
-The most softening."""
+As it was before this round."""
 script = """
-0 echo_soften=1
+0 reverb_mix=0 echo_drift=0
 0.6 gate=1
 3.6 gate=0
 """
