@@ -249,7 +249,10 @@ mod tests {
         let script = "0 echo_length_ms=200 echo_feedback=0.95\n1.2 echo_on=0\n";
         let y = process_with("echo", &clip, &[], Some(script)).unwrap();
         assert_ne!(y[AT(1.2)..AT(1.5)], clip[AT(1.2)..AT(1.5)]);
-        assert_eq!(y[AT(3.0)..], clip[AT(3.0)..]);
+        // The smear rings on for a moment, far below hearing.
+        let left = (AT(3.0)..y.len()).fold(0.0f32, |m, n| m.max((y[n][0] - clip[n][0]).abs()));
+        assert!(left < 1e-3, "{left}");
+        assert_eq!(y[AT(5.5)..], clip[AT(5.5)..]);
     }
 
     #[test]

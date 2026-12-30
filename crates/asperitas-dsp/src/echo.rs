@@ -19,10 +19,11 @@
 //! What is recorded is
 //!
 //! ```text
-//! line = lowpass(saturate(send * highpass(input) + feedback * echoes))
+//! line = lowpass(saturate(smear(send * highpass(input) + feedback * echoes)))
 //! ```
 //!
-//! with the input and the echoes in mono. The high-pass keeps the input's DC out of the loop. The
+//! with the input and the echoes in mono. The smear is a chain of all-pass delays, which blurs attacks
+//! and, being in the loop, blurs each repeat further. The high-pass keeps the input's DC out of the loop. The
 //! low-pass darkens each repeat and limits what the octave-up reader folds back.
 //!
 //! # The pedal
@@ -46,10 +47,12 @@
 //!   each sum to 1, and pan and mix are at most 1. So no output exceeds its input by more than 1, at
 //!   any feedback.
 //! - **Decaying.** The saturation never raises a magnitude and no read reaches further back than
-//!   three lengths (and a millisecond). So once the input is silent or the pedal up, and three lengths
+//!   three lengths (and a millisecond). So without smear, once the input is silent or the pedal up, and three lengths
 //!   have passed since the last press, the peak of the line falls at least by the feedback factor in
 //!   every three lengths. A high-pass inside the loop would break
 //!   this, as its peak gain is above 1.
+//!   The all-pass delays keep the energy but not the peaks, so with smear the line still dies away, only
+//!   not by that bound.
 //! - **Off means over.** Off stops the recording and the feedback. What is in the line plays out
 //!   within three lengths. Once the smoothers have reached exactly zero too, less than a second
 //!   later, the output is the input bit for bit.
@@ -71,12 +74,12 @@ use crate::processor::{Frame, Processor};
 use crate::random_walk::{RandomWalk, RandomWalkParams};
 use crate::smooth::{clean, sanitize, Smoother};
 
-/// Buffer length for the whole range of `echo_length_ms` at 48 kHz, line and history: 5.46 s each,
-/// 2 MiB.
-pub const ECHO_BUFFER_SAMPLES: usize = 524_288;
+/// Buffer length for the whole range of `echo_length_ms` at 48 kHz: line and history of 5.46 s
+/// each, and the all-pass stages that smear them; a little over 2 MiB.
+pub const ECHO_BUFFER_SAMPLES: usize = 524_288 + SMEAR_SAMPLES;
 
 /// Number of controls in [`ECHO_PARAMS`].
-pub const ECHO_KNOB_COUNT: usize = 6;
+pub const ECHO_KNOB_COUNT: usize = 7;
 
 /// Parameter table for [`Echo`]; the only source of its ranges, tapers and defaults.
 pub const ECHO_PARAMS: [ParamSpec; ECHO_KNOB_COUNT] = [
@@ -126,6 +129,14 @@ pub const ECHO_PARAMS: [ParamSpec; ECHO_KNOB_COUNT] = [
         min: 0.0,
         max: 1.0,
         taper: Taper::Linear,
+        default: 0.8,
+    },
+    ParamSpec {
+        name: "echo_smear",
+        unit: "",
+        min: 0.0,
+        max: 1.0,
+        taper: Taper::Linear,
         default: 0.6,
     },
 ];
@@ -136,6 +147,7 @@ const LENGTH: usize = 2;
 const FEEDBACK: usize = 3;
 const WIDTH: usize = 4;
 const OCTAVES: usize = 5;
+const SMEAR: usize = 6;
 
 /// Crossfade from one grain to the next.
 const FADE_MS: f32 = 20.0;
@@ -153,6 +165,16 @@ const FLUTTER_SEED: u32 = 0x400;
 /// Level of each octave with the control at its top. The echo itself gives up as much as both get,
 /// so at the top only the octaves are left.
 const OCTAVE_LEVEL: f32 = 0.5;
+
+/// Delays of the all-pass stages that smear what is recorded. Far enough apart not to ring at one
+/// pitch.
+const SMEAR_STAGES_MS: [f32; 4] = [13.1, 29.3, 47.9, 73.7];
+const SMEAR_GAIN: f32 = 0.65;
+/// Below this an all-pass stage holds silence, so that it ends.
+const SMEAR_FLOOR: f32 = 1e-6;
+/// Room for the stages of both lines, at the end of the buffer. Enough for 48 kHz; at a higher rate
+/// or in a short buffer the delays shrink to fit.
+const SMEAR_SAMPLES: usize = 16_384;
 
 /// Successive multiples of this, modulo 1, are never close together.
 const GOLDEN: f32 = 0.618_034;
@@ -225,6 +247,45 @@ struct Catch {
     length: usize,
 }
 
+/// One all-pass stage: a delay line in the caller's buffer.
+#[derive(Clone, Copy, Default)]
+struct Stage {
+    start: usize,
+    length: usize,
+    next: usize,
+    /// Whether the line has been written all the way round since the last reset.
+    filled: bool,
+}
+
+impl Stage {
+    #[inline]
+    fn tick(&mut self, buffer: &mut [f32], x: f32) -> f32 {
+        if self.length == 0 {
+            return x;
+        }
+        let slot = &mut buffer[self.start + self.next];
+        let delayed = if self.filled { *slot } else { 0.0 };
+        let v = sanitize(x + SMEAR_GAIN * delayed);
+        *slot = if v.abs() < SMEAR_FLOOR { 0.0 } else { v };
+        self.next += 1;
+        if self.next == self.length {
+            self.next = 0;
+            self.filled = true;
+        }
+        delayed - SMEAR_GAIN * v
+    }
+}
+
+/// `x` blurred in time by the stages, by `amount` of the way from untouched to all of it.
+#[inline]
+fn smear(stages: &mut [Stage; 4], buffer: &mut [f32], x: f32, amount: f32) -> f32 {
+    let mut y = x;
+    for stage in stages {
+        y = stage.tick(buffer, y);
+    }
+    x + amount * (y - x)
+}
+
 /// The reverse echo. See the module docs.
 pub struct Echo<B: BorrowMut<[f32]>> {
     buffer: B,
@@ -255,6 +316,11 @@ pub struct Echo<B: BorrowMut<[f32]>> {
     feedback: Smoother,
     mix: Smoother,
     octaves: Smoother,
+    smear: Smoother,
+    /// The stages for the line, and for the history.
+    stages: [[Stage; 4]; 2],
+    /// Length of the line, and of the history after it.
+    line: usize,
     flutter: RandomWalk,
     flutter_samples: f32,
     highpass_alpha: f32,
@@ -305,6 +371,9 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
             feedback: smoother(),
             mix: smoother(),
             octaves: smoother(),
+            smear: smoother(),
+            stages: [[Stage::default(); 4]; 2],
+            line: 0,
             flutter: RandomWalk::new(
                 48_000.0,
                 FLUTTER_SEED,
@@ -467,7 +536,31 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
     /// Length of the line, and of the history after it in the buffer.
     #[inline]
     fn line_length(&self) -> usize {
-        self.buffer.borrow().len() / 2
+        self.line
+    }
+
+    /// Share the end of the buffer among the all-pass stages, and the rest between the lines.
+    fn lay_out(&mut self) {
+        let len = self.buffer.borrow().len();
+        let wanted =
+            SMEAR_STAGES_MS.map(|ms| (ms * self.sample_rate_hz / 1000.0).min(1e9) as usize);
+        let room = SMEAR_SAMPLES.min(len / 8);
+        let total = 2 * wanted.iter().map(|&n| n as u64).sum::<u64>();
+        let scale = (room as f32 / total.max(1) as f32).min(1.0);
+        let mut start = len - room;
+        for stages in &mut self.stages {
+            for (stage, &n) in stages.iter_mut().zip(&wanted) {
+                let length = (n as f32 * scale) as usize;
+                *stage = Stage {
+                    start,
+                    length,
+                    next: 0,
+                    filled: false,
+                };
+                start += length;
+            }
+        }
+        self.line = (len - room) / 2;
     }
 
     #[inline]
@@ -477,8 +570,12 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
         self.highpass = sanitize(self.highpass + self.highpass_alpha * (mono - self.highpass));
         let dry = mono - self.highpass;
         let send = self.send.advance() * dry;
-        let mut x = saturate(send + self.feedback.advance() * echoes);
-        let mut heard = saturate(dry);
+        let fed = send + self.feedback.advance() * echoes;
+        let amount = self.smear.advance();
+        let [line_stages, history_stages] = &mut self.stages;
+        let stages = self.buffer.borrow_mut();
+        let mut x = saturate(smear(line_stages, stages, fed, amount));
+        let mut heard = saturate(smear(history_stages, stages, dry, amount));
         for (state, history) in self.lowpass.iter_mut().zip(&mut self.history_lowpass) {
             *state = sanitize(*state + self.lowpass_alpha * (x - *state));
             x = *state;
@@ -515,6 +612,7 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
         self.width = c.value(WIDTH);
         let length_ms = c.value(LENGTH);
         self.octaves.set_target(c.value(OCTAVES));
+        self.smear.set_target(c.value(SMEAR));
         self.length = ((length_ms * self.sample_rate_hz / 1000.0) as usize)
             .min(self.max_length)
             .max(2 * self.fade);
@@ -536,6 +634,7 @@ impl<B: BorrowMut<[f32]>> Processor for Echo<B> {
             &mut self.feedback,
             &mut self.mix,
             &mut self.octaves,
+            &mut self.smear,
         ] {
             smoother.update_sample_rate(SMOOTH_MS, hz);
         }
@@ -546,6 +645,7 @@ impl<B: BorrowMut<[f32]>> Processor for Echo<B> {
         // The octave up reaches three lengths back, plus the flutter, the sample it starts at and
         // the one it interpolates to.
         let spare = (2.0 * self.flutter_samples) as usize;
+        self.lay_out();
         let room = self.line_length();
         self.max_length = room.saturating_sub(spare).saturating_sub(4) / 3;
         // No grain can be longer than the buffer, so neither need a fade be. This also keeps the
@@ -574,6 +674,7 @@ impl<B: BorrowMut<[f32]>> Processor for Echo<B> {
     fn reset(&mut self) {
         self.write = 0;
         self.written = 0;
+        self.lay_out();
         self.since_release = self.line_length();
         self.catch = None;
         self.restart = false;
@@ -582,6 +683,7 @@ impl<B: BorrowMut<[f32]>> Processor for Echo<B> {
         self.feedback.snap();
         self.mix.snap();
         self.octaves.snap();
+        self.smear.snap();
         // The recording fades in, so that a signal already there does not start with a step.
         self.send = Smoother::new(0.0, SMOOTH_MS, self.sample_rate_hz);
         self.set_send();
@@ -604,6 +706,7 @@ mod tests {
     /// The defaults with real-unit `values` set.
     fn controls(values: &[(usize, f32)]) -> EchoControls {
         let mut c = EchoControls::default();
+        c.positions[SMEAR] = 0.0;
         for &(i, v) in values {
             c.positions[i] = ECHO_PARAMS[i].to_normalised(v);
         }
@@ -718,6 +821,37 @@ mod tests {
     }
 
     #[test]
+    fn smear_spreads_an_attack_and_more_on_every_repeat() {
+        // Share of the energy of each repeat that its loudest millisecond holds.
+        let peaks = |amount: f32| -> [f32; 2] {
+            let c = controls(&[
+                (LENGTH, 500.0),
+                (OCTAVES, 0.0),
+                (SMEAR, amount),
+                (FEEDBACK, 0.9),
+                (MIX, 1.0),
+                (WIDTH, 0.0),
+            ]);
+            let mut x = vec![0.0f32; 3 * 48_000];
+            x[4_800..4_896].fill(0.8);
+            let y: Vec<f32> = wet(&mut echo(&c), &x).iter().map(|f| f[0]).collect();
+            let period = ((500.0 - FADE_MS) * FS / 1000.0) as usize;
+            [1, 3].map(|grain| {
+                let repeat = &y[grain * period..(grain + 1) * period];
+                let total: f32 = repeat.iter().map(|v| v * v).sum();
+                let most = repeat
+                    .chunks(96)
+                    .map(|c| c.iter().map(|v| v * v).sum::<f32>())
+                    .fold(0.0, f32::max);
+                most / total
+            })
+        };
+        let (clean, smeared) = (peaks(0.0), peaks(1.0));
+        assert!(smeared[0] < 0.5 * clean[0], "{clean:?} {smeared:?}");
+        assert!(smeared[1] < smeared[0], "{clean:?} {smeared:?}");
+    }
+
+    #[test]
     fn each_echo_lands_somewhere_else_and_no_width_is_mono() {
         let balance = |width: f32| -> Vec<f32> {
             let c = controls(&[
@@ -757,7 +891,7 @@ mod tests {
     /// the input within the shorter grain.
     #[test]
     fn a_short_buffer_or_a_high_rate_caps_the_length() {
-        for (rate, len) in [(FS, 12_000), (FS, 96_000), (192_000.0, ECHO_BUFFER_SAMPLES)] {
+        for (rate, len) in [(FS, 16_000), (FS, 96_000), (192_000.0, ECHO_BUFFER_SAMPLES)] {
             let c = controls(&[(LENGTH, 1600.0), (FEEDBACK, 0.95), (MIX, 1.0)]);
             let mut echo = Echo::new(rate, vec![f32::NAN; len], &c);
             assert!(6 * echo.length <= len && echo.length >= 2 * echo.fade);

@@ -1083,6 +1083,7 @@ mod echo {
     const MIX: usize = 1;
     const LENGTH: usize = 2;
     const FEEDBACK: usize = 3;
+    const SMEAR: usize = 6;
 
     /// Positions in and a little beyond knob travel, with length and feedback from the given ranges.
     fn arb_controls(
@@ -1091,8 +1092,8 @@ mod echo {
         feedback: impl Strategy<Value = f32>,
     ) -> impl Strategy<Value = EchoControls> {
         let knob = || -0.2f32..=1.2;
-        (on, knob(), length, feedback, knob(), knob()).prop_map(
-            |(on, mix, length, feedback, width, octaves)| EchoControls {
+        (on, knob(), length, feedback, knob(), knob(), knob()).prop_map(
+            |(on, mix, length, feedback, width, octaves, smear)| EchoControls {
                 positions: [
                     f32::from(u8::from(on)),
                     mix,
@@ -1100,6 +1101,7 @@ mod echo {
                     feedback,
                     width,
                     octaves,
+                    smear,
                 ],
             },
         )
@@ -1119,11 +1121,14 @@ mod echo {
             1.0
         };
         let pass = 3.0 * value(LENGTH) * RATE / 1000.0 + 100.0;
-        (passes * pass) as usize + SETTLE
+        (passes * pass) as usize + SETTLE + SMEAR_TAIL
     }
 
     /// The smoothers and one-poles take less than this to reach exactly zero.
     const SETTLE: usize = 48_000;
+
+    /// And the all-pass stages that smear, to fall to their floor.
+    const SMEAR_TAIL: usize = 6 * 48_000;
 
     processor_laws!(
         echo_laws,
@@ -1131,7 +1136,7 @@ mod echo {
         // Short lengths and little feedback, so that the tail law is over soon. The tests below
         // cover the rest.
         params: arb_controls(any::<bool>(), -0.2f32..=0.1, -0.2f32..=0.05),
-        hostile: prop::array::uniform6(arb_hostile_f32())
+        hostile: prop::array::uniform7(arb_hostile_f32())
             .prop_map(|positions| EchoControls { positions }),
         bound: |_: &EchoControls, peak| peak + 1.0,
         tail: decay_samples,
@@ -1193,7 +1198,7 @@ mod echo {
 
         #[test]
         fn recovers_from_any_input_at_any_feedback(
-            hostile in prop::array::uniform6(arb_hostile_f32()),
+            hostile in prop::array::uniform7(arb_hostile_f32()),
             bad in prop::collection::vec(arb_hostile_frame(), 1..200),
         ) {
             let mut echo = E::default();
@@ -1273,7 +1278,10 @@ mod echo {
             let mut worst = 0.0f32;
             let mut n = 0;
             for (c, frames) in &steps {
-                echo.set_params(c);
+                // The bound is for the line without the all-pass stages.
+                let mut c = c.clone();
+                c.positions[SMEAR] = 0.0;
+                echo.set_params(&c);
                 for _ in 0..*frames {
                     let x = LEVEL * (TAU * ((hz * n as f32 / RATE) % 1.0)).sin();
                     let y = echo.wet([x; 2]);

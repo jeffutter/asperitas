@@ -31,7 +31,7 @@ enum EffectArg {
     PedalDrone,
     /// The pedal drone and beside it reverse echoes of the dry signal (the keys of pedal-drone and
     /// `echo_on`, `echo_mix`, `echo_length_ms`, `echo_feedback`, `echo_width`,
-    /// `echo_octaves`). The pedal holds
+    /// `echo_octaves`, `echo_smear`). The pedal holds
     /// both.
     DroneEcho,
 }
