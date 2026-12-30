@@ -629,8 +629,14 @@ fn flac(frames: &[Frame]) -> Result<Vec<u8>, String> {
         .into_verified()
         .map_err(|(_, e)| format!("flac config: {e}"))?;
     let source = flacenc::source::MemSource::from_samples(&samples, 2, 16, REQUIRED_RATE as usize);
-    let stream = flacenc::encode_with_fixed_block_size(&config, source, config.block_size)
+    let mut stream = flacenc::encode_with_fixed_block_size(&config, source, config.block_size)
         .map_err(|e| format!("flac encode: {e}"))?;
+    // flacenc counts the short last block in the minimum block size, which the format excludes.
+    // iOS takes the unequal pair for a variable block size stream and fails to decode it.
+    stream
+        .stream_info_mut()
+        .set_block_sizes(config.block_size, config.block_size)
+        .map_err(|e| format!("flac block size: {e}"))?;
     let mut sink = flacenc::bitsink::ByteSink::new();
     stream
         .write(&mut sink)
@@ -1448,6 +1454,7 @@ mod tests {
             (info.channels, info.bits_per_sample, info.sample_rate),
             (2, 16, REQUIRED_RATE)
         );
+        assert_eq!(info.min_block_size, info.max_block_size);
         let got: Vec<i32> = reader.samples().map(Result::unwrap).collect();
         assert_eq!(got, want);
     }
