@@ -5,6 +5,7 @@ use asperitas_dsp::drone_echo::{DroneEcho, DroneEchoControls};
 use asperitas_dsp::echo::ECHO_BUFFER_SAMPLES;
 use asperitas_dsp::pedal_drone::{PedalDrone, PedalDroneControls, PedalState};
 use asperitas_dsp::processor::{Frame, Processor};
+use asperitas_dsp::reverb::REVERB_BUFFER_SAMPLES;
 use asperitas_dsp::root_capture::{CapturedRoot, RootSource};
 use std::fmt;
 
@@ -83,7 +84,8 @@ pub fn render_with_echo(
     frames: &mut [Frame],
 ) -> Vec<Press> {
     let buffer = vec![0.0; ECHO_BUFFER_SAMPLES];
-    let stage = DroneEcho::new(sample_rate as f32, buffer, &automation.controls_at(0));
+    let room = vec![0.0; REVERB_BUFFER_SAMPLES];
+    let stage = DroneEcho::new(sample_rate as f32, buffer, room, &automation.controls_at(0));
     render_presses(automation, sample_rate, frames, stage, |s| s.drone.state())
 }
 

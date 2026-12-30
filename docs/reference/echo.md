@@ -30,6 +30,19 @@ A change of length takes effect in the grain that is playing. A change of width 
 grain on. The filter corners, crossfade, flutter and defaults are first guesses that have not
 been judged by ear.
 
+## The reverb
+
+In `drone-echo` a plate reverb (Dattorro, "Effect Design, Part 1", 1997) hears the pad and the
+echoes, never the dry signal, so what is played with the pedal up stays dry. Its method, guarantees
+and buffer (`REVERB_BUFFER_SAMPLES`, 256 KiB) are in the module docs of `reverb.rs`.
+
+| key | range | taper | default | |
+|---|---|---|--:|---|
+| `reverb_mix` | 0 to 1 | linear | 0.5 | level of the reverberation, added to the pad and echoes |
+| `reverb_decay` | 0 to 0.95 | linear | 0.75 | how much of the tail goes round the tank again |
+
+The defaults have not been judged by ear.
+
 ## The pedal
 
 In `drone-echo` the drone's `gate` is the pedal for the echo too:

@@ -27,6 +27,8 @@ pub mod random_walk;
 pub mod resonator;
 pub mod resonator_bank;
 pub mod resonator_controls;
+#[cfg(feature = "echo")]
+pub mod reverb;
 #[cfg(feature = "pedal-drone")]
 pub mod root_capture;
 pub mod root_follow;
@@ -67,6 +69,8 @@ pub use resonator_bank::{Resonator, ResonatorParams, BANK_GAIN, RESONATOR_PARAMS
 pub use resonator_controls::{
     ResonatorControls, ResonatorControlsError, RESONATOR_CONTROL_PARAMS, RESONATOR_KNOB_COUNT,
 };
+#[cfg(feature = "echo")]
+pub use reverb::{Reverb, ReverbControls, REVERB_BUFFER_SAMPLES, REVERB_KNOB_COUNT, REVERB_PARAMS};
 #[cfg(feature = "pedal-drone")]
 pub use root_capture::{CapturedRoot, RootAnswer, RootCapture, RootJob, RootSource};
 pub use root_follow::{

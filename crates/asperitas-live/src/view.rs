@@ -101,7 +101,7 @@ impl ViewSurface for PedalDroneControls {
 }
 
 impl ViewSurface for DroneEchoControls {
-    /// Those of [`PedalDroneControls`], then the echo's.
+    /// Those of [`PedalDroneControls`], then the echo's and the reverb's.
     const KEYS: &'static [(&'static str, char, char)] = &[
         ("level", 'q', 'a'),
         ("cutoff", 'w', 's'),
@@ -122,6 +122,8 @@ impl ViewSurface for DroneEchoControls {
         ("smear", ';', '\''),
         ("soften", '[', ']'),
         ("drift", '-', '='),
+        ("reverb", '2', '3'),
+        ("room", '4', '5'),
     ];
     const PEDAL: Option<usize> = PedalDroneControls::PEDAL;
 }

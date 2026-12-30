@@ -9,6 +9,7 @@ use asperitas_dsp::echo::ECHO_BUFFER_SAMPLES;
 use asperitas_dsp::pedal_drone::{PedalDrone, PedalDroneControls};
 use asperitas_dsp::processor::{Frame, Processor};
 use asperitas_dsp::resonator_controls::ResonatorControls;
+use asperitas_dsp::reverb::REVERB_BUFFER_SAMPLES;
 use asperitas_dsp::tracked_resonator::TrackedResonator;
 
 use crate::controls::ControlSlot;
@@ -219,6 +220,7 @@ impl Engine {
             EffectKind::DroneEcho => Effect::DroneEcho(Box::new(DroneEcho::new(
                 sample_rate,
                 vec![0.0; ECHO_BUFFER_SAMPLES],
+                vec![0.0; REVERB_BUFFER_SAMPLES],
                 &slot.read::<DroneEchoControls>(),
             ))),
         };

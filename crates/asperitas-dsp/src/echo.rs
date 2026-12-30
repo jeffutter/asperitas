@@ -260,7 +260,7 @@ struct Grain {
 
 /// Odd, within 1, and never larger than its argument.
 #[inline]
-fn saturate(x: f32) -> f32 {
+pub(crate) fn saturate(x: f32) -> f32 {
     let x = x.clamp(-3.0, 3.0);
     let x2 = x * x;
     (x * (27.0 + x2) / (27.0 + 9.0 * x2)).clamp(-1.0, 1.0)
@@ -271,7 +271,7 @@ fn smoothstep(p: f32) -> f32 {
     p * p * (3.0 - 2.0 * p)
 }
 
-fn one_pole(corner_hz: f32, sample_rate_hz: f32) -> f32 {
+pub(crate) fn one_pole(corner_hz: f32, sample_rate_hz: f32) -> f32 {
     1.0 - expf(-TAU * corner_hz / sample_rate_hz)
 }
 
