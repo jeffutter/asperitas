@@ -197,4 +197,4 @@ tools, not part of the build or the Nix dev shell. They need `python3` and `nump
 
 ## `review/` - review page manifests
 
-`review/example.toml` is the example manifest for `asperitas-cli review`, run on the corpus clips above; format in [docs/reference/review.md](../docs/reference/review.md). `resonator.toml`, `modulation.toml`, `drone.toml` and `drone-tone.toml` are the listening pages described there. The two drone pages use clips from `chords/`, so they carry the [attribution](#attribution). [`captures/ASP-178.2/`](../captures/ASP-178.2/README.md) replays one of them and carries it too.
+`review/example.toml` is the example manifest for `asperitas-cli review`, run on the corpus clips above; format in [docs/reference/review.md](../docs/reference/review.md). `resonator.toml`, `modulation.toml`, `drone.toml`, `drone-tone.toml` and `echo.toml` are the listening pages described there. The two drone pages and the echo page use clips from `chords/`, so they carry the [attribution](#attribution). [`captures/ASP-178.2/`](../captures/ASP-178.2/README.md) replays one of the drone pages and carries it too.

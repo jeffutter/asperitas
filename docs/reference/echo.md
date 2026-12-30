@@ -70,6 +70,9 @@ asperitas-cli process in.wav out.wav --processor drone-echo --automation knobs.t
 per press. The output is as long as the clip, so add silence to the clip to hear the tail. In real
 time: [asperitas-live.md](asperitas-live.md#drone-and-echo).
 
+A page of rendered takes across length, feedback and mix, for listening:
+[review.md](review.md#echo-review).
+
 ## Cost
 
 `cargo run --release -p asperitas-dsp --features std --example echo_cost`, on the development Mac:

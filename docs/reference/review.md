@@ -1,7 +1,7 @@
 # Review page
 
 `asperitas-cli review <manifest.toml> <out.html>` renders a list of cases through the asperitas
-effect, the resonator or the pedal drone and writes one self-contained HTML page: audio to listen to, plots that make a defect
+effect, the resonator, the pedal drone or the echo and writes one self-contained HTML page: audio to listen to, plots that make a defect
 visible, the settings used, and the objective checks. It exists so an agent, which cannot hear, can
 hand the owner something to review when convenient. The code is `crates/asperitas-cli/src/review.rs`.
 
@@ -19,7 +19,7 @@ manifest's directory.
 |-----|----------|---------|
 | `name` | yes | Shown on the page; must be unique. |
 | `clip` | yes | Input WAV, 48 kHz, mono or stereo, 16-bit PCM or 32-bit float. |
-| `processor` | no | `"asperitas"` (default), `"resonator"` or `"pedal-drone"`, as `process --processor`. The knob keys in `params` and `automation` are that processor's. |
+| `processor` | no | `"asperitas"` (default), `"resonator"`, `"pedal-drone"`, `"echo"` or `"drone-echo"`, as `process --processor`. The knob keys in `params` and `automation` are that processor's. |
 | `automation` | no | Knob automation file, grammar in [automation.md](automation.md). |
 | `script` | no | The text of an automation file, inline. At most one of `automation`, `script` and `params` may be set. |
 | `params` | no | List of `key=value` knob settings, as `process --params`. |
@@ -55,7 +55,7 @@ that is not 48 kHz, a `tail_s` out of range, or an automation or params error fr
 ## What the page shows per case
 
 - The note, if the case has one.
-- Detected root, for the pedal drone: one line per press with the root the pad took, or why it stayed
+- Detected root, for the pedal drone, alone or with the echo: one line per press with the root the pad took, or why it stayed
   silent. The summary table gets a column with the roots.
 - Settings: the params, or the automation text verbatim.
 - Output: a player for the render (by default stereo 32-bit float WAV exactly as `process` writes it,
@@ -87,6 +87,7 @@ only that the page carries the row, the ids and the script.
 | clipping | computed in `review.rs` | any sample in either channel has magnitude of 0.999 or more |
 | parameter steps | `asperitas_measure::param_step::detect_param_steps_windowed` with the music window (7 ms), on the left channel | the render has more events than the dry input clip, not counting events at a scripted step (`Automation::step_frames`) |
 | pad clicks (pedal drone, instead of parameter steps) | computed in `review.rs` on the pad alone, the output minus the dry clip | the largest second difference is over 5 times the 99th percentile |
+| echo clicks (echo and drone-echo, instead of parameter steps) | computed in `review.rs` on what was added, the output minus the dry clip | the largest second difference is over 0.15 times that of the dry clip, or anything was added to a silent clip |
 
 Not covered: `asperitas-measure` has no peak or clipping check for an offline f32 render, so those
 two are computed inline (a max and a count, not an analysis algorithm). Its discontinuity metrics
@@ -103,6 +104,13 @@ low root, so it flags clean pads, and a longer window flags the start of the swe
 sharp corner in an otherwise smooth pad: clean renders measure 2 to 3.5, and cutting a pad dead gives
 10 or more at most phases. A cut near a zero crossing can stay under 5, so this too is a tripwire. The
 real guard is `transitions_do_not_click` in the drone's property tests in `asperitas-dsp`.
+
+The echoes need a third check: reversed attacks look like steps, and their corners stand far above
+the 99th percentile in clean renders too. Echoes are low-passed copies of the clip, so the clip itself
+is the measure. Over six corpus clips and nine settings clean echoes gave 0.01 to 0.11 times the clip's
+sharpest corner, the most at mix 1, and echoes cut dead at their peak 0.05 to 1.85. It misses some cuts
+at low mix or under a clip with a very sharp attack, so it is a tripwire as well. The real guard is `no_clicks_at_grain_edges_or_steps` in the
+property tests in `asperitas-dsp`.
 
 ## Size
 
@@ -173,3 +181,17 @@ attacks and a darker full saw, with the same press on three takes. Build it the 
 
 The first page is about 12 MB, close to the limit, and the second about 9 MB; both are deterministic. They
 contain GuitarSet audio, so keep the attribution wherever they are published.
+
+## Echo review
+
+[audio/review/echo.toml](../../audio/review/echo.toml) holds the cases for the [echo](echo.md): length
+on a single note, feedback on a fast run, mix on a chord, and the echo beside the held drone on a chord
+and a guitar strum. The cases named "DEFAULT" set no echo knob. The roots of the drone cases are pinned
+by a test in `review.rs`.
+
+```bash
+cargo run --release -p asperitas-cli -- review audio/review/echo.toml /private/tmp/echo-review.html
+open /private/tmp/echo-review.html
+```
+
+The page is about 11 MB and deterministic. It contains GuitarSet audio, so keep the attribution.

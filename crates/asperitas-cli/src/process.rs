@@ -236,7 +236,9 @@ pub fn parse_asperitas_controls(raw: &[String]) -> Result<Controls, String> {
     controls_from_pairs(&parse_param_pairs(raw)?)
 }
 
-fn controls_from_pairs<C: ControlSurface>(pairs: &[(String, String)]) -> Result<C, String> {
+pub(crate) fn controls_from_pairs<C: ControlSurface>(
+    pairs: &[(String, String)],
+) -> Result<C, String> {
     let mut values = Vec::with_capacity(pairs.len());
     for (key, value) in pairs {
         let value = value

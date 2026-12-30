@@ -38,6 +38,9 @@ const MAX_TAIL_S: f64 = 30.0;
 /// Limit of the pad click check: the largest second difference of the pad over its 99th
 /// percentile. Clean renders measure 2 to 3.5, and most cuts mid-cycle 10 and up.
 const MAX_PAD_CORNER: f32 = 5.0;
+/// Limit of the echo click check: the largest second difference of what was added to the clip, over
+/// that of the clip. Clean renders measure up to 0.11, and echoes cut dead 0.05 to 1.85.
+const MAX_ECHO_CORNER: f32 = 0.15;
 const FFT_SIZE: usize = 1024;
 const SPECTROGRAM_ROWS: usize = 256;
 const MAX_COLUMNS: usize = 1000;
@@ -80,7 +83,8 @@ struct Response {
 struct Case {
     name: String,
     clip: String,
-    /// `"asperitas"` (default), `"resonator"` or `"pedal-drone"`, as `process --processor`.
+    /// `"asperitas"` (default), `"resonator"`, `"pedal-drone"`, `"echo"` or `"drone-echo"`, as
+    /// `process --processor`.
     processor: Option<String>,
     /// Automation file. At most one of `automation`, `script` and `params` may be set.
     automation: Option<String>,
@@ -219,7 +223,7 @@ struct Rendered {
     name: String,
     note: Option<String>,
     settings: String,
-    /// The pedal presses, for the pedal drone.
+    /// The pedal presses, for the pedal drone alone or with the echo.
     presses: Vec<Press>,
     output: Media,
     reference: Option<(String, Media)>,
@@ -281,10 +285,13 @@ fn render_case(
 ) -> Result<Rendered, String> {
     let name = &case.name;
     let processor = case.processor.as_deref().unwrap_or("asperitas");
-    if !matches!(processor, "asperitas" | "resonator" | "pedal-drone") {
+    if !matches!(
+        processor,
+        "asperitas" | "resonator" | "pedal-drone" | "echo" | "drone-echo"
+    ) {
         return Err(format!(
             "case '{name}': processor '{processor}' is not one of \"asperitas\", \"resonator\", \
-             \"pedal-drone\""
+             \"pedal-drone\", \"echo\", \"drone-echo\""
         ));
     }
     if case.trace && processor != "resonator" {
@@ -378,21 +385,23 @@ fn render_case(
     };
 
     let mut checks = level_checks(&out);
-    checks.push(if processor == "pedal-drone" {
-        pad_clicks(&out, &dry)
-    } else {
-        let step_frames = match &automation_text {
-            Some(text) if processor == "resonator" => {
-                Automation::<ResonatorControls>::parse_for(text, REQUIRED_RATE)
+    checks.push(match processor {
+        "pedal-drone" => pad_clicks(&out, &dry),
+        "echo" | "drone-echo" => echo_clicks(&out, &dry),
+        _ => {
+            let step_frames = match &automation_text {
+                Some(text) if processor == "resonator" => {
+                    Automation::<ResonatorControls>::parse_for(text, REQUIRED_RATE)
+                        .map_err(|e| format!("case '{name}': {e}"))?
+                        .step_frames()
+                }
+                Some(text) => Automation::parse(text, REQUIRED_RATE)
                     .map_err(|e| format!("case '{name}': {e}"))?
-                    .step_frames()
-            }
-            Some(text) => Automation::parse(text, REQUIRED_RATE)
-                .map_err(|e| format!("case '{name}': {e}"))?
-                .step_frames(),
-            None => Vec::new(),
-        };
-        parameter_steps(&left(&out), &left(&dry), &step_frames)
+                    .step_frames(),
+                None => Vec::new(),
+            };
+            parameter_steps(&left(&out), &left(&dry), &step_frames)
+        }
     });
 
     let reference = match case.reference.as_deref() {
@@ -506,6 +515,53 @@ fn pad_clicks(out: &[Frame], dry: &[Frame]) -> Check {
         value,
         pass,
     }
+}
+
+/// Look for a jump in what the echo added, the output minus the dry clip. Echoes are copies of the
+/// clip, low-passed and lower in level, so their corners stay well below the clip's own, and a
+/// reversed attack is no jump. A cut of quiet echoes under a bright clip passes.
+fn echo_clicks(out: &[Frame], dry: &[Frame]) -> Check {
+    let added: Vec<Frame> = out
+        .iter()
+        .zip(dry)
+        .map(|(o, d)| [o[0] - d[0], o[1] - d[1]])
+        .collect();
+    let (corner, at) = sharpest_corner(&added);
+    let (dry_corner, _) = sharpest_corner(dry);
+    let (value, pass) = if corner == 0.0 {
+        ("no echoes".to_string(), true)
+    } else if dry_corner == 0.0 {
+        ("sound added to a silent clip".to_string(), false)
+    } else {
+        let ratio = corner / dry_corner;
+        (
+            format!(
+                "sharpest corner of the echoes is {ratio:.3} times that of the input clip, limit \
+                 {MAX_ECHO_CORNER}; at {:.3} s",
+                at as f64 / f64::from(REQUIRED_RATE)
+            ),
+            ratio <= MAX_ECHO_CORNER,
+        )
+    };
+    Check {
+        name: "echo clicks",
+        value,
+        pass,
+    }
+}
+
+/// The largest second difference over both channels, and its frame.
+fn sharpest_corner(frames: &[Frame]) -> (f32, usize) {
+    let mut worst = (0.0, 0);
+    for (n, w) in frames.windows(3).enumerate() {
+        for ((a, b), c) in w[0].iter().zip(&w[1]).zip(&w[2]) {
+            let size = (a - 2.0 * b + c).abs();
+            if size > worst.0 {
+                worst = (size, n + 1);
+            }
+        }
+    }
+    worst
 }
 
 /// Detector events at scripted steps are expected, so they are not counted against the render. The
@@ -1448,6 +1504,108 @@ mod tests {
 
         let none = pad_clicks(&dry, &dry);
         assert!(none.pass && none.value == "no pad", "{}", none.value);
+    }
+
+    #[test]
+    fn echo_cases_show_their_settings_and_presses() {
+        let dir = tempfile::tempdir().unwrap();
+        write_clip(&dir.path().join("a.wav"), 48_000, 0.5);
+        let echo = "[[case]]\nname=\"echo\"\nclip=\"a.wav\"\nprocessor=\"echo\"\ntail_s=1.0\n\
+                    params=[\"echo_length_ms=200\"]\n";
+        let both = "[[case]]\nname=\"both\"\nclip=\"a.wav\"\nprocessor=\"drone-echo\"\n\
+                    tail_s=1.0\nscript=\"0.3 gate=1 echo_mix=0.8\"\n";
+        let page = page_for(dir.path(), echo).unwrap();
+        assert!(page.contains("params: echo_length_ms=200"));
+        assert!(!page.contains("Detected root"));
+        assert!(page.contains("sharpest corner of the echoes"));
+
+        let page = page_for(dir.path(), both).unwrap();
+        assert!(page.contains("script:\n0.3 gate=1 echo_mix=0.8"));
+        assert!(page.contains("press at 0.300 s: A from a chord"));
+        assert!(page.contains("<th>Detected root</th>") && page.contains("<td>A (chord)</td>"));
+
+        for case in [echo, both] {
+            let page = page_for(dir.path(), case).unwrap();
+            assert!(page.contains("echo clicks") && !page.contains("FAILED"));
+            assert!(!page.contains("pad clicks") && !page.contains("parameter steps"));
+        }
+    }
+
+    #[test]
+    fn echo_clicks_passes_clean_echoes_and_fails_cut_ones() {
+        use asperitas_dsp::echo::{Echo, EchoControls, ECHO_BUFFER_SAMPLES};
+        use asperitas_dsp::processor::Processor as _;
+        // A recorded note: the synthetic pluck starts with a jump of its own, which hides the cut.
+        let clip = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../audio/instruments/mandolin_single_note_soft.wav");
+        let mut dry = read_clip("test", "clip", &clip).unwrap();
+        dry.resize(dry.len() + 48_000, [0.0; 2]);
+        let mut out = dry.clone();
+        let buffer = vec![0.0; ECHO_BUFFER_SAMPLES];
+        Echo::new(48_000.0, buffer, &EchoControls::default()).process_block(&mut out);
+        let clean = echo_clicks(&out, &dry);
+        assert!(clean.pass, "{}", clean.value);
+
+        let added = |n: usize| (out[n][0] - dry[n][0]).abs();
+        let cut = (0..out.len())
+            .max_by(|a, b| added(*a).total_cmp(&added(*b)))
+            .unwrap();
+        out[cut..].copy_from_slice(&dry[cut..]);
+        let clicked = echo_clicks(&out, &dry);
+        assert!(!clicked.pass, "{}", clicked.value);
+
+        let none = echo_clicks(&dry, &dry);
+        assert!(none.pass && none.value == "no echoes", "{}", none.value);
+        let silent = vec![[0.0; 2]; dry.len()];
+        assert!(echo_clicks(&silent, &silent).pass);
+        let from_nothing = echo_clicks(&dry, &silent);
+        assert!(!from_nothing.pass, "{}", from_nothing.value);
+    }
+
+    /// The cases of the committed echo page set only keys their processor has, and those with the
+    /// drone take the roots the notes name.
+    #[test]
+    fn the_committed_echo_manifest_parses_and_takes_its_roots() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../audio/review");
+        let text = std::fs::read_to_string(dir.join("echo.toml")).unwrap();
+        let m: Manifest = toml::from_str(&text).unwrap();
+        let credit = m.attribution.unwrap();
+        assert!(credit.contains("GuitarSet") && credit.contains("CC BY 4.0"));
+
+        let mut drone_cases = 0;
+        for c in &m.case {
+            let mut frames = read_clip(&c.name, "clip", &dir.join(&c.clip)).unwrap();
+            let script = c.script.as_deref().unwrap_or("0 echo_on=1");
+            let presses = match c.processor.as_deref().unwrap() {
+                "echo" => {
+                    let pairs = crate::process::parse_param_pairs(&c.params).unwrap();
+                    crate::process::controls_from_pairs::<asperitas_dsp::echo::EchoControls>(
+                        &pairs,
+                    )
+                    .unwrap();
+                    assert!(c.script.is_none(), "{}", c.name);
+                    continue;
+                }
+                "pedal-drone" => {
+                    let script = Automation::parse_for(script, REQUIRED_RATE).unwrap();
+                    crate::pedal_drone::render(&script, REQUIRED_RATE, &mut frames)
+                }
+                "drone-echo" => {
+                    let script = Automation::parse_for(script, REQUIRED_RATE).unwrap();
+                    crate::pedal_drone::render_with_echo(&script, REQUIRED_RATE, &mut frames)
+                }
+                other => panic!("{}: {other}", c.name),
+            };
+            let want = if c.name.starts_with("guitar") {
+                "F (chord)"
+            } else {
+                "D (chord)"
+            };
+            let roots: Vec<String> = presses.iter().map(root_label).collect();
+            assert_eq!(roots, [want], "{}", c.name);
+            drone_cases += 1;
+        }
+        assert_eq!((m.case.len(), drone_cases), (17, 5));
     }
 
     /// The name and the roots of each case of a committed pedal drone manifest, one root per press.
