@@ -71,7 +71,7 @@ line.
 ## Echo keys
 
 `Automation<EchoControls>` takes `echo_on`, `echo_mix`, `echo_length_ms`, `echo_feedback` and
-`echo_width`, `echo_octaves`, `echo_smear`, `echo_soften` for the [echo](echo.md#controls). `echo_on` is step-only.
+`echo_width`, `echo_octaves`, `echo_smear`, `echo_soften`, `echo_drift` for the [echo](echo.md#controls). `echo_on` is step-only.
 `Automation<DroneEchoControls>` takes these and the pedal drone keys.
 
 ## 32-frame latch

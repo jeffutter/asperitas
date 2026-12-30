@@ -21,6 +21,7 @@ that do not use it do not shift). The firmware does not use it yet.
 | `echo_octaves` | 0 to 1 | linear | 1 | how much of the echo is its octaves |
 | `echo_smear` | 0 to 1 | linear | 1 | how far attacks are blurred in time |
 | `echo_soften` | 0 to 1 | linear | 0.7 | how much the attack is ducked before it is recorded |
+| `echo_drift` | 0 to 1 | linear | 0.7 | how far the echo and its octaves drift in pitch |
 
 At `echo_octaves` 0 there is only the echo itself; at 1 there are only the octaves, each at 0.5; in
 between the three share, so the sum of their levels stays 1.
@@ -54,8 +55,9 @@ In `drone-echo` the drone's `gate` is the pedal for the echo too:
 4. **Smear.** What is recorded first goes through six all-pass delays (8 to 107 ms), mixed in by
    `echo_smear`. It is in the loop, so every repeat is blurred further, and reversed it swells into
    each attack.
-5. **Flutter.** A random walk moves the read position by up to 0.3 ms either way, at most about
-   9 cents.
+5. **Flutter and drift.** A random walk moves the read position by up to 0.3 ms either way, at
+   most about 9 cents. A slower one (0.6 Hz) for each of the three readers moves it by up to 6 ms
+   times `echo_drift`, at most about 19 cents at 1, so the echo and its octaves never hold still.
 6. **Stereo.** Each grain gets its place when it starts, from a golden-ratio sequence, so successive
    ones are far apart and every render is the same. The octaves sit opposite the echo.
 

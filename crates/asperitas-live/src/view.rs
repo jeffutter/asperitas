@@ -121,6 +121,7 @@ impl ViewSurface for DroneEchoControls {
         ("octaves", ',', '.'),
         ("smear", ';', '\''),
         ("soften", '[', ']'),
+        ("drift", '-', '='),
     ];
     const PEDAL: Option<usize> = PedalDroneControls::PEDAL;
 }

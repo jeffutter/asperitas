@@ -1093,20 +1093,32 @@ mod echo {
         feedback: impl Strategy<Value = f32>,
     ) -> impl Strategy<Value = EchoControls> {
         let knob = || -0.2f32..=1.2;
-        (on, knob(), length, feedback, knob(), knob(), knob(), knob()).prop_map(
-            |(on, mix, length, feedback, width, octaves, smear, soften)| EchoControls {
-                positions: [
-                    f32::from(u8::from(on)),
-                    mix,
-                    length,
-                    feedback,
-                    width,
-                    octaves,
-                    smear,
-                    soften,
-                ],
-            },
+        (
+            on,
+            knob(),
+            length,
+            feedback,
+            knob(),
+            knob(),
+            knob(),
+            knob(),
+            knob(),
         )
+            .prop_map(
+                |(on, mix, length, feedback, width, octaves, smear, soften, drift)| EchoControls {
+                    positions: [
+                        f32::from(u8::from(on)),
+                        mix,
+                        length,
+                        feedback,
+                        width,
+                        octaves,
+                        smear,
+                        soften,
+                        drift,
+                    ],
+                },
+            )
     }
 
     fn any_controls() -> impl Strategy<Value = EchoControls> {
@@ -1138,7 +1150,7 @@ mod echo {
         // Short lengths and little feedback, so that the tail law is over soon. The tests below
         // cover the rest.
         params: arb_controls(any::<bool>(), -0.2f32..=0.1, -0.2f32..=0.05),
-        hostile: prop::array::uniform8(arb_hostile_f32())
+        hostile: prop::array::uniform9(arb_hostile_f32())
             .prop_map(|positions| EchoControls { positions }),
         bound: |_: &EchoControls, peak| peak + 1.0,
         tail: decay_samples,
@@ -1200,7 +1212,7 @@ mod echo {
 
         #[test]
         fn recovers_from_any_input_at_any_feedback(
-            hostile in prop::array::uniform8(arb_hostile_f32()),
+            hostile in prop::array::uniform9(arb_hostile_f32()),
             bad in prop::collection::vec(arb_hostile_frame(), 1..200),
         ) {
             let mut echo = E::default();
@@ -1269,8 +1281,8 @@ mod echo {
             // Change of the echoes from the crossfade (between grains up to two peaks apart, at the
             // slope 1.5 of a smoothstep) and from the octave level.
             let edges = line * (2.0 * 1.5 / fade + 1.0 / smoother);
-            // The octave up moves through the line at twice the speed, plus the flutter.
-            let speed = 2.01;
+            // The octave up moves through the line at twice the speed, plus the flutter and drift.
+            let speed = 2.02;
             let recorded = input * TAU * hz / RATE + input / smoother;
             let slope = (recorded + g * edges + g * line / smoother) / (1.0 - speed * g);
             let allowed = speed * slope + edges + line / smoother;

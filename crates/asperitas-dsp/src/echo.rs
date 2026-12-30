@@ -11,7 +11,9 @@
 //! distance of `1 + (1 + r) * a` samples behind the write head, for a playback rate `r`: 1 for the
 //! echo itself, 2 and 0.5 for its octaves. So it starts at the newest sample and moves back in
 //! time. The distances are whole or half samples and are counted in integers. A slow random walk
-//! adds a fraction of a millisecond to them (flutter), and the read interpolates linearly.
+//! adds a fraction of a millisecond to them (flutter), and the read interpolates linearly. A much
+//! slower and deeper walk for each of the three readers (drift) detunes the echo and its octaves a
+//! few cents, each its own way, so that they never hold still against each other or the input.
 //!
 //! A grain ends in a short crossfade to the next one, whose two gains sum to 1. The rest of the
 //! grain plays at full level, because the attack of a reversed note is at its end.
@@ -76,7 +78,7 @@ use crate::smooth::{clean, sanitize, Smoother};
 pub const ECHO_BUFFER_SAMPLES: usize = 524_288 + SMEAR_SAMPLES;
 
 /// Number of controls in [`ECHO_PARAMS`].
-pub const ECHO_KNOB_COUNT: usize = 8;
+pub const ECHO_KNOB_COUNT: usize = 9;
 
 /// Parameter table for [`Echo`]; the only source of its ranges, tapers and defaults.
 pub const ECHO_PARAMS: [ParamSpec; ECHO_KNOB_COUNT] = [
@@ -144,6 +146,14 @@ pub const ECHO_PARAMS: [ParamSpec; ECHO_KNOB_COUNT] = [
         taper: Taper::Linear,
         default: 0.7,
     },
+    ParamSpec {
+        name: "echo_drift",
+        unit: "",
+        min: 0.0,
+        max: 1.0,
+        taper: Taper::Linear,
+        default: 0.7,
+    },
 ];
 
 const ON: usize = 0;
@@ -154,6 +164,7 @@ const WIDTH: usize = 4;
 const OCTAVES: usize = 5;
 const SMEAR: usize = 6;
 const SOFTEN: usize = 7;
+const DRIFT: usize = 8;
 
 /// Crossfade from one grain to the next.
 const FADE_MS: f32 = 20.0;
@@ -169,6 +180,14 @@ const LOWPASS_HZ: f32 = 3000.0;
 const FLUTTER_MS: f32 = 0.3;
 const FLUTTER_HZ: f32 = 6.0;
 const FLUTTER_SEED: u32 = 0x400;
+
+/// Each reader also drifts by up to this much either way, with the control at its top. Slow, so
+/// that it is heard as a chorus of a few cents and not as vibrato.
+const DRIFT_MS: f32 = 6.0;
+const DRIFT_HZ: f32 = 0.6;
+const DRIFT_SEED: u32 = 0x410;
+/// The echo itself, the octave up and the octave down.
+const READERS: usize = 3;
 
 /// Level of each octave with the control at its top. The echo itself gives up as much as both get,
 /// so at the top only the octaves are left.
@@ -386,6 +405,9 @@ pub struct Echo<B: BorrowMut<[f32]>> {
     line: usize,
     flutter: RandomWalk,
     flutter_samples: f32,
+    drift: Smoother,
+    drifts: [RandomWalk; READERS],
+    drift_samples: f32,
     highpass_alpha: f32,
     lowpass_alpha: f32,
     highpass: f32,
@@ -448,6 +470,15 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
                 },
             ),
             flutter_samples: 0.0,
+            drift: smoother(),
+            drifts: core::array::from_fn(|i| {
+                RandomWalk::new(
+                    48_000.0,
+                    DRIFT_SEED + i as u32,
+                    &RandomWalkParams { rate_hz: DRIFT_HZ },
+                )
+            }),
+            drift_samples: 0.0,
             highpass_alpha: 0.0,
             lowpass_alpha: 0.0,
             highpass: 0.0,
@@ -500,7 +531,10 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
 
         let octave_level = OCTAVE_LEVEL * self.octaves.advance();
         let unison_level = 1.0 - 2.0 * octave_level;
-        let offset = (1.0 + self.flutter.tick()) * self.flutter_samples;
+        let flutter = (1.0 + self.flutter.tick()) * self.flutter_samples;
+        let drift = self.drift.advance() * self.drift_samples;
+        let offsets: [f32; READERS] =
+            core::array::from_fn(|i| flutter + (1.0 + self.drifts[i].tick()) * drift);
         let fade_in = match self.ending {
             Some(_) => smoothstep(self.grain.age as f32 / self.fade as f32),
             None => 1.0,
@@ -512,10 +546,10 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
             let Some(Grain { age, gains, catch }) = grain else {
                 continue;
             };
-            let read = |half_samples| self.read(half_samples, offset, catch);
-            let unison = window * unison_level * read(2 + 4 * age);
+            let read = |half_samples, reader| self.read(half_samples, offsets[reader], catch);
+            let unison = window * unison_level * read(2 + 4 * age, 0);
             let octaves = if octave_level > 0.0 {
-                window * octave_level * (read(2 + 6 * age) + read(2 + 3 * age))
+                window * octave_level * (read(2 + 6 * age, 1) + read(2 + 3 * age, 2))
             } else {
                 0.0
             };
@@ -686,6 +720,7 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
         self.octaves.set_target(c.value(OCTAVES));
         self.smear.set_target(c.value(SMEAR));
         self.soften.set_target(c.value(SOFTEN));
+        self.drift.set_target(c.value(DRIFT));
         self.length = ((length_ms * self.sample_rate_hz / 1000.0) as usize)
             .min(self.max_length)
             .max(2 * self.fade);
@@ -709,16 +744,21 @@ impl<B: BorrowMut<[f32]>> Processor for Echo<B> {
             &mut self.octaves,
             &mut self.smear,
             &mut self.soften,
+            &mut self.drift,
         ] {
             smoother.update_sample_rate(SMOOTH_MS, hz);
         }
         self.flutter.set_sample_rate(hz);
         self.flutter_samples = FLUTTER_MS * hz / 1000.0;
+        for walk in &mut self.drifts {
+            walk.set_sample_rate(hz);
+        }
+        self.drift_samples = DRIFT_MS * hz / 1000.0;
         self.highpass_alpha = one_pole(HIGHPASS_HZ, hz);
         self.lowpass_alpha = one_pole(LOWPASS_HZ, hz);
-        // The octave up reaches three lengths back, plus the flutter, the sample it starts at and
-        // the one it interpolates to.
-        let spare = (2.0 * self.flutter_samples) as usize;
+        // The octave up reaches three lengths back, plus the flutter and drift, the sample it
+        // starts at and the one it interpolates to.
+        let spare = (2.0 * (self.flutter_samples + self.drift_samples)) as usize;
         self.lay_out();
         let room = self.line_length();
         self.max_length = room.saturating_sub(spare).saturating_sub(4) / 3;
@@ -759,6 +799,10 @@ impl<B: BorrowMut<[f32]>> Processor for Echo<B> {
         self.octaves.snap();
         self.smear.snap();
         self.soften.snap();
+        self.drift.snap();
+        for walk in &mut self.drifts {
+            walk.reset();
+        }
         self.softener = Softener::new(self.sample_rate_hz);
         // The recording fades in, so that a signal already there does not start with a step.
         self.send = Smoother::new(0.0, SMOOTH_MS, self.sample_rate_hz);
@@ -785,6 +829,7 @@ mod tests {
         let mut c = EchoControls::default();
         c.positions[SMEAR] = 0.0;
         c.positions[SOFTEN] = 0.0;
+        c.positions[DRIFT] = 0.0;
         for &(i, v) in values {
             c.positions[i] = ECHO_PARAMS[i].to_normalised(v);
         }
@@ -1026,5 +1071,52 @@ mod tests {
             bad.positions[i] = f32::NAN;
             assert_eq!(bad.value(i), spec.default, "{}", spec.name);
         }
+    }
+
+    /// Cents from `hz` of the tone `x` in each quarter second, from its rising zero crossings.
+    fn detunes(x: &[f32], hz: f32) -> Vec<f32> {
+        x.chunks_exact(12_000)
+            .map(|window| {
+                let crossings: Vec<f32> = window
+                    .windows(2)
+                    .enumerate()
+                    .filter(|(_, p)| p[0] < 0.0 && p[1] >= 0.0)
+                    .map(|(n, p)| n as f32 + p[0] / (p[0] - p[1]))
+                    .collect();
+                let periods = (crossings.len() - 1) as f32;
+                let measured = FS * periods / (crossings[crossings.len() - 1] - crossings[0]);
+                1200.0 * libm::log2f(measured / hz)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn drift_detunes_a_steady_tone_by_a_few_cents() {
+        let worst = |amount: f32| {
+            let c = controls(&[
+                (FEEDBACK, 0.0),
+                (OCTAVES, 0.0),
+                (LENGTH, 1600.0),
+                (DRIFT, amount),
+            ]);
+            let mut e = echo(&c);
+            let x: Vec<f32> = (0..12 * 48_000)
+                .map(|n| 0.3 * (TAU * ((220.0 * n as f32 / FS) % 1.0)).sin())
+                .collect();
+            let y: Vec<f32> = wet(&mut e, &x).iter().map(|f| f[0]).collect();
+            // Whole quarter seconds inside one grain, clear of its crossfades.
+            (2..7)
+                .flat_map(|grain| {
+                    let start = grain * 76_800 + 4_800;
+                    detunes(&y[start..start + 60_000], 220.0)
+                })
+                .fold(0.0f32, |m, c| m.max(c.abs()))
+        };
+        let (still, drifting) = (worst(0.0), worst(1.0));
+        assert!(still < 10.0, "{still}");
+        assert!(
+            drifting > still + 4.0 && drifting < 30.0,
+            "{still} {drifting}"
+        );
     }
 }
