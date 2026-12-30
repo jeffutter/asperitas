@@ -5,6 +5,8 @@
 #
 #   scripts/cost-bench.sh [out-path]     out-path: the capture artifact, default under firmware/target
 #
+# FEATURES=drone in the environment also measures the echo, reverb and pad.
+#
 # Run it in the nix dev shell, on a board with the Daisy bootloader and a debug probe attached. The
 # probe only resets the board into the bootloader's DFU window; the image goes over USB. The bench
 # starts no audio, so the loopback cable may stay connected. It leaves `costbench` on the board.
@@ -28,7 +30,11 @@ console_node() {
   fi
 }
 
-make -C firmware build BINARY=costbench LAYOUT=bootloaded
+FEATURES=${FEATURES:-}
+make -C firmware build BINARY=costbench LAYOUT=bootloaded FEATURES="seed3 $FEATURES"
+# The resonator's parts, and the drone's four.
+expected=9
+case " $FEATURES " in *" drone "*) expected=13 ;; esac
 
 log=$(mktemp)
 dfu_pid=
@@ -73,6 +79,6 @@ done
 # One round: the latest line of each part, in the order the bench prints them.
 lines=$(grep -a -o 'COST part=[a-z]* blocks=[0-9]* mean_ns=[0-9]* worst_ns=[0-9]*' "$OUT" |
   awk '{ if (!($2 in last)) order[++n] = $2; last[$2] = $0 } END { for (i = 1; i <= n; i++) print last[order[i]] }')
-[ "$(printf '%s' "$lines" | grep -c .)" -eq 9 ] || fail "expected 9 COST lines, got: ${lines:-none}"
+[ "$(printf '%s' "$lines" | grep -c .)" -eq "$expected" ] || fail "expected $expected COST lines, got: ${lines:-none}"
 printf '%s\n' "$lines"
 printf 'capture: %s\n' "$OUT"

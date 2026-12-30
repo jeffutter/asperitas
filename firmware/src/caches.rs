@@ -16,6 +16,7 @@ const D2_BASE: u32 = 0x3000_0000;
 const D2_REGION_LOG2: u32 = 19;
 /// The highest-numbered region, so it wins over any other and daisy-embassy's region 0 is left alone.
 const REGION: u32 = 7;
+const SDRAM_REGION: u32 = 6;
 
 /// Turn on the instruction cache and, where DMA buffers allow, the data cache.
 ///
@@ -50,4 +51,38 @@ pub fn enable(mpu: &mut MPU, scb: &mut SCB, cpuid: &mut CPUID) {
         cortex_m::asm::isb();
     }
     scb.enable_dcache(cpuid);
+}
+
+/// Where the SDRAM answers, and its 64 MiB as a power of two.
+const SDRAM_BASE: u32 = 0xC000_0000;
+const SDRAM_REGION_LOG2: u32 = 26;
+
+/// Make the SDRAM cacheable, write-back. Without this it is Device memory and every access goes out
+/// on the bus (docs/reference/daisy-seed3.md, "External SDRAM").
+///
+/// Only for an image in which no DMA touches the SDRAM, and which calls [`enable`] as well. `rig` is
+/// not one: its capture ring is handed over on the understanding that it is uncached.
+pub fn cache_sdram(mpu: &mut MPU) {
+    const EXECUTE_NEVER: u32 = 1 << 28;
+    const FULL_ACCESS: u32 = 0b011 << 24;
+    // TEX=001, C=1, B=1: normal memory, write-back, write and read allocate.
+    const WRITE_BACK: u32 = (0b001 << 19) | (0b11 << 16);
+    const SIZE: u32 = (SDRAM_REGION_LOG2 - 1) << 1;
+    const ENABLE: u32 = 1;
+    const PRIVILEGED_DEFAULT_MAP: u32 = 1 << 2;
+
+    // SAFETY: the MPU is disabled while its region is written, and the region covers the SDRAM
+    // alone, which stays readable and writable. By this function's contract no other bus master
+    // reads or writes it, so there is nothing for the cache to be incoherent with.
+    unsafe {
+        cortex_m::asm::dmb();
+        mpu.ctrl.write(0);
+        mpu.rnr.write(SDRAM_REGION);
+        mpu.rbar.write(SDRAM_BASE);
+        mpu.rasr
+            .write(EXECUTE_NEVER | FULL_ACCESS | WRITE_BACK | SIZE | ENABLE);
+        mpu.ctrl.write(PRIVILEGED_DEFAULT_MAP | ENABLE);
+        cortex_m::asm::dsb();
+        cortex_m::asm::isb();
+    }
 }

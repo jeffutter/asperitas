@@ -24,6 +24,17 @@
 //!
 //! `bank` is a difference, so it carries no overhead. The parts are timed apart, with warmer
 //! caches than inside the chain, so their sum need not equal `total`.
+//!
+//! With the feature `drone` it also times what runs beside the pedal drone, at default controls and
+//! with the buffers in cached SDRAM, after enough untimed blocks to fill them. The pedal is pressed and let
+//! go every 2 s.
+//!
+//! | part | what one block of it is |
+//! |---|---|
+//! | `echo` | 32 `Echo::wet` |
+//! | `reverb` | 32 `Reverb::wet` of the pad and echoes |
+//! | `pad` | `Drone::process_block`, gate open |
+//! | `room` | the three together |
 #![no_std]
 #![no_main]
 
@@ -32,6 +43,11 @@ include!(concat!(env!("OUT_DIR"), "/asp_pro.inc")); // cfg provenance note, see 
 use core::hint::black_box;
 
 use asperitas_dsp::processor::{Frame, Processor};
+#[cfg(feature = "drone")]
+use asperitas_dsp::{
+    Drone, DroneParams, Echo, EchoControls, Reverb, ReverbControls, ECHO_BUFFER_SAMPLES,
+    REVERB_BUFFER_SAMPLES,
+};
 use asperitas_dsp::{
     EnvelopeFollower, Excitation, PitchParams, PitchTracker, RandomWalk, Resonator,
     ResonatorControls, TrackedResonator, MODULATION_WALK_SEED,
@@ -236,13 +252,76 @@ fn measure(controls: &ResonatorControls) -> Option<[Stats; 9]> {
     ])
 }
 
+/// Blocks run before timing: long enough to fill both of the echo's lines.
+#[cfg(feature = "drone")]
+const WARM_BLOCKS: u32 = 9_000;
+/// Blocks between a press and a release of the echo's pedal.
+#[cfg(feature = "drone")]
+const PEDAL_BLOCKS: u32 = 3_000;
+
+/// Time the echo, reverb and pad on buffers of `ECHO_BUFFER_SAMPLES + REVERB_BUFFER_SAMPLES`.
+/// `None` if the cycle counter stopped.
+#[cfg(feature = "drone")]
+fn measure_drone(buffer: &mut [f32]) -> Option<[Stats; 4]> {
+    let mut echo_stats = Stats::new("echo");
+    let mut reverb_stats = Stats::new("reverb");
+    let mut pad_stats = Stats::new("pad");
+    let mut room_stats = Stats::new("room");
+    let mut counting = true;
+
+    let (lines, plate) = buffer.split_at_mut(ECHO_BUFFER_SAMPLES);
+    let mut echo = Echo::new(SAMPLE_RATE, lines, &EchoControls::default());
+    let mut reverb = Reverb::new(SAMPLE_RATE, plate, &ReverbControls::default());
+    let mut pad = Drone::new(
+        SAMPLE_RATE,
+        &DroneParams {
+            gate: true,
+            ..DroneParams::default()
+        },
+    );
+    let mut signal = Signal::new();
+    for block in 0..WARM_BLOCKS + BLOCKS {
+        let (mono, _) = signal.next();
+        if block % PEDAL_BLOCKS == 0 {
+            echo.set_held(block / PEDAL_BLOCKS % 2 == 0);
+        }
+        let mut frames: [Frame; BLOCK_LENGTH] = mono.map(|x| [x, x]);
+        let mut wet: [Frame; BLOCK_LENGTH] = [[0.0; 2]; BLOCK_LENGTH];
+        let pad_cycles = timed(&mut counting, || {
+            pad.process_block(black_box(&mut frames));
+        });
+        let echo_cycles = timed(&mut counting, || {
+            for (out, &x) in wet.iter_mut().zip(black_box(&mono)) {
+                *out = echo.wet([x, x]);
+            }
+        });
+        let reverb_cycles = timed(&mut counting, || {
+            for (frame, echoes) in frames.iter().zip(black_box(&wet)) {
+                black_box(reverb.wet([frame[0] + echoes[0], frame[1] + echoes[1]]));
+            }
+        });
+        if block >= WARM_BLOCKS {
+            pad_stats.add(pad_cycles);
+            echo_stats.add(echo_cycles);
+            reverb_stats.add(reverb_cycles);
+            room_stats.add(pad_cycles + echo_cycles + reverb_cycles);
+        }
+    }
+
+    counting.then_some([echo_stats, reverb_stats, pad_stats, room_stats])
+}
+
 /// Print the results every two seconds, so a host that attaches late still gets them.
-async fn report(results: Option<[Stats; 9]>, cycles_per_us: u32) {
+async fn report<const N: usize>(
+    results: Option<[Stats; 9]>,
+    drone: [Stats; N],
+    cycles_per_us: u32,
+) {
     let ns = |cycles: u64| cycles * 1_000 / u64::from(cycles_per_us);
     loop {
         match &results {
             Some(parts) => {
-                for p in parts {
+                for p in parts.iter().chain(&drone) {
                     info!(
                         "COST part={} blocks={} mean_ns={} worst_ns={}",
                         p.name,
@@ -278,7 +357,13 @@ async fn main(_spawner: embassy_executor::Spawner) {
             error!("costbench: core peripherals already claimed");
             return;
         };
+        #[cfg(feature = "drone")]
+        let mut sdram = board.sdram.build(&mut cp.MPU, &mut cp.SCB);
+        // After the SDRAM builder, which rewrites the MPU.
         asperitas_firmware::caches::enable(&mut cp.MPU, &mut cp.SCB, &mut cp.CPUID);
+        // Nothing here gives the SDRAM to a DMA.
+        #[cfg(feature = "drone")]
+        asperitas_firmware::caches::cache_sdram(&mut cp.MPU);
         let Some(time_base) = measure_time_base(&mut cp, declared_hz).await else {
             return;
         };
@@ -294,7 +379,25 @@ async fn main(_spawner: embassy_executor::Spawner) {
         // Let the console enumerate first: the measurement below never yields.
         Timer::after_millis(1_000).await;
         let results = measure(&controls);
-        report(results, time_base.cycles_per_us).await;
+        #[cfg(feature = "drone")]
+        let drone = {
+            let start = sdram.init(&mut embassy_time::Delay).cast::<f32>();
+            // SAFETY: SDRAM is far larger than this, it is up, nothing else in this image uses it,
+            // and every bit pattern is an `f32`.
+            let buffer = unsafe {
+                core::slice::from_raw_parts_mut(start, ECHO_BUFFER_SAMPLES + REVERB_BUFFER_SAMPLES)
+            };
+            match measure_drone(buffer) {
+                Some(parts) => parts,
+                None => {
+                    error!("costbench: cycle counter stopped during the drone parts");
+                    return;
+                }
+            }
+        };
+        #[cfg(not(feature = "drone"))]
+        let drone: [Stats; 0] = [];
+        report(results, drone, time_base.cycles_per_us).await;
     };
 
     embassy_futures::join::join3(console.run(), asperitas_logging::led::blink_task(), bench).await;

@@ -42,6 +42,7 @@ resonator = ["asperitas-dsp/pitch"]
 # about 23 KB of RAM.
 drone = [
     "asperitas-dsp/pedal-drone",
+    "asperitas-dsp/echo",
     "asperitas-pod/pedal-drone",
     "asperitas-stimulus/pedal-drone",
 ]

@@ -43,6 +43,7 @@ internal     1    seed3,log-defmt                       -         -             
 
 bootloaded   0    seed3                                 -         -                           blinky,main,rig         build,grade
 bootloaded   0    seed3                                 -         -                           costbench               build,grade
+bootloaded   0    seed3,drone                           -         -                           costbench               build,grade
 bootloaded   0    seed3,resonator                       -         -                           main                    build,grade,clippy
 bootloaded   0    seed3,drone                           -         -                           main                    build,grade,clippy
 bootloaded   0    seed3,resonator,display               -         -                           main                    build,grade,clippy
