@@ -186,7 +186,7 @@ contain GuitarSet audio, so keep the attribution wherever they are published.
 
 [audio/review/echo.toml](../../audio/review/echo.toml) holds the cases for the [echo](echo.md) under
 the pedal: a take with two presses and playing between them (`echo-pedal-take.wav`, corpus clips on a
-timeline) at the defaults and across the smear amounts, and a guitar strum. The cases named "DEFAULT" set no echo knob. The roots are pinned by a test in `review.rs`.
+timeline) at the defaults and across the softening amounts, and the same for a guitar strum. The cases named "DEFAULT" set no echo knob. The roots are pinned by a test in `review.rs`.
 
 ```bash
 cargo run --release -p asperitas-cli -- review audio/review/echo.toml /private/tmp/echo-review.html

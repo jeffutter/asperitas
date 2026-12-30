@@ -26,9 +26,7 @@ tail_s = 10.0
 reference = "dry"
 note = """
 \
-D chord at 0 s, pedal down from 0.6 to 3.6 s. A single note at 3.9 s with the pedal up stays dry \
-over the ringing tail. The same note at 5.2 s, pedal down from 5.7 to 7.2 s. Smear 0.6, octaves \
-0.8."""
+D chord, pedal down from 0.6 to 3.6 s; a single note at 3.9 s with the pedal up; the note again at 5.2 s, pedal down from 5.7 to 7.2 s. Octaves 1, smear 1, soften 0.7."""
 script = """
 0.6 gate=1
 3.6 gate=0
@@ -37,14 +35,14 @@ script = """
 """
 
 [[case]]
-name = "pedal take: smear 0"
+name = "pedal take: soften 0"
 clip = "echo-pedal-take.wav"
 processor = "drone-echo"
 tail_s = 10.0
 note = """
-No smear: the echoes as on the last page, at octaves 0.8."""
+Attacks as played."""
 script = """
-0 echo_smear=0
+0 echo_soften=0
 0.6 gate=1
 3.6 gate=0
 5.7 gate=1
@@ -52,44 +50,14 @@ script = """
 """
 
 [[case]]
-name = "pedal take: smear 0.3"
+name = "pedal take: soften 1"
 clip = "echo-pedal-take.wav"
 processor = "drone-echo"
 tail_s = 10.0
 note = """
-Smear at 0.3."""
+The most softening."""
 script = """
-0 echo_smear=0.3
-0.6 gate=1
-3.6 gate=0
-5.7 gate=1
-7.2 gate=0
-"""
-
-[[case]]
-name = "pedal take: smear 1"
-clip = "echo-pedal-take.wav"
-processor = "drone-echo"
-tail_s = 10.0
-note = """
-The most smear."""
-script = """
-0 echo_smear=1
-0.6 gate=1
-3.6 gate=0
-5.7 gate=1
-7.2 gate=0
-"""
-
-[[case]]
-name = "pedal take: octaves 1, smear 1"
-clip = "echo-pedal-take.wav"
-processor = "drone-echo"
-tail_s = 10.0
-note = """
-Only the octaves, with the most smear."""
-script = """
-0 echo_octaves=1 echo_smear=1
+0 echo_soften=1
 0.6 gate=1
 3.6 gate=0
 5.7 gate=1
@@ -104,34 +72,34 @@ tail_s = 10.0
 reference = "dry"
 note = """
 \
-Guitar strum, F minor, pedal down from 0.6 to 3.6 s, then released to ring out. Smear 0.6."""
+Guitar strum, F minor, pedal down from 0.6 to 3.6 s. Octaves 1, smear 1, soften 0.7."""
 script = """
 0.6 gate=1
 3.6 gate=0
 """
 
 [[case]]
-name = "guitar: smear 0"
+name = "guitar: soften 0"
 clip = "../chords/08_F_min_p02.wav"
 processor = "drone-echo"
 tail_s = 10.0
 note = """
-The same with no smear."""
+Attacks as played."""
 script = """
-0 echo_smear=0
+0 echo_soften=0
 0.6 gate=1
 3.6 gate=0
 """
 
 [[case]]
-name = "guitar: smear 1"
+name = "guitar: soften 1"
 clip = "../chords/08_F_min_p02.wav"
 processor = "drone-echo"
 tail_s = 10.0
 note = """
-The same with the most smear."""
+The most softening."""
 script = """
-0 echo_smear=1
+0 echo_soften=1
 0.6 gate=1
 3.6 gate=0
 """

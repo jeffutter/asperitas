@@ -1606,7 +1606,7 @@ mod tests {
             assert_eq!(roots, want, "{}", c.name);
             drone_cases += 1;
         }
-        assert_eq!((m.case.len(), drone_cases), (8, 8));
+        assert_eq!((m.case.len(), drone_cases), (6, 6));
     }
 
     /// The name and the roots of each case of a committed pedal drone manifest, one root per press.

@@ -111,8 +111,8 @@ cargo run -p asperitas-live --release -- --effect drone-echo --line-in --params 
 
 The pedal drone with [reverse echoes](echo.md) of the dry signal beside it. The pedal holds both: see
 [the pedal](echo.md#the-pedal). The drone's keys and `--params` stay the same. The echo adds `1` to switch it off and
-on, `p`/`m` mix, `z`/`x` length, `c`/`v` feedback, `b`/`n` width, `,`/`.` octaves and `;`/`'` smear, and the params `echo_on`,
-`echo_mix`, `echo_length_ms`, `echo_feedback`, `echo_width`, `echo_octaves` and `echo_smear`. Tap `1`: a terminal that does not
+on, `p`/`m` mix, `z`/`x` length, `c`/`v` feedback, `b`/`n` width, `,`/`.` octaves `;`/`'` smear and `[`/`]` soften, and the params `echo_on`,
+`echo_mix`, `echo_length_ms`, `echo_feedback`, `echo_width`, `echo_octaves`, `echo_smear` and `echo_soften`. Tap `1`: a terminal that does not
 report auto-repeat as such switches again and again while it is held.
 
 The output is bit for bit that of `asperitas-cli process --processor drone-echo`, as for the pedal

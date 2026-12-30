@@ -19,11 +19,12 @@
 //! What is recorded is
 //!
 //! ```text
-//! line = lowpass(saturate(smear(send * highpass(input) + feedback * echoes)))
+//! line = lowpass(saturate(smear(highpass(send * highpass(input) + feedback * echoes))))
 //! ```
 //!
-//! with the input and the echoes in mono. The smear is a chain of all-pass delays, which blurs attacks
-//! and, being in the loop, blurs each repeat further. The high-pass keeps the input's DC out of the loop. The
+//! with the input and the echoes in mono. The first high-pass keeps the input's DC out, and the one
+//! in the loop thins the octave-down copies a little more on every repeat. The smear is a chain of
+//! all-pass delays, which blurs attacks and, being in the loop, blurs each repeat further. The
 //! low-pass darkens each repeat and limits what the octave-up reader folds back.
 //!
 //! # The pedal
@@ -46,13 +47,9 @@
 //!   the line stays within 1. The reads interpolate, the gains of the readers and of the crossfade
 //!   each sum to 1, and pan and mix are at most 1. So no output exceeds its input by more than 1, at
 //!   any feedback.
-//! - **Decaying.** The saturation never raises a magnitude and no read reaches further back than
-//!   three lengths (and a millisecond). So without smear, once the input is silent or the pedal up, and three lengths
-//!   have passed since the last press, the peak of the line falls at least by the feedback factor in
-//!   every three lengths. A high-pass inside the loop would break
-//!   this, as its peak gain is above 1.
-//!   The all-pass delays keep the energy but not the peaks, so with smear the line still dies away, only
-//!   not by that bound.
+//! - **Decaying.** The saturation never raises a magnitude, and neither filter nor the all-pass
+//!   stages raise the level of any frequency. So once the input is silent or the pedal up, each pass
+//!   round the loop takes at least the feedback factor off the energy.
 //! - **Off means over.** Off stops the recording and the feedback. What is in the line plays out
 //!   within three lengths. Once the smoothers have reached exactly zero too, less than a second
 //!   later, the output is the input bit for bit.
@@ -79,7 +76,7 @@ use crate::smooth::{clean, sanitize, Smoother};
 pub const ECHO_BUFFER_SAMPLES: usize = 524_288 + SMEAR_SAMPLES;
 
 /// Number of controls in [`ECHO_PARAMS`].
-pub const ECHO_KNOB_COUNT: usize = 7;
+pub const ECHO_KNOB_COUNT: usize = 8;
 
 /// Parameter table for [`Echo`]; the only source of its ranges, tapers and defaults.
 pub const ECHO_PARAMS: [ParamSpec; ECHO_KNOB_COUNT] = [
@@ -129,7 +126,7 @@ pub const ECHO_PARAMS: [ParamSpec; ECHO_KNOB_COUNT] = [
         min: 0.0,
         max: 1.0,
         taper: Taper::Linear,
-        default: 0.8,
+        default: 1.0,
     },
     ParamSpec {
         name: "echo_smear",
@@ -137,7 +134,15 @@ pub const ECHO_PARAMS: [ParamSpec; ECHO_KNOB_COUNT] = [
         min: 0.0,
         max: 1.0,
         taper: Taper::Linear,
-        default: 0.6,
+        default: 1.0,
+    },
+    ParamSpec {
+        name: "echo_soften",
+        unit: "",
+        min: 0.0,
+        max: 1.0,
+        taper: Taper::Linear,
+        default: 0.7,
     },
 ];
 
@@ -148,14 +153,17 @@ const FEEDBACK: usize = 3;
 const WIDTH: usize = 4;
 const OCTAVES: usize = 5;
 const SMEAR: usize = 6;
+const SOFTEN: usize = 7;
 
 /// Crossfade from one grain to the next.
 const FADE_MS: f32 = 20.0;
 const SMOOTH_MS: f32 = 10.0;
 
-const HIGHPASS_HZ: f32 = 60.0;
+/// Corner of the high-pass on the input, and of the one in the loop, which thins the low octaves a
+/// little more on every repeat.
+const HIGHPASS_HZ: f32 = 80.0;
 /// Corner of each of the two low-pass stages.
-const LOWPASS_HZ: f32 = 5000.0;
+const LOWPASS_HZ: f32 = 3000.0;
 
 /// The flutter moves the read position by up to this much either way.
 const FLUTTER_MS: f32 = 0.3;
@@ -168,13 +176,21 @@ const OCTAVE_LEVEL: f32 = 0.5;
 
 /// Delays of the all-pass stages that smear what is recorded. Far enough apart not to ring at one
 /// pitch.
-const SMEAR_STAGES_MS: [f32; 4] = [13.1, 29.3, 47.9, 73.7];
-const SMEAR_GAIN: f32 = 0.65;
+const SMEAR_STAGES: usize = 6;
+const SMEAR_STAGES_MS: [f32; SMEAR_STAGES] = [8.3, 13.1, 29.3, 47.9, 73.7, 106.9];
+const SMEAR_GAIN: f32 = 0.7;
 /// Below this an all-pass stage holds silence, so that it ends.
 const SMEAR_FLOOR: f32 = 1e-6;
 /// Room for the stages of both lines, at the end of the buffer. Enough for 48 kHz; at a higher rate
 /// or in a short buffer the delays shrink to fit.
-const SMEAR_SAMPLES: usize = 16_384;
+const SMEAR_SAMPLES: usize = 32_768;
+
+/// An attack is what rises faster than this follows.
+const SOFTEN_RISE_MS: f32 = 60.0;
+/// How long a peak is held, so that the cycles of a held note are not taken for attacks.
+const SOFTEN_HOLD_MS: f32 = 50.0;
+/// Level below which nothing counts as an attack.
+const SOFTEN_FLOOR: f32 = 1e-3;
 
 /// Successive multiples of this, modulo 1, are never close together.
 const GOLDEN: f32 = 0.618_034;
@@ -278,12 +294,57 @@ impl Stage {
 
 /// `x` blurred in time by the stages, by `amount` of the way from untouched to all of it.
 #[inline]
-fn smear(stages: &mut [Stage; 4], buffer: &mut [f32], x: f32, amount: f32) -> f32 {
+fn smear(stages: &mut [Stage; SMEAR_STAGES], buffer: &mut [f32], x: f32, amount: f32) -> f32 {
     let mut y = x;
     for stage in stages {
         y = stage.tick(buffer, y);
     }
     x + amount * (y - x)
+}
+
+/// Ducks attacks: the gain is how far a slowly rising envelope is behind the peak envelope. It
+/// falls with the peak, sample by sample, so the first swing of a pick is held down too.
+#[derive(Clone, Copy)]
+struct Softener {
+    peak: f32,
+    slow: f32,
+    peak_keep: f32,
+    rise: f32,
+}
+
+impl Default for Softener {
+    fn default() -> Self {
+        Self {
+            peak: 0.0,
+            slow: 0.0,
+            peak_keep: 0.0,
+            rise: 0.0,
+        }
+    }
+}
+
+impl Softener {
+    fn new(sample_rate_hz: f32) -> Self {
+        let step = |ms: f32| one_pole(1000.0 / (TAU * ms), sample_rate_hz);
+        Self {
+            peak_keep: 1.0 - step(SOFTEN_HOLD_MS),
+            rise: step(SOFTEN_RISE_MS),
+            ..Self::default()
+        }
+    }
+
+    /// `x`, its attack ducked by `amount` of the way. Never louder than `x`.
+    #[inline]
+    fn tick(&mut self, x: f32, amount: f32) -> f32 {
+        self.peak = (self.peak * self.peak_keep).max(x.abs());
+        self.slow = if self.peak < self.slow {
+            self.peak
+        } else {
+            self.slow + self.rise * (self.peak - self.slow)
+        };
+        let target = ((self.slow + SOFTEN_FLOOR) / (self.peak + SOFTEN_FLOOR)).min(1.0);
+        x * (1.0 - amount * (1.0 - target))
+    }
 }
 
 /// The reverse echo. See the module docs.
@@ -317,8 +378,10 @@ pub struct Echo<B: BorrowMut<[f32]>> {
     mix: Smoother,
     octaves: Smoother,
     smear: Smoother,
+    soften: Smoother,
+    softener: Softener,
     /// The stages for the line, and for the history.
-    stages: [[Stage; 4]; 2],
+    stages: [[Stage; SMEAR_STAGES]; 2],
     /// Length of the line, and of the history after it.
     line: usize,
     flutter: RandomWalk,
@@ -326,6 +389,7 @@ pub struct Echo<B: BorrowMut<[f32]>> {
     highpass_alpha: f32,
     lowpass_alpha: f32,
     highpass: f32,
+    loop_highpass: f32,
     lowpass: [f32; 2],
     history_lowpass: [f32; 2],
     grain: Grain,
@@ -372,7 +436,9 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
             mix: smoother(),
             octaves: smoother(),
             smear: smoother(),
-            stages: [[Stage::default(); 4]; 2],
+            stages: [[Stage::default(); SMEAR_STAGES]; 2],
+            soften: smoother(),
+            softener: Softener::default(),
             line: 0,
             flutter: RandomWalk::new(
                 48_000.0,
@@ -385,6 +451,7 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
             highpass_alpha: 0.0,
             lowpass_alpha: 0.0,
             highpass: 0.0,
+            loop_highpass: 0.0,
             lowpass: [0.0; 2],
             history_lowpass: [0.0; 2],
             grain: Grain {
@@ -568,9 +635,14 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
         let [left, right] = input.map(|v| sanitize(v).clamp(-MAX_INPUT, MAX_INPUT));
         let mono = 0.5 * (left + right);
         self.highpass = sanitize(self.highpass + self.highpass_alpha * (mono - self.highpass));
-        let dry = mono - self.highpass;
+        let dry = self
+            .softener
+            .tick(mono - self.highpass, self.soften.advance());
         let send = self.send.advance() * dry;
         let fed = send + self.feedback.advance() * echoes;
+        self.loop_highpass =
+            sanitize(self.loop_highpass + self.highpass_alpha * (fed - self.loop_highpass));
+        let fed = fed - self.loop_highpass;
         let amount = self.smear.advance();
         let [line_stages, history_stages] = &mut self.stages;
         let stages = self.buffer.borrow_mut();
@@ -613,6 +685,7 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
         let length_ms = c.value(LENGTH);
         self.octaves.set_target(c.value(OCTAVES));
         self.smear.set_target(c.value(SMEAR));
+        self.soften.set_target(c.value(SOFTEN));
         self.length = ((length_ms * self.sample_rate_hz / 1000.0) as usize)
             .min(self.max_length)
             .max(2 * self.fade);
@@ -635,6 +708,7 @@ impl<B: BorrowMut<[f32]>> Processor for Echo<B> {
             &mut self.mix,
             &mut self.octaves,
             &mut self.smear,
+            &mut self.soften,
         ] {
             smoother.update_sample_rate(SMOOTH_MS, hz);
         }
@@ -684,11 +758,14 @@ impl<B: BorrowMut<[f32]>> Processor for Echo<B> {
         self.mix.snap();
         self.octaves.snap();
         self.smear.snap();
+        self.soften.snap();
+        self.softener = Softener::new(self.sample_rate_hz);
         // The recording fades in, so that a signal already there does not start with a step.
         self.send = Smoother::new(0.0, SMOOTH_MS, self.sample_rate_hz);
         self.set_send();
         self.flutter.reset();
         self.highpass = 0.0;
+        self.loop_highpass = 0.0;
         self.lowpass = [0.0; 2];
         self.history_lowpass = [0.0; 2];
         self.place = 0.0;
@@ -707,6 +784,7 @@ mod tests {
     fn controls(values: &[(usize, f32)]) -> EchoControls {
         let mut c = EchoControls::default();
         c.positions[SMEAR] = 0.0;
+        c.positions[SOFTEN] = 0.0;
         for &(i, v) in values {
             c.positions[i] = ECHO_PARAMS[i].to_normalised(v);
         }
@@ -849,6 +927,18 @@ mod tests {
         let (clean, smeared) = (peaks(0.0), peaks(1.0));
         assert!(smeared[0] < 0.5 * clean[0], "{clean:?} {smeared:?}");
         assert!(smeared[1] < smeared[0], "{clean:?} {smeared:?}");
+    }
+
+    #[test]
+    fn soften_ducks_an_attack_and_leaves_a_held_note() {
+        let mut softener = Softener::new(FS);
+        let out: Vec<f32> = sine(220.0, 48_000)
+            .iter()
+            .map(|&x| softener.tick(x, 1.0))
+            .collect();
+        let peak = |r: core::ops::Range<usize>| out[r].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(peak(0..480) < 0.15, "{}", peak(0..480));
+        assert!(peak(24_000..48_000) > 0.46, "{}", peak(24_000..48_000));
     }
 
     #[test]

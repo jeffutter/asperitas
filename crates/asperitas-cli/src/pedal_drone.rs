@@ -238,9 +238,9 @@ mod tests {
 
     #[test]
     fn echoes_follow_the_clip_and_end_when_switched_off() {
-        // One note, then five seconds of silence.
+        // One note, then silence.
         let mut clip = to_stereo(&generate_pluck(48_000, 1.0, 330.0));
-        clip.resize(AT(6.0), [0.0; 2]);
+        clip.resize(AT(12.0), [0.0; 2]);
         let fixed = process_with("echo", &clip, &["echo_length_ms=200"], None).unwrap();
         assert_ne!(fixed[AT(1.1)..AT(1.3)], clip[AT(1.1)..AT(1.3)]);
         let held = process_with("echo", &clip, &[], Some("0 echo_length_ms=200\n")).unwrap();
@@ -252,7 +252,7 @@ mod tests {
         // The smear rings on for a moment, far below hearing.
         let left = (AT(3.0)..y.len()).fold(0.0f32, |m, n| m.max((y[n][0] - clip[n][0]).abs()));
         assert!(left < 1e-3, "{left}");
-        assert_eq!(y[AT(5.5)..], clip[AT(5.5)..]);
+        assert_eq!(y[AT(10.0)..], clip[AT(10.0)..]);
     }
 
     #[test]

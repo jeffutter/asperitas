@@ -18,8 +18,9 @@ that do not use it do not shift). The firmware does not use it yet.
 | `echo_length_ms` | 100 to 1600 ms | log | 1000 | length of one reversed grain |
 | `echo_feedback` | 0 to 0.95 | linear | 0.6 | how much of the echoes is recorded again |
 | `echo_width` | 0 to 1 | linear | 0.7 | how far from the centre the echoes land |
-| `echo_octaves` | 0 to 1 | linear | 0.8 | how much of the echo is its octaves |
-| `echo_smear` | 0 to 1 | linear | 0.6 | how far attacks are blurred in time |
+| `echo_octaves` | 0 to 1 | linear | 1 | how much of the echo is its octaves |
+| `echo_smear` | 0 to 1 | linear | 1 | how far attacks are blurred in time |
+| `echo_soften` | 0 to 1 | linear | 0.7 | how much the attack is ducked before it is recorded |
 
 At `echo_octaves` 0 there is only the echo itself; at 1 there are only the octaves, each at 0.5; in
 between the three share, so the sum of their levels stays 1.
@@ -42,14 +43,15 @@ In `drone-echo` the drone's `gate` is the pedal for the echo too:
 
 ## How it works
 
-1. **Recording.** While held, the mono input, high-passed at 60 Hz, plus the echoes times the feedback, goes
-   through a soft saturation and a low-pass (two one-poles at 5 kHz) into a ring buffer.
+1. **Recording.** While held, the mono input, high-passed at 80 Hz and with its attacks ducked by
+   `echo_soften` (the gain is how far an envelope that takes 60 ms to rise is behind the peaks), plus the echoes times the feedback, is high-passed at 80 Hz again, goes
+   through a soft saturation and a low-pass (two one-poles at 3 kHz) into a ring buffer.
 2. **Reverse grains.** A grain starts at the newest sample and moves back at the speed of the
    playback, while the write head moves on. It ends in a 20 ms crossfade to the next grain, which
    starts at the newest sample again. The rest plays at full level, because the attack of a reversed
    note is at the end.
 3. **Octaves.** Two more readers in each grain move back at twice and half the speed.
-4. **Smear.** What is recorded first goes through four all-pass delays (13 to 74 ms), mixed in by
+4. **Smear.** What is recorded first goes through six all-pass delays (8 to 107 ms), mixed in by
    `echo_smear`. It is in the loop, so every repeat is blurred further, and reversed it swells into
    each attack.
 5. **Flutter.** A random walk moves the read position by up to 0.3 ms either way, at most about
@@ -64,16 +66,15 @@ The echo of a note is late by design: it comes once the grain it was recorded in
 The proofs are in the module docs, the tests in `echo.rs` and `tests/property_tests.rs`.
 
 - No output exceeds its input by more than 1, at any feedback.
-- With a silent input the echoes die away. Without smear they fall at least by the feedback factor in
-  every three lengths. At
+- With a silent input the echoes die away. At
   feedback 0.95 and a long length that can still be many minutes. `echo_on=0` ends them within three
   lengths, and a few seconds later the output is the input bit for bit.
 - Grain edges and control changes do not click.
 
 ## The buffer
 
-The caller provides it, so that the firmware can put it in SDRAM. `ECHO_BUFFER_SAMPLES` is 540672
-`f32`, a little over 2 MiB. The last 16384 hold the delays of the smear; of the rest Half is the line and half the history a press reads from, 5.46 s each at 48 kHz. The octave up reaches back three lengths, 4.8 s at the longest. A
+The caller provides it, so that the firmware can put it in SDRAM. `ECHO_BUFFER_SAMPLES` is 557056
+`f32`, a little over 2 MiB. The last 32768 hold the delays of the smear; of the rest Half is the line and half the history a press reads from, 5.46 s each at 48 kHz. The octave up reaches back three lengths, 4.8 s at the longest. A
 shorter buffer or a higher sample rate caps the length at about a third of the buffer, and with less
 than two crossfades of room (about 13300 samples at 48 kHz) there is no echo. It needs no clearing.
 
