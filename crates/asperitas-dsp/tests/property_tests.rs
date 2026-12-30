@@ -1090,9 +1090,17 @@ mod echo {
         length: impl Strategy<Value = f32>,
         feedback: impl Strategy<Value = f32>,
     ) -> impl Strategy<Value = EchoControls> {
-        (on, -0.2f32..=1.2, length, feedback, -0.2f32..=1.2).prop_map(
-            |(on, mix, length, feedback, width)| EchoControls {
-                positions: [f32::from(u8::from(on)), mix, length, feedback, width],
+        let knob = || -0.2f32..=1.2;
+        (on, knob(), length, feedback, knob(), knob()).prop_map(
+            |(on, mix, length, feedback, width, octaves)| EchoControls {
+                positions: [
+                    f32::from(u8::from(on)),
+                    mix,
+                    length,
+                    feedback,
+                    width,
+                    octaves,
+                ],
             },
         )
     }
@@ -1123,7 +1131,7 @@ mod echo {
         // Short lengths and little feedback, so that the tail law is over soon. The tests below
         // cover the rest.
         params: arb_controls(any::<bool>(), -0.2f32..=0.1, -0.2f32..=0.05),
-        hostile: prop::array::uniform5(arb_hostile_f32())
+        hostile: prop::array::uniform6(arb_hostile_f32())
             .prop_map(|positions| EchoControls { positions }),
         bound: |_: &EchoControls, peak| peak + 1.0,
         tail: decay_samples,
@@ -1185,7 +1193,7 @@ mod echo {
 
         #[test]
         fn recovers_from_any_input_at_any_feedback(
-            hostile in prop::array::uniform5(arb_hostile_f32()),
+            hostile in prop::array::uniform6(arb_hostile_f32()),
             bad in prop::collection::vec(arb_hostile_frame(), 1..200),
         ) {
             let mut echo = E::default();
@@ -1252,7 +1260,7 @@ mod echo {
             // One time constant of the smoothers, and the crossfade, in samples.
             let (smoother, fade) = (0.01 * RATE, 0.02 * RATE);
             // Change of the echoes from the crossfade (between grains up to two peaks apart, at the
-            // slope 1.5 of a smoothstep) and from the bloom.
+            // slope 1.5 of a smoothstep) and from the octave level.
             let edges = line * (2.0 * 1.5 / fade + 1.0 / smoother);
             // The octave up moves through the line at twice the speed, plus the flutter.
             let speed = 2.01;

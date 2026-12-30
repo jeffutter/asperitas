@@ -1,8 +1,8 @@
 //! Reverse echoes with octaves: what was just played comes back backwards, again and again.
 //!
 //! [`Echo`] records the input in a buffer its caller provides and plays it back in reverse, one
-//! grain of the chosen length after another. Longer echoes bring in copies an octave up and an
-//! octave down (the bloom). The echoes are recorded again at the feedback level, and each grain
+//! grain of the chosen length after another. Copies an octave up and an octave down can be mixed
+//! in, up to the octaves alone. The echoes are recorded again at the feedback level, and each grain
 //! lands somewhere else in stereo.
 //!
 //! # Method
@@ -76,7 +76,7 @@ use crate::smooth::{clean, sanitize, Smoother};
 pub const ECHO_BUFFER_SAMPLES: usize = 524_288;
 
 /// Number of controls in [`ECHO_PARAMS`].
-pub const ECHO_KNOB_COUNT: usize = 5;
+pub const ECHO_KNOB_COUNT: usize = 6;
 
 /// Parameter table for [`Echo`]; the only source of its ranges, tapers and defaults.
 pub const ECHO_PARAMS: [ParamSpec; ECHO_KNOB_COUNT] = [
@@ -120,6 +120,14 @@ pub const ECHO_PARAMS: [ParamSpec; ECHO_KNOB_COUNT] = [
         taper: Taper::Linear,
         default: 0.7,
     },
+    ParamSpec {
+        name: "echo_octaves",
+        unit: "",
+        min: 0.0,
+        max: 1.0,
+        taper: Taper::Linear,
+        default: 0.6,
+    },
 ];
 
 const ON: usize = 0;
@@ -127,6 +135,7 @@ const MIX: usize = 1;
 const LENGTH: usize = 2;
 const FEEDBACK: usize = 3;
 const WIDTH: usize = 4;
+const OCTAVES: usize = 5;
 
 /// Crossfade from one grain to the next.
 const FADE_MS: f32 = 20.0;
@@ -141,10 +150,9 @@ const FLUTTER_MS: f32 = 0.3;
 const FLUTTER_HZ: f32 = 6.0;
 const FLUTTER_SEED: u32 = 0x400;
 
-/// Share of the travel of the length control below which there are no octaves.
-const BLOOM_START: f32 = 0.25;
-/// Level of each octave at full bloom. The echo itself gives up as much as both get.
-const OCTAVE_LEVEL: f32 = 0.25;
+/// Level of each octave with the control at its top. The echo itself gives up as much as both get,
+/// so at the top only the octaves are left.
+const OCTAVE_LEVEL: f32 = 0.5;
 
 /// Successive multiples of this, modulo 1, are never close together.
 const GOLDEN: f32 = 0.618_034;
@@ -246,7 +254,7 @@ pub struct Echo<B: BorrowMut<[f32]>> {
     send: Smoother,
     feedback: Smoother,
     mix: Smoother,
-    bloom: Smoother,
+    octaves: Smoother,
     flutter: RandomWalk,
     flutter_samples: f32,
     highpass_alpha: f32,
@@ -296,7 +304,7 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
             send: smoother(),
             feedback: smoother(),
             mix: smoother(),
-            bloom: smoother(),
+            octaves: smoother(),
             flutter: RandomWalk::new(
                 48_000.0,
                 FLUTTER_SEED,
@@ -354,8 +362,7 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
         }
         self.follow_length();
 
-        let bloom = self.bloom.advance();
-        let octave_level = OCTAVE_LEVEL * bloom;
+        let octave_level = OCTAVE_LEVEL * self.octaves.advance();
         let unison_level = 1.0 - 2.0 * octave_level;
         let offset = (1.0 + self.flutter.tick()) * self.flutter_samples;
         let fade_in = match self.ending {
@@ -507,9 +514,7 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
         self.mix.set_target(c.value(MIX));
         self.width = c.value(WIDTH);
         let length_ms = c.value(LENGTH);
-        let travel = ECHO_PARAMS[LENGTH].to_normalised(length_ms);
-        self.bloom
-            .set_target(((travel - BLOOM_START) / (1.0 - BLOOM_START)).clamp(0.0, 1.0));
+        self.octaves.set_target(c.value(OCTAVES));
         self.length = ((length_ms * self.sample_rate_hz / 1000.0) as usize)
             .min(self.max_length)
             .max(2 * self.fade);
@@ -530,7 +535,7 @@ impl<B: BorrowMut<[f32]>> Processor for Echo<B> {
             &mut self.send,
             &mut self.feedback,
             &mut self.mix,
-            &mut self.bloom,
+            &mut self.octaves,
         ] {
             smoother.update_sample_rate(SMOOTH_MS, hz);
         }
@@ -576,7 +581,7 @@ impl<B: BorrowMut<[f32]>> Processor for Echo<B> {
         self.update_targets();
         self.feedback.snap();
         self.mix.snap();
-        self.bloom.snap();
+        self.octaves.snap();
         // The recording fades in, so that a signal already there does not start with a step.
         self.send = Smoother::new(0.0, SMOOTH_MS, self.sample_rate_hz);
         self.set_send();
@@ -657,7 +662,13 @@ mod tests {
             .collect();
         let mut x = vec![0.0; 14_000];
         x[from..from + len].copy_from_slice(&sweep);
-        let c = controls(&[(LENGTH, 100.0), (FEEDBACK, 0.0), (WIDTH, 0.0), (MIX, 1.0)]);
+        let c = controls(&[
+            (LENGTH, 100.0),
+            (OCTAVES, 0.0),
+            (FEEDBACK, 0.0),
+            (WIDTH, 0.0),
+            (MIX, 1.0),
+        ]);
         let y: Vec<f32> = wet(&mut echo(&c), &x).iter().map(|f| f[0]).collect();
 
         let reversed: Vec<f32> = sweep.iter().rev().copied().collect();
@@ -672,9 +683,15 @@ mod tests {
     }
 
     #[test]
-    fn long_echoes_bloom_into_octaves_and_short_ones_do_not() {
-        for (length, blooms) in [(100.0, false), (190.0, false), (1600.0, true)] {
-            let c = controls(&[(LENGTH, length), (FEEDBACK, 0.0), (MIX, 1.0), (WIDTH, 0.0)]);
+    fn the_octave_control_brings_in_the_octaves_at_any_length() {
+        for (length, octaves) in [(100.0, 0.0), (100.0, 1.0), (1600.0, 0.0), (1600.0, 0.6)] {
+            let c = controls(&[
+                (LENGTH, length),
+                (OCTAVES, octaves),
+                (FEEDBACK, 0.0),
+                (MIX, 1.0),
+                (WIDTH, 0.0),
+            ]);
             let y: Vec<f32> = wet(&mut echo(&c), &sine(440.0, 6 * 48_000))
                 .iter()
                 .map(|f| f[0])
@@ -684,11 +701,18 @@ mod tests {
             let middle = (3 * 48_000 / period + 1) * period + period / 2;
             let settled = &y[middle - 1_440..middle + 1_440];
             let level = level_at(settled, 440.0);
-            assert!(level > 0.15, "{length} ms: {level}");
+            assert_eq!(
+                level > 0.05,
+                octaves < 1.0,
+                "{length} ms, {octaves}: {level}"
+            );
             for hz in [220.0, 880.0] {
                 let level = level_at(settled, hz);
-                assert_eq!(level > 0.03, blooms, "{length} ms, {hz} Hz: {level}");
-                assert!(blooms || level < 0.003, "{length} ms, {hz} Hz: {level}");
+                assert_eq!(level > 0.03, octaves > 0.0, "{length} ms, {hz} Hz: {level}");
+                assert!(
+                    octaves > 0.0 || level < 0.003,
+                    "{length} ms, {hz} Hz: {level}"
+                );
             }
         }
     }
@@ -696,7 +720,12 @@ mod tests {
     #[test]
     fn each_echo_lands_somewhere_else_and_no_width_is_mono() {
         let balance = |width: f32| -> Vec<f32> {
-            let c = controls(&[(LENGTH, 100.0), (FEEDBACK, 0.0), (WIDTH, width)]);
+            let c = controls(&[
+                (LENGTH, 100.0),
+                (OCTAVES, 0.0),
+                (FEEDBACK, 0.0),
+                (WIDTH, width),
+            ]);
             let y = wet(&mut echo(&c), &sine(440.0, 20 * 3_840));
             // Between the crossfades. The first two grains are silent or partly so.
             (2..20)

@@ -7,7 +7,7 @@
 # defaults in the code; every other case sets what it differs in. A test in
 # crates/asperitas-cli/src/review.rs pins the roots of the drone cases.
 # echo-pedal-take.wav is corpus clips placed on a timeline: the octave mandolin chord at 0 s and the
-# soft mandolin note at 5 and 8.5 s.
+# soft mandolin note at 3.9 and 5.2 s, over the ringing tail.
 
 output_format = "flac"
 # From audio/README.md, section Attribution: required on any page with these clips.
@@ -25,59 +25,74 @@ processor = "drone-echo"
 tail_s = 10.0
 reference = "dry"
 note = """
-D chord at 0 s, pedal down from 0.6 to 3.6 s. A single note at 5 s with the pedal up: it should \
-stay dry while the chord's tail rings. The same note at 8.5 s, pedal down from 9.1 to 10.5 s. \
-Length 1000 ms, feedback 0.6."""
+\
+D chord at 0 s, pedal down from 0.6 to 3.6 s. A single note at 3.9 s with the pedal up stays dry \
+over the ringing tail. The same note at 5.2 s, pedal down from 5.7 to 7.2 s. Octaves 0.6."""
 script = """
 0.6 gate=1
 3.6 gate=0
-9.1 gate=1
-10.5 gate=0
+5.7 gate=1
+7.2 gate=0
 """
 
 [[case]]
-name = "pedal take: echoes without the drone"
+name = "pedal take: octaves 0"
 clip = "echo-pedal-take.wav"
 processor = "drone-echo"
 tail_s = 10.0
 note = """
-The same presses with the drone turned all the way down, to hear the echo tails on their own."""
+No octaves: the reversed echo alone."""
 script = """
-0 level_db=-60
+0 echo_octaves=0
 0.6 gate=1
 3.6 gate=0
-9.1 gate=1
-10.5 gate=0
+5.7 gate=1
+7.2 gate=0
 """
 
 [[case]]
-name = "pedal take: mix 1"
+name = "pedal take: octaves 0.4"
 clip = "echo-pedal-take.wav"
 processor = "drone-echo"
 tail_s = 10.0
 note = """
-Only the mix changed: echoes at twice the default level."""
+Octaves at 0.4, about where the last page had them."""
 script = """
-0 echo_mix=1
+0 echo_octaves=0.4
 0.6 gate=1
 3.6 gate=0
-9.1 gate=1
-10.5 gate=0
+5.7 gate=1
+7.2 gate=0
 """
 
 [[case]]
-name = "pedal take: length 1600 ms"
+name = "pedal take: octaves 0.8"
 clip = "echo-pedal-take.wav"
 processor = "drone-echo"
 tail_s = 10.0
 note = """
-Only the length changed, to the longest there is, which also has the most octaves."""
+Octaves at 0.8."""
 script = """
-0 echo_length_ms=1600
+0 echo_octaves=0.8
 0.6 gate=1
 3.6 gate=0
-9.1 gate=1
-10.5 gate=0
+5.7 gate=1
+7.2 gate=0
+"""
+
+[[case]]
+name = "pedal take: octaves 1"
+clip = "echo-pedal-take.wav"
+processor = "drone-echo"
+tail_s = 10.0
+note = """
+Only the octaves, none of the echo at its own pitch."""
+script = """
+0 echo_octaves=1
+0.6 gate=1
+3.6 gate=0
+5.7 gate=1
+7.2 gate=0
 """
 
 [[case]]
@@ -87,8 +102,22 @@ processor = "drone-echo"
 tail_s = 10.0
 reference = "dry"
 note = """
-Guitar strum, F minor, pedal down from 0.6 to 3.6 s, then released to ring out."""
+\
+Guitar strum, F minor, pedal down from 0.6 to 3.6 s, then released to ring out. Octaves 0.6."""
 script = """
+0.6 gate=1
+3.6 gate=0
+"""
+
+[[case]]
+name = "guitar: octaves 1"
+clip = "../chords/08_F_min_p02.wav"
+processor = "drone-echo"
+tail_s = 10.0
+note = """
+The same with only the octaves."""
+script = """
+0 echo_octaves=1
 0.6 gate=1
 3.6 gate=0
 """

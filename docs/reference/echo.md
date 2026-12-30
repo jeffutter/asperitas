@@ -1,7 +1,7 @@
 # Echo
 
-Reverse echoes with octaves: what was just played comes back backwards, and longer echoes bring in
-copies an octave up and an octave down.
+Reverse echoes with octaves: what was just played comes back backwards, with copies an octave up and an
+octave down mixed in.
 
 `Echo` in `crates/asperitas-dsp/src/echo.rs` is the effect. `DroneEcho` in `drone_echo.rs` runs it
 beside the [pedal drone](pedal-drone.md) on the same input: the output is input plus pad plus echoes,
@@ -15,15 +15,16 @@ that do not use it do not shift). The firmware does not use it yet.
 |---|---|---|--:|---|
 | `echo_on` | 0 or 1 | step only | 1 | 0 stops recording and feedback; what is in the line plays out |
 | `echo_mix` | 0 to 1 | linear | 0.5 | level of the echoes; the dry signal is always at unity |
-| `echo_length_ms` | 100 to 1600 ms | log | 1000 | length of one reversed grain, and the octave bloom |
+| `echo_length_ms` | 100 to 1600 ms | log | 1000 | length of one reversed grain |
 | `echo_feedback` | 0 to 0.95 | linear | 0.6 | how much of the echoes is recorded again |
 | `echo_width` | 0 to 1 | linear | 0.7 | how far from the centre the echoes land |
+| `echo_octaves` | 0 to 1 | linear | 0.6 | how much of the echo is its octaves |
 
-Bloom follows the length control: none in the lowest quarter of its travel (up to 200 ms), then
-rising to the top, where the echo itself is at 0.5 and each octave at 0.25.
+At `echo_octaves` 0 there is only the echo itself; at 1 there are only the octaves, each at 0.5; in
+between the three share, so the sum of their levels stays 1.
 
 A change of length takes effect in the grain that is playing. A change of width counts from the next
-grain on. The filter corners, crossfade, flutter, bloom and defaults are first guesses that have not
+grain on. The filter corners, crossfade, flutter and defaults are first guesses that have not
 been judged by ear.
 
 ## The pedal
