@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use asperitas_dsp::automation::ControlSurface;
 
-/// Most knobs any control surface has (the resonator's thirteen).
-pub const MAX_KNOBS: usize = asperitas_dsp::RESONATOR_KNOB_COUNT;
+/// Most knobs any control surface has: those of the drone with the echo.
+pub const MAX_KNOBS: usize = asperitas_dsp::DRONE_ECHO_KNOB_COUNT;
 
 /// One shared set of knob positions for whichever effect runs. The writer stores each knob as
 /// `f32` bits; the audio callback reads them without locking or allocating. Knobs are independent

@@ -1,12 +1,14 @@
 //! Offline render of the pedal drone, with a log of its presses.
 
 use asperitas_dsp::asperitas::BLOCK_FRAMES;
+use asperitas_dsp::drone_echo::{DroneEcho, DroneEchoControls};
+use asperitas_dsp::echo::ECHO_BUFFER_SAMPLES;
 use asperitas_dsp::pedal_drone::{PedalDrone, PedalDroneControls, PedalState};
 use asperitas_dsp::processor::{Frame, Processor};
 use asperitas_dsp::root_capture::{CapturedRoot, RootSource};
 use std::fmt;
 
-use crate::automation::Automation;
+use crate::automation::{Automation, ControlSurface};
 use crate::chord_report::PITCH_CLASSES;
 
 /// One press of the pedal in a render.
@@ -70,14 +72,35 @@ pub fn render(
     sample_rate: u32,
     frames: &mut [Frame],
 ) -> Vec<Press> {
-    let mut stage = PedalDrone::new(sample_rate as f32, &automation.controls_at(0));
+    let stage = PedalDrone::new(sample_rate as f32, &automation.controls_at(0));
+    render_presses(automation, sample_rate, frames, stage, PedalDrone::state)
+}
+
+/// As [`render`], with the echo beside the drone.
+pub fn render_with_echo(
+    automation: &Automation<DroneEchoControls>,
+    sample_rate: u32,
+    frames: &mut [Frame],
+) -> Vec<Press> {
+    let buffer = vec![0.0; ECHO_BUFFER_SAMPLES];
+    let stage = DroneEcho::new(sample_rate as f32, buffer, &automation.controls_at(0));
+    render_presses(automation, sample_rate, frames, stage, |s| s.drone.state())
+}
+
+fn render_presses<P: Processor<Params: ControlSurface>>(
+    automation: &Automation<P::Params>,
+    sample_rate: u32,
+    frames: &mut [Frame],
+    mut stage: P,
+    pedal: impl Fn(&P) -> PedalState,
+) -> Vec<Press> {
     let mut presses: Vec<Press> = Vec::new();
     let mut down = false;
     let mut block = 0usize;
     automation.for_each_block(frames, |controls, chunk| {
         stage.set_params(controls);
         stage.process_block(chunk);
-        let state = stage.state();
+        let state = pedal(&stage);
         if state == PedalState::Up {
             down = false;
         } else if !down {
@@ -107,6 +130,15 @@ mod tests {
         params: &[&str],
         script: Option<&str>,
     ) -> Result<Vec<Frame>, String> {
+        process_with("pedal-drone", clip, params, script)
+    }
+
+    fn process_with(
+        processor: &str,
+        clip: &[Frame],
+        params: &[&str],
+        script: Option<&str>,
+    ) -> Result<Vec<Frame>, String> {
         let dir = tempfile::tempdir().unwrap();
         let path = |name: &str| dir.path().join(name).to_str().unwrap().to_string();
         write_wav(&path("in.wav"), 48_000, clip).unwrap();
@@ -116,7 +148,7 @@ mod tests {
         run_process(&ProcessArgs {
             input_path: path("in.wav"),
             output_path: path("out.wav"),
-            processor_name: "pedal-drone".to_string(),
+            processor_name: processor.to_string(),
             params: params.iter().map(|p| p.to_string()).collect(),
             automation: script.map(|_| path("script.txt")),
         })?;
@@ -202,5 +234,63 @@ mod tests {
         let e = process(&clip, &["root_hz=110"], None).unwrap_err();
         assert!(e.contains("root_hz") && e.contains("pedal-drone"), "{e}");
         assert!(process(&clip, &["cutoff_hz=600"], None).is_ok());
+    }
+
+    #[test]
+    fn echoes_follow_the_clip_and_end_when_switched_off() {
+        // One note, then five seconds of silence.
+        let mut clip = to_stereo(&generate_pluck(48_000, 1.0, 330.0));
+        clip.resize(AT(6.0), [0.0; 2]);
+        let fixed = process_with("echo", &clip, &["echo_length_ms=200"], None).unwrap();
+        assert_ne!(fixed[AT(1.1)..AT(1.3)], clip[AT(1.1)..AT(1.3)]);
+        let held = process_with("echo", &clip, &[], Some("0 echo_length_ms=200\n")).unwrap();
+        assert_eq!(held, fixed);
+        // Off at 1.2 s. Three lengths and the smoothing later only the dry clip is left.
+        let script = "0 echo_length_ms=200 echo_feedback=0.95\n1.2 echo_on=0\n";
+        let y = process_with("echo", &clip, &[], Some(script)).unwrap();
+        assert_ne!(y[AT(1.2)..AT(1.5)], clip[AT(1.2)..AT(1.5)]);
+        assert_eq!(y[AT(3.0)..], clip[AT(3.0)..]);
+    }
+
+    #[test]
+    fn drone_echo_is_the_two_renders_added_and_logs_the_same_presses() {
+        let clip = two_notes();
+        let with_echo = format!("0 echo_length_ms=300\n{TWO_PRESSES}");
+        let both = process_with("drone-echo", &clip, &[], Some(&with_echo)).unwrap();
+        let drone = process(&clip, &[], Some(TWO_PRESSES)).unwrap();
+        let echo = process_with("echo", &clip, &["echo_length_ms=300"], None).unwrap();
+        for n in 0..clip.len() {
+            for ch in 0..2 {
+                let sum = drone[n][ch] + echo[n][ch] - clip[n][ch];
+                assert!((both[n][ch] - sum).abs() < 1e-6, "{n}");
+            }
+        }
+        let presses = render_with_echo(
+            &Automation::parse_for(&with_echo, 48_000).unwrap(),
+            48_000,
+            &mut clip.clone(),
+        );
+        let alone = Automation::parse_for(TWO_PRESSES, 48_000).unwrap();
+        assert_eq!(presses, render(&alone, 48_000, &mut clip.clone()));
+        assert_eq!(presses.len(), 2);
+    }
+
+    #[test]
+    fn echo_refusals_name_the_key() {
+        let clip = [[0.0; 2]; 64];
+        for processor in ["echo", "drone-echo"] {
+            for (script, word) in [
+                ("0 echo_on=0\n1 ramp echo_on=1\n", "echo_on"),
+                ("0 echo_on=0.5\n", "echo_on"),
+                ("0 echo_feedback=1\n", "echo_feedback"),
+                ("0 echo_size=1\n", "echo_size"),
+            ] {
+                let e = process_with(processor, &clip, &[], Some(script)).unwrap_err();
+                assert!(e.contains(word), "{processor}: {script}: {e}");
+            }
+        }
+        assert!(process_with("echo", &clip, &["gate=1"], None).is_err());
+        let e = process_with("drone-echo", &clip, &[], Some("0 gate=0\n1 ramp gate=1\n"));
+        assert!(e.unwrap_err().contains("gate"));
     }
 }

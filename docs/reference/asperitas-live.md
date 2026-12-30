@@ -1,7 +1,8 @@
 # asperitas-live: the effect in real time on the desktop
 
 `asperitas-live` (crate `crates/asperitas-live`) runs `asperitas_dsp::asperitas::Asperitas` (or, with
-`--effect resonator`, the resonator bank, or with `--effect pedal-drone`, the pedal drone) on the default audio devices through `cpal`, so sound design needs no flash cycle. It plays a looping WAV
+`--effect resonator`, the resonator bank, or with `--effect pedal-drone`, the pedal drone, or with `--effect drone-echo`, the pedal drone and
+the reverse echo) on the default audio devices through `cpal`, so sound design needs no flash cycle. It plays a looping WAV
 (the corpus clips in `audio/instruments`) or live line-in from the default input device.
 
 ## Usage
@@ -15,8 +16,8 @@ cargo run -p asperitas-live --release -- --line-in --params cutoff_hz=800 gain_d
 |---|---|
 | `--input <wav>` | 48 kHz WAV clip, played in a loop. Exactly one of `--input` and `--line-in` is required. |
 | `--line-in` | Use the default input device (first channel, treated as mono). macOS asks the terminal for microphone permission on first use. Use headphones: a microphone next to speakers feeds back. |
-| `--effect <asperitas\|resonator\|pedal-drone>` | The effect to run; default `asperitas`, so no selector runs the low-pass and gain patch as before. |
-| `--params k=v ...` | Starting knob values in real units, the same syntax and translation as `asperitas-cli process` for the selected effect (`cutoff_hz`, `gain_db` for `asperitas`; the keys below for `resonator` and `pedal-drone`). The knob view moves them afterwards. A key of the other effect is an error naming the key and the effect. |
+| `--effect <asperitas\|resonator\|pedal-drone\|drone-echo>` | The effect to run; default `asperitas`, so no selector runs the low-pass and gain patch as before. |
+| `--params k=v ...` | Starting knob values in real units, the same syntax and translation as `asperitas-cli process` for the selected effect (`cutoff_hz`, `gain_db` for `asperitas`; the keys below for `resonator`, `pedal-drone` and `drone-echo`). The knob view moves them afterwards. A key of the other effect is an error naming the key and the effect. |
 | `--buffer <frames>` | Host buffer size, default 128; `0` takes the device default. Clamped to the device's range. |
 | `--record <wav>` | Also write what is sent to the output device, after the clamp, to a 48 kHz stereo 32-bit float WAV (overwritten). Works with `--input` and `--line-in`. |
 | `--seconds <n>` | Stop after `n` seconds. Without it the stream runs until esc (knob view) or Enter (no terminal). |
@@ -101,6 +102,21 @@ controls, at every host buffer size and with no added delay, line-in included: t
 and needs no whole blocks (`crates/asperitas-live/tests/equivalence_pedal_drone.rs`; `no_alloc.rs`
 covers it too). The chord analysis runs in the callback, up to twice per note or strum, at about
 0.35 ms each on the host.
+
+## Drone and echo
+
+```
+cargo run -p asperitas-live --release -- --effect drone-echo --line-in --params echo_length_ms=800 echo_feedback=0.6
+```
+
+The pedal drone with [reverse echoes](echo.md) of the dry signal beside it. With the pedal up it is
+the echo alone. The drone's keys and `--params` stay the same. The echo adds `1` to switch it off and
+on, `p`/`m` mix, `z`/`x` length, `c`/`v` feedback and `b`/`n` width, and the params `echo_on`,
+`echo_mix`, `echo_length_ms`, `echo_feedback` and `echo_width`. Tap `1`: a terminal that does not
+report auto-repeat as such switches again and again while it is held.
+
+The output is bit for bit that of `asperitas-cli process --processor drone-echo`, as for the pedal
+drone (`crates/asperitas-live/tests/equivalence_drone_echo.rs` and `no_alloc.rs`).
 
 ## Recording
 

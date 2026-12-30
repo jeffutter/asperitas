@@ -1068,6 +1068,240 @@ mod pedal_drone {
 }
 
 // ---------------------------------------------------------------------------
+// Reverse echo
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "echo")]
+mod echo {
+    use super::*;
+    use asperitas_dsp::{Echo, EchoControls, ECHO_BUFFER_SAMPLES, ECHO_PARAMS};
+    use core::f32::consts::TAU;
+
+    type E = Echo<Vec<f32>>;
+
+    const ON: usize = 0;
+    const MIX: usize = 1;
+    const LENGTH: usize = 2;
+    const FEEDBACK: usize = 3;
+
+    /// Positions in and a little beyond knob travel, with length and feedback from the given ranges.
+    fn arb_controls(
+        on: impl Strategy<Value = bool>,
+        length: impl Strategy<Value = f32>,
+        feedback: impl Strategy<Value = f32>,
+    ) -> impl Strategy<Value = EchoControls> {
+        (on, -0.2f32..=1.2, length, feedback, -0.2f32..=1.2).prop_map(
+            |(on, mix, length, feedback, width)| EchoControls {
+                positions: [f32::from(u8::from(on)), mix, length, feedback, width],
+            },
+        )
+    }
+
+    fn any_controls() -> impl Strategy<Value = EchoControls> {
+        arb_controls(any::<bool>(), -0.2f32..=1.2, -0.2f32..=1.2)
+    }
+
+    /// Samples after which the line is below 1e-6 of what was in it: the passes that takes at this
+    /// feedback, each of three lengths, and time for the smoothers and filters.
+    fn decay_samples(c: &EchoControls) -> usize {
+        let value = |i: usize| ECHO_PARAMS[i].from_normalised(c.positions[i]);
+        let passes = if value(FEEDBACK) > 0.0 {
+            (1e-6f32.ln() / value(FEEDBACK).ln()).ceil().max(1.0)
+        } else {
+            1.0
+        };
+        let pass = 3.0 * value(LENGTH) * RATE / 1000.0 + 100.0;
+        (passes * pass) as usize + SETTLE
+    }
+
+    /// The smoothers and one-poles take less than this to reach exactly zero.
+    const SETTLE: usize = 48_000;
+
+    processor_laws!(
+        echo_laws,
+        E,
+        // Short lengths and little feedback, so that the tail law is over soon. The tests below
+        // cover the rest.
+        params: arb_controls(any::<bool>(), -0.2f32..=0.1, -0.2f32..=0.05),
+        hostile: prop::array::uniform5(arb_hostile_f32())
+            .prop_map(|positions| EchoControls { positions }),
+        bound: |_: &EchoControls, peak| peak + 1.0,
+        tail: decay_samples,
+    );
+
+    /// White noise in `[-peak, peak]`.
+    fn noise(seed: u32, peak: f32) -> impl FnMut() -> Frame {
+        let mut state = seed | 1;
+        let mut draw = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            peak * (state as f32 / u32::MAX as f32 * 2.0 - 1.0)
+        };
+        move || [draw(), draw()]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(48))]
+
+        /// At full scale and maximum feedback, over many grains and any knob moves. The input is a
+        /// tone that repeats itself, a square wave or noise: what builds up most.
+        #[test]
+        fn bounded_at_maximum_feedback(
+            steps in prop::collection::vec(any_controls(), 1..12),
+            hz in 40.0f32..2000.0,
+            kind in 0..3,
+            seed in any::<u32>(),
+        ) {
+            let mut echo = E::default();
+            let mut noise = noise(seed, 1.0);
+            let mut n = 0usize;
+            let mut loudest = 0.0f32;
+            for (i, step) in steps.iter().enumerate() {
+                let mut c = step.clone();
+                c.positions[FEEDBACK] = 1.0;
+                if i == 0 {
+                    c.positions[..=LENGTH].copy_from_slice(&[1.0, 1.0, 0.0]);
+                }
+                echo.set_params(&c);
+                for _ in 0..24_000 {
+                    let tone = (TAU * ((hz * n as f32 / RATE) % 1.0)).sin();
+                    let x = match kind {
+                        0 => [tone; 2],
+                        1 => [tone.signum(); 2],
+                        _ => noise(),
+                    };
+                    let y = echo.tick(x);
+                    for ch in 0..2 {
+                        prop_assert!(y[ch].is_finite());
+                        prop_assert!(y[ch].abs() <= x[ch].abs() + 1.0 + 1e-5, "{:?} -> {:?}", x, y);
+                        loudest = loudest.max((y[ch] - x[ch]).abs());
+                    }
+                    n += 1;
+                }
+            }
+            prop_assert!(loudest > 0.05, "no echo: {}", loudest);
+        }
+
+        #[test]
+        fn recovers_from_any_input_at_any_feedback(
+            hostile in prop::array::uniform5(arb_hostile_f32()),
+            bad in prop::collection::vec(arb_hostile_frame(), 1..200),
+        ) {
+            let mut echo = E::default();
+            echo.set_params(&EchoControls { positions: hostile });
+            for x in bad.iter().cycle().take(12_000) {
+                let y = echo.wet(*x);
+                prop_assert!(y.iter().all(|v| v.abs() <= 1.0 + 1e-5), "{:?}", y);
+            }
+            echo.set_params(&EchoControls::default());
+            for f in render_block(&mut echo, &vec![Frame::default(); 48_000]) {
+                prop_assert!(f.iter().all(|v| v.abs() <= 1.0 + 1e-5), "{:?}", f);
+            }
+        }
+
+        /// A burst dies away at any feedback up to 0.9, and once it is switched off the dry signal
+        /// is all there is after one pass at the maximum too.
+        #[test]
+        fn tails_decay_and_off_is_exactly_dry(
+            feedback in 0.0f32..=0.9,
+            length in 0.0f32..=0.2,
+            seed in any::<u32>(),
+        ) {
+            let mut c = EchoControls::default();
+            c.positions[MIX] = 1.0;
+            c.positions[LENGTH] = length;
+            c.positions[FEEDBACK] = ECHO_PARAMS[FEEDBACK].to_normalised(feedback);
+            let mut burst = noise(seed, 1.0);
+            let burst: Vec<Frame> = (0..12_000).map(|_| burst()).collect();
+
+            let mut echo = E::default();
+            echo.set_params(&c);
+            echo.reset();
+            prop_assert!(render_block(&mut echo, &burst) != burst);
+            render_block(&mut echo, &vec![Frame::default(); decay_samples(&c)]);
+            let after = render_block(&mut echo, &vec![Frame::default(); 24_000]);
+            prop_assert!(peak_of(&after) < 1e-6, "{}", peak_of(&after));
+
+            c.positions[FEEDBACK] = 1.0;
+            echo.set_params(&c);
+            render_block(&mut echo, &burst);
+            c.positions[ON] = 0.0;
+            echo.set_params(&c);
+            c.positions[FEEDBACK] = 0.0;
+            render_block(&mut echo, &vec![Frame::default(); decay_samples(&c)]);
+            prop_assert_eq!(render_block(&mut echo, &burst), burst);
+        }
+
+        /// A low tone over many grain edges with steps in every control. No sample-to-sample change
+        /// is larger than the tone, played back as fast as the fastest reader, and the fades and
+        /// smoothers account for.
+        #[test]
+        fn no_clicks_at_grain_edges_or_steps(
+            steps in prop::collection::vec(
+                (arb_controls(any::<bool>(), -0.2f32..=1.2, 0.0f32..=0.35), 1_000usize..9_000),
+                8..24,
+            ),
+            hz in 80.0f32..200.0,
+        ) {
+            const LEVEL: f32 = 0.3;
+            let g = 0.35 * ECHO_PARAMS[FEEDBACK].max;
+            // The high-pass can raise a tone that starts abruptly, by less than this.
+            let input = 1.2 * LEVEL;
+            let line = input / (1.0 - g);
+            // One time constant of the smoothers, and the crossfade, in samples.
+            let (smoother, fade) = (0.01 * RATE, 0.02 * RATE);
+            // Change of the echoes from the crossfade (between grains up to two peaks apart, at the
+            // slope 1.5 of a smoothstep) and from the bloom.
+            let edges = line * (2.0 * 1.5 / fade + 1.0 / smoother);
+            // The octave up moves through the line at twice the speed, plus the flutter.
+            let speed = 2.01;
+            let recorded = input * TAU * hz / RATE + input / smoother;
+            let slope = (recorded + g * edges + g * line / smoother) / (1.0 - speed * g);
+            let allowed = speed * slope + edges + line / smoother;
+
+            let mut echo = E::default();
+            let mut last = [0.0f32; 2];
+            let mut worst = 0.0f32;
+            let mut n = 0;
+            for (c, frames) in &steps {
+                echo.set_params(c);
+                for _ in 0..*frames {
+                    let x = LEVEL * (TAU * ((hz * n as f32 / RATE) % 1.0)).sin();
+                    let y = echo.wet([x; 2]);
+                    worst = worst.max((y[0] - last[0]).abs()).max((y[1] - last[1]).abs());
+                    last = y;
+                    n += 1;
+                }
+            }
+            prop_assert!(worst <= allowed, "step of {} above {}", worst, allowed);
+        }
+
+        /// A buffer full of garbage, and one with a history in it, are as good as a silent one, in
+        /// blocks of any length.
+        #[test]
+        fn old_buffer_contents_and_block_length_do_not_matter(
+            c in arb_controls(Just(true), 0.0f32..=1.0, 0.0f32..=1.0),
+            seed in any::<u32>(),
+            chunk in 1usize..700,
+        ) {
+            let mut signal = noise(seed, 0.5);
+            let signal: Vec<Frame> = (0..60_000).map(|_| signal()).collect();
+            let mut fresh = Echo::new(RATE, vec![0.0; ECHO_BUFFER_SAMPLES], &c);
+            let want = render_block(&mut fresh, &signal);
+            let garbage = vec![f32::NAN; ECHO_BUFFER_SAMPLES];
+            let mut dirty = Echo::new(RATE, garbage, &c);
+            fresh.reset();
+            for echo in [&mut dirty, &mut fresh] {
+                let mut got = signal.clone();
+                got.chunks_mut(chunk).for_each(|b| echo.process_block(b));
+                prop_assert!(got == want);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Chord root analyzer
 // ---------------------------------------------------------------------------
 

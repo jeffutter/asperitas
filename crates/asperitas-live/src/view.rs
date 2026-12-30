@@ -5,6 +5,7 @@
 
 use asperitas_dsp::asperitas::Controls;
 use asperitas_dsp::automation::ControlSurface;
+use asperitas_dsp::drone_echo::DroneEchoControls;
 use asperitas_dsp::excitation::EXCITATION_PRESETS;
 use asperitas_dsp::pedal_drone::PedalDroneControls;
 use asperitas_dsp::resonator_controls::ResonatorControls;
@@ -23,7 +24,8 @@ const BAR_WIDTH: usize = 10;
 
 /// A control surface the knob view can show: its labels, keys and real-unit readout.
 pub trait ViewSurface: ControlSurface {
-    /// Knob label and the (raise, lower) keys, in knob order.
+    /// Knob label and the (raise, lower) keys, in knob order. A knob with two settings may give one
+    /// key twice, which then switches between them.
     const KEYS: &'static [(&'static str, char, char)];
 
     /// The knob that is a pedal, if there is one. The space bar works it (see [`PedalKey`]) and
@@ -31,7 +33,11 @@ pub trait ViewSurface: ControlSurface {
     const PEDAL: Option<usize> = None;
 
     /// The real-unit value of every knob, in table order.
-    fn real_values(&self) -> Vec<f32>;
+    fn real_values(&self) -> Vec<f32> {
+        (Self::PARAMS.iter().zip(self.positions()))
+            .map(|(spec, position)| spec.from_normalised(*position))
+            .collect()
+    }
 
     /// Readout text for the real-unit `value` of knob `index`.
     fn format_real(index: usize, value: f32) -> String {
@@ -92,12 +98,28 @@ impl ViewSurface for PedalDroneControls {
         ("sustain", 'o', 'l'),
     ];
     const PEDAL: Option<usize> = Some(3);
+}
 
-    fn real_values(&self) -> Vec<f32> {
-        (Self::PARAMS.iter().zip(&self.positions))
-            .map(|(spec, position)| spec.from_normalised(*position))
-            .collect()
-    }
+impl ViewSurface for DroneEchoControls {
+    /// Those of [`PedalDroneControls`], then the echo's.
+    const KEYS: &'static [(&'static str, char, char)] = &[
+        ("level", 'q', 'a'),
+        ("cutoff", 'w', 's'),
+        ("resonance", 'e', 'd'),
+        ("pedal", ' ', ' '),
+        ("attack", 'r', 'f'),
+        ("release", 't', 'g'),
+        ("detune", 'y', 'h'),
+        ("saw", 'u', 'j'),
+        ("decay", 'i', 'k'),
+        ("sustain", 'o', 'l'),
+        ("echo", '1', '1'),
+        ("echo mix", 'p', 'm'),
+        ("length", 'z', 'x'),
+        ("feedback", 'c', 'v'),
+        ("width", 'b', 'n'),
+    ];
+    const PEDAL: Option<usize> = PedalDroneControls::PEDAL;
 }
 
 /// How the space bar works a pedal.
@@ -153,7 +175,8 @@ pub enum Action<C> {
 
 /// Translate one key event at `now` into an [`Action`] given the current knob positions. A
 /// continuous knob moves by [`COARSE_STEP`] (or [`FINE_STEP`] when shifted) and clamps to `[0, 1]`;
-/// a discrete knob moves one setting per press whatever the step. The space bar works the pedal of
+/// a discrete knob moves one setting per press whatever the step, and one with a single key switches
+/// at each press but not at auto-repeat. The space bar works the pedal of
 /// a surface that has one.
 pub fn handle_key<C: ViewSurface>(
     controls: &C,
@@ -189,6 +212,15 @@ pub fn handle_key<C: ViewSurface>(
     let c = c.to_ascii_lowercase();
     let step = if fine { FINE_STEP } else { COARSE_STEP };
     for (knob, &(_, up, down)) in C::KEYS.iter().enumerate() {
+        if up == down && c == up {
+            if key.kind == KeyEventKind::Repeat {
+                return Action::None;
+            }
+            let mut next = controls.clone();
+            let position = &mut next.positions_mut()[knob];
+            *position = f32::from(u8::from(*position < 0.5));
+            return Action::Set(next);
+        }
         let direction = if c == up {
             1.0
         } else if c == down {
@@ -226,6 +258,10 @@ pub fn readout_line<C: ViewSurface>(controls: &C, knob: usize) -> String {
     if C::PEDAL == Some(knob) {
         let state = if position >= 0.5 { "DOWN" } else { "up" };
         return format!("{label:<9} [space]  {state}");
+    }
+    if up == down {
+        let state = if position >= 0.5 { "ON" } else { "off" };
+        return format!("{label:<9} [{up}]  {state}");
     }
     let filled = (position * BAR_WIDTH as f32).round() as usize;
     let bar: String = (0..BAR_WIDTH)
@@ -659,5 +695,49 @@ mod tests {
         assert!(render_view(&c, "x", None)
             .iter()
             .any(|l| l.contains("while held")));
+    }
+
+    #[test]
+    fn drone_echo_adds_the_echos_keys_to_the_drones() {
+        type C = DroneEchoControls;
+        let drone = PedalDroneControls::KEYS.len();
+        assert_eq!(C::KEYS.len(), C::PARAMS.len());
+        assert_eq!(C::KEYS[..drone], *PedalDroneControls::KEYS);
+        assert_eq!(C::PARAMS[drone].name, "echo_on");
+        let mid = C {
+            positions: [0.5; asperitas_dsp::DRONE_ECHO_KNOB_COUNT],
+        };
+        let mut seen = std::collections::HashSet::new();
+        for (i, &(label, up, down)) in C::KEYS.iter().enumerate() {
+            assert!(label.len() <= 9, "{label}");
+            assert!(seen.insert(up), "{label}: key reused");
+            if up == down {
+                continue;
+            }
+            assert!(seen.insert(down), "{label}: key reused");
+            for (c, sign) in [(up, 1.0), (down, -1.0)] {
+                let Action::Set(next) = handle_key(&mid, press(c)) else {
+                    panic!("{label}: {c} did nothing");
+                };
+                let mut want = mid.clone();
+                want.positions[i] += sign * COARSE_STEP;
+                assert_eq!(next, want, "{label}");
+            }
+        }
+    }
+
+    #[test]
+    fn one_key_switches_the_echo_off_and_on() {
+        const ECHO: usize = 10;
+        let on = DroneEchoControls::default();
+        assert_eq!(readout_line(&on, ECHO), "echo      [1]  ON");
+        let Action::Set(off) = handle_key(&on, press('1')) else {
+            panic!("1 did nothing");
+        };
+        assert_eq!(readout_line(&off, ECHO), "echo      [1]  off");
+        assert_eq!(handle_key(&off, press('1')), Action::Set(on));
+        let held =
+            KeyEvent::new_with_kind(KeyCode::Char('1'), KeyModifiers::NONE, KeyEventKind::Repeat);
+        assert_eq!(handle_key(&off, held), Action::None);
     }
 }

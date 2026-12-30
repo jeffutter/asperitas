@@ -1,0 +1,77 @@
+# Echo
+
+Reverse echoes with octaves: what was just played comes back backwards, and longer echoes bring in
+copies an octave up and an octave down.
+
+`Echo` in `crates/asperitas-dsp/src/echo.rs` is the effect. `DroneEcho` in `drone_echo.rs` runs it
+beside the [pedal drone](pedal-drone.md) on the same input: the output is input plus pad plus echoes,
+and the echo never hears the pad. Both are `no_std` and allocation-free, behind the cargo feature
+`echo` (`DroneEcho` also needs `pedal-drone`; `std` implies both; off by default so firmware images
+that do not use it do not shift). The firmware does not use it yet.
+
+## Controls
+
+| key | range | taper | default | |
+|---|---|---|--:|---|
+| `echo_on` | 0 or 1 | step only | 1 | 0 stops recording and feedback; what is in the line plays out |
+| `echo_mix` | 0 to 1 | linear | 0.5 | level of the echoes; the dry signal is always at unity |
+| `echo_length_ms` | 100 to 1600 ms | log | 500 | length of one reversed grain, and the octave bloom |
+| `echo_feedback` | 0 to 0.95 | linear | 0.35 | how much of the echoes is recorded again |
+| `echo_width` | 0 to 1 | linear | 0.7 | how far from the centre the echoes land |
+
+Bloom follows the length control: none in the lowest quarter of its travel (up to 200 ms), then
+rising to the top, where the echo itself is at 0.5 and each octave at 0.25.
+
+A change of length takes effect in the grain that is playing. A change of width counts from the next
+grain on. The filter corners, crossfade, flutter, bloom and defaults are first guesses that have not
+been judged by ear.
+
+## How it works
+
+1. **Recording.** The mono input, high-passed at 60 Hz, plus the echoes times the feedback, goes
+   through a soft saturation and a low-pass (two one-poles at 5 kHz) into a ring buffer.
+2. **Reverse grains.** A grain starts at the newest sample and moves back at the speed of the
+   playback, while the write head moves on. It ends in a 20 ms crossfade to the next grain, which
+   starts at the newest sample again. The rest plays at full level, because the attack of a reversed
+   note is at the end.
+3. **Octaves.** Two more readers in each grain move back at twice and half the speed.
+4. **Flutter.** A random walk moves the read position by up to 0.3 ms either way, at most about
+   9 cents.
+5. **Stereo.** Each grain gets its place when it starts, from a golden-ratio sequence, so successive
+   ones are far apart and every render is the same. The octaves sit opposite the echo.
+
+The echo of a note is late by design: it comes once the grain it was recorded in has ended.
+
+## Guarantees
+
+The proofs are in the module docs, the tests in `echo.rs` and `tests/property_tests.rs`.
+
+- No output exceeds its input by more than 1, at any feedback.
+- With a silent input the echoes fall at least by the feedback factor in every three lengths. At
+  feedback 0.95 and a long length that can still be many minutes. `echo_on=0` ends them within three
+  lengths, and less than a second later the output is the input bit for bit.
+- Grain edges and control changes do not click.
+
+## The buffer
+
+The caller provides it, so that the firmware can put it in SDRAM. `ECHO_BUFFER_SAMPLES` is 262144
+`f32`: 1 MiB, 5.46 s at 48 kHz. The octave up reaches back three lengths, 4.8 s at the longest. A
+shorter buffer or a higher sample rate caps the length at about a third of the buffer, and with less
+than two crossfades of room (about 5800 samples at 48 kHz) there is no echo. It needs no clearing.
+
+## Command line
+
+```
+asperitas-cli process in.wav out.wav --processor echo --params echo_length_ms=800 echo_feedback=0.6
+asperitas-cli process in.wav out.wav --processor drone-echo --automation knobs.txt
+```
+
+`drone-echo` takes the [pedal drone's keys](pedal-drone.md#controls) as well and prints the same line
+per press. The output is as long as the clip, so add silence to the clip to hear the tail. In real
+time: [asperitas-live.md](asperitas-live.md#drone-and-echo).
+
+## Cost
+
+`cargo run --release -p asperitas-dsp --features std --example echo_cost`, on the development Mac:
+0.6 to 0.8 us per 32-frame block, 0.1 % of its 667 us. That says little about the device, where the buffer
+is in slower memory. The cost there has not been measured.

@@ -3,6 +3,8 @@
 use asperitas_dsp::asperitas::BLOCK_FRAMES;
 use asperitas_dsp::asperitas::{Asperitas, Controls};
 use asperitas_dsp::drone::{Drone, DroneControls};
+use asperitas_dsp::drone_echo::DroneEchoControls;
+use asperitas_dsp::echo::{Echo, EchoControls, ECHO_BUFFER_SAMPLES};
 use asperitas_dsp::filter::{FilterParams, OnePoleLowPass, FILTER_PARAMS};
 use asperitas_dsp::gain::{Gain, GainParams, GAIN_PARAMS};
 use asperitas_dsp::param::ParamSpec;
@@ -22,13 +24,13 @@ pub struct ProcessArgs {
     pub output_path: String,
     pub processor_name: String,
     pub params: Vec<String>,
-    /// Path of a knob automation file; only the `asperitas`, `resonator`, `drone` and
-    /// `pedal-drone` processors have knobs to move.
+    /// Path of a knob automation file; only the `asperitas`, `resonator`, `drone`,
+    /// `pedal-drone`, `echo` and `drone-echo` processors have knobs to move.
     pub automation: Option<String>,
 }
 
 /// Run the process command: read input WAV, process it, write output WAV. Returns the pedal presses
-/// of a `pedal-drone` render, and nothing for the other processors.
+/// of a `pedal-drone` or `drone-echo` render, and nothing for the other processors.
 pub fn run_process(args: &ProcessArgs) -> Result<Vec<Press>, String> {
     let (spec, frames) = wav_io::read_wav(&args.input_path)?;
 
@@ -40,11 +42,11 @@ pub fn run_process(args: &ProcessArgs) -> Result<Vec<Press>, String> {
     if args.automation.is_some()
         && !matches!(
             args.processor_name.as_str(),
-            "asperitas" | "resonator" | "drone" | "pedal-drone"
+            "asperitas" | "resonator" | "drone" | "pedal-drone" | "echo" | "drone-echo"
         )
     {
         return Err(format!(
-            "--automation needs the asperitas, resonator, drone or pedal-drone processor; '{}' has no knobs",
+            "--automation needs the asperitas, resonator, drone, pedal-drone, echo or drone-echo processor; '{}' has no knobs",
             args.processor_name
         ));
     }
@@ -94,20 +96,39 @@ pub fn run_process(args: &ProcessArgs) -> Result<Vec<Press>, String> {
             }
         }
         "pedal-drone" => {
-            let automation = match Drive::<PedalDroneControls>::load(
+            let automation = Drive::<PedalDroneControls>::load(
                 &pairs,
                 args.automation.as_deref(),
                 spec.sample_rate,
-            )? {
-                Drive::Fixed(controls) => Automation::holding(&controls),
-                Drive::Script(automation) => automation,
-            };
+            )?
+            .into_automation();
             presses = crate::pedal_drone::render(&automation, spec.sample_rate, &mut frames);
+        }
+        "echo" => {
+            let automation =
+                Drive::<EchoControls>::load(&pairs, args.automation.as_deref(), spec.sample_rate)?
+                    .into_automation();
+            let buffer = vec![0.0; ECHO_BUFFER_SAMPLES];
+            let mut echo = Echo::new(sample_rate, buffer, &automation.controls_at(0));
+            automation.for_each_block(&mut frames, |controls, chunk| {
+                echo.set_params(controls);
+                echo.process_block(chunk);
+            });
+        }
+        "drone-echo" => {
+            let automation = Drive::<DroneEchoControls>::load(
+                &pairs,
+                args.automation.as_deref(),
+                spec.sample_rate,
+            )?
+            .into_automation();
+            presses =
+                crate::pedal_drone::render_with_echo(&automation, spec.sample_rate, &mut frames);
         }
         other => {
             return Err(format!(
             "unknown processor '{other}'; supported: gain, filter, asperitas, resonator, drone, \
-                 pedal-drone"
+                 pedal-drone, echo, drone-echo"
         ))
         }
     }
@@ -146,6 +167,16 @@ impl<C: ControlSurface> Drive<C> {
         Automation::parse_for(&text, sample_rate)
             .map(Self::Script)
             .map_err(|e| format!("{path}: {e}"))
+    }
+}
+
+impl<C: ControlSurface> Drive<C> {
+    /// Fixed controls as a script that holds them.
+    fn into_automation(self) -> Automation<C> {
+        match self {
+            Self::Fixed(controls) => Automation::holding(&controls),
+            Self::Script(automation) => automation,
+        }
     }
 }
 
@@ -225,6 +256,12 @@ pub fn parse_resonator_controls(raw: &[String]) -> Result<ResonatorControls, Str
 /// As [`parse_asperitas_controls`], for the pedal drone (real units, as
 /// `--params cutoff_hz=600 attack_ms=800`).
 pub fn parse_pedal_drone_controls(raw: &[String]) -> Result<PedalDroneControls, String> {
+    controls_from_pairs(&parse_param_pairs(raw)?)
+}
+
+/// As [`parse_asperitas_controls`], for the pedal drone with the echo (real units, as
+/// `--params echo_length_ms=800 cutoff_hz=600`).
+pub fn parse_drone_echo_controls(raw: &[String]) -> Result<DroneEchoControls, String> {
     controls_from_pairs(&parse_param_pairs(raw)?)
 }
 

@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use asperitas_cli::wav_io::read_wav;
 use asperitas_dsp::asperitas::{Asperitas, Controls};
+use asperitas_dsp::drone_echo::{DroneEcho, DroneEchoControls};
+use asperitas_dsp::echo::ECHO_BUFFER_SAMPLES;
 use asperitas_dsp::pedal_drone::{PedalDrone, PedalDroneControls};
 use asperitas_dsp::processor::{Frame, Processor};
 use asperitas_dsp::resonator_controls::ResonatorControls;
@@ -66,7 +68,7 @@ pub enum Source {
 
 /// Which effect the engine runs. The slot it reads holds that effect's control surface:
 /// [`Controls`] for `Asperitas`, [`ResonatorControls`] for `Resonator`, [`PedalDroneControls`] for
-/// `PedalDrone`.
+/// `PedalDrone`, [`DroneEchoControls`] for `DroneEcho`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EffectKind {
     /// The low-pass and gain patch.
@@ -76,12 +78,15 @@ pub enum EffectKind {
     Resonator,
     /// The dry signal and a synth drone on the root of what was just played, held by a pedal.
     PedalDrone,
+    /// The pedal drone and the reverse echo side by side.
+    DroneEcho,
 }
 
 enum Effect {
     Asperitas(Asperitas),
     Resonator(Box<ResonatorStage>),
     PedalDrone(Box<PedalDrone>),
+    DroneEcho(Box<DroneEcho<Vec<f32>>>),
 }
 
 /// The tracked resonator and the staging that lets it run on whole blocks whatever the host
@@ -211,6 +216,11 @@ impl Engine {
                 sample_rate,
                 &slot.read::<PedalDroneControls>(),
             ))),
+            EffectKind::DroneEcho => Effect::DroneEcho(Box::new(DroneEcho::new(
+                sample_rate,
+                vec![0.0; ECHO_BUFFER_SAMPLES],
+                &slot.read::<DroneEchoControls>(),
+            ))),
         };
         Self {
             effect,
@@ -248,6 +258,7 @@ impl Engine {
                 match &mut self.effect {
                     Effect::Asperitas(fx) => fx.set_controls(&self.slot.read::<Controls>()),
                     Effect::PedalDrone(fx) => fx.set_params(&self.slot.read()),
+                    Effect::DroneEcho(fx) => fx.set_params(&self.slot.read()),
                     Effect::Resonator(_) => unreachable!("rendered above"),
                 }
             }
@@ -260,6 +271,7 @@ impl Engine {
             match &mut self.effect {
                 Effect::Asperitas(fx) => fx.process_block(segment),
                 Effect::PedalDrone(fx) => fx.process_block(segment),
+                Effect::DroneEcho(fx) => fx.process_block(segment),
                 Effect::Resonator(_) => unreachable!("rendered above"),
             }
             self.frame += n as u64;

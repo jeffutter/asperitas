@@ -6,7 +6,7 @@ edition = "2021"
 [features]
 default = []
 # Host builds. Implies every optional processor so every host test run covers them.
-std = ["pitch", "drone", "chord", "pedal-drone"]
+std = ["pitch", "drone", "chord", "pedal-drone", "echo"]
 # The pitch tracker. Off by default so the firmware image, which sits within a few hundred bytes of
 # the 128K internal flash, does not shift until the firmware uses the tracker: merely adding the
 # module moved the resonator inlining and overflowed `main` by 32 bytes.
@@ -20,6 +20,8 @@ chord = ["pitch"]
 # The drone with a pedal: root capture, the synth and the dry signal. Off by default for the same
 # reason as `pitch`.
 pedal-drone = ["chord", "drone"]
+# The reverse echo. Off by default for the same reason as `pitch`.
+echo = []
 
 [dependencies]
 libm = "0.2"
@@ -42,3 +44,7 @@ required-features = ["drone"]
 [[example]]
 name = "chord_cost"
 required-features = ["chord"]
+
+[[example]]
+name = "echo_cost"
+required-features = ["echo"]

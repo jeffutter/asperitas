@@ -7,6 +7,10 @@ pub mod automation;
 pub mod chord;
 #[cfg(feature = "drone")]
 pub mod drone;
+#[cfg(all(feature = "echo", feature = "pedal-drone"))]
+pub mod drone_echo;
+#[cfg(feature = "echo")]
+pub mod echo;
 pub mod envelope;
 pub mod excitation;
 pub mod filter;
@@ -37,6 +41,10 @@ pub use chord::{
 };
 #[cfg(feature = "drone")]
 pub use drone::{Drone, DroneControls, DroneParams, DRONE_KNOB_COUNT, DRONE_PARAMS};
+#[cfg(all(feature = "echo", feature = "pedal-drone"))]
+pub use drone_echo::{DroneEcho, DroneEchoControls, DRONE_ECHO_KNOB_COUNT, DRONE_ECHO_PARAMS};
+#[cfg(feature = "echo")]
+pub use echo::{Echo, EchoControls, ECHO_BUFFER_SAMPLES, ECHO_KNOB_COUNT, ECHO_PARAMS};
 pub use envelope::{EnvelopeFollower, EnvelopeParams, ENVELOPE_PARAMS};
 pub use excitation::{Excitation, ExcitationParams, EXCITATION_PARAMS, EXCITATION_PRESETS};
 pub use filter::{FilterParams, OnePoleLowPass, FILTER_PARAMS};

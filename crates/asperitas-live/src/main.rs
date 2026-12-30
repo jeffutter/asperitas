@@ -9,7 +9,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use asperitas_cli::process::{
-    parse_asperitas_controls, parse_pedal_drone_controls, parse_resonator_controls,
+    parse_asperitas_controls, parse_drone_echo_controls, parse_pedal_drone_controls,
+    parse_resonator_controls,
 };
 use asperitas_live::view::ViewSurface;
 use asperitas_live::{load_clip, ControlSlot, EffectKind};
@@ -28,6 +29,10 @@ enum EffectArg {
     /// bar (`level_db`, `cutoff_hz`, `resonance`, `attack_ms`, `release_ms`, `detune_cents`,
     /// `saw`, `decay_ms`, `sustain`).
     PedalDrone,
+    /// The pedal drone and beside it reverse echoes of the dry signal (the keys of pedal-drone and
+    /// `echo_on`, `echo_mix`, `echo_length_ms`, `echo_feedback`, `echo_width`). With the pedal up
+    /// it is the echo alone.
+    DroneEcho,
 }
 
 impl From<EffectArg> for EffectKind {
@@ -36,6 +41,7 @@ impl From<EffectArg> for EffectKind {
             EffectArg::Asperitas => EffectKind::Asperitas,
             EffectArg::Resonator => EffectKind::Resonator,
             EffectArg::PedalDrone => EffectKind::PedalDrone,
+            EffectArg::DroneEcho => EffectKind::DroneEcho,
         }
     }
 }
@@ -58,8 +64,8 @@ struct Args {
 
     /// Knob values in real units, as for `asperitas-cli process` with the same effect:
     /// `cutoff_hz=2000 gain_db=-6` for asperitas, `root_hz=220 damping=0.4` for resonator,
-    /// `cutoff_hz=600 attack_ms=800` for pedal-drone. The
-    /// resonator also takes `follower_depth`, `walk_depth`, `follower_attack_ms`,
+    /// `cutoff_hz=600 attack_ms=800` for pedal-drone,
+    /// `echo_length_ms=800 echo_feedback=0.6` for drone-echo. The resonator also takes `follower_depth`, `walk_depth`, `follower_attack_ms`,
     /// `follower_release_ms`, `walk_rate_hz`, `root_source` (1 manual, 2 tracked),
     /// `root_offset_semitones` and `root_offset_cents`.
     #[arg(long, num_args = 1.., value_name = "KEY=VALUE")]
@@ -97,6 +103,7 @@ fn run(args: &Args) -> Result<(), String> {
         EffectArg::Asperitas => run_with(args, parse_asperitas_controls(&args.params)?),
         EffectArg::Resonator => run_with(args, parse_resonator_controls(&args.params)?),
         EffectArg::PedalDrone => run_with(args, parse_pedal_drone_controls(&args.params)?),
+        EffectArg::DroneEcho => run_with(args, parse_drone_echo_controls(&args.params)?),
     }
 }
 
@@ -157,6 +164,8 @@ mod tests {
         assert_eq!(args.effect, EffectArg::Resonator);
         let args = Args::parse_from(["asperitas-live", "--line-in", "--effect", "pedal-drone"]);
         assert_eq!(args.effect, EffectArg::PedalDrone);
+        let args = Args::parse_from(["asperitas-live", "--line-in", "--effect", "drone-echo"]);
+        assert_eq!(args.effect, EffectArg::DroneEcho);
         assert!(Args::try_parse_from(["asperitas-live", "--line-in", "--effect", "x"]).is_err());
     }
 

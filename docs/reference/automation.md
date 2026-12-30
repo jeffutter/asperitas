@@ -3,7 +3,7 @@
 `asperitas-cli process in.wav out.wav --processor asperitas --automation knobs.txt` renders a clip
 in which the knobs move. The file is the one definition of knob motion; it is parsed by
 `Automation::parse` in `crates/asperitas-dsp/src/automation.rs`. It works with the `asperitas`,
-`resonator`, `drone` and `pedal-drone` processors (`--processor resonator --automation knobs.txt`) and cannot be combined with
+`resonator`, `drone`, `pedal-drone`, `echo` and `drone-echo` processors (`--processor resonator --automation knobs.txt`) and cannot be combined with
 `--params` (put starting values in the file). Any other processor is refused.
 
 ## Grammar
@@ -67,6 +67,12 @@ released, and it is step-only.
 `Automation<PedalDroneControls>` takes the drone's keys without `root_hz`, which the
 [pedal drone](pedal-drone.md) finds in the clip. A press is a `gate=1` line and a release a `gate=0`
 line.
+
+## Echo keys
+
+`Automation<EchoControls>` takes `echo_on`, `echo_mix`, `echo_length_ms`, `echo_feedback` and
+`echo_width` for the [echo](echo.md#controls). `echo_on` is step-only.
+`Automation<DroneEchoControls>` takes these and the pedal drone keys.
 
 ## 32-frame latch
 

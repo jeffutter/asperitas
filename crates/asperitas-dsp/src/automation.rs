@@ -7,8 +7,10 @@
 
 use crate::asperitas::{Asperitas, Controls, ASPERITAS_PARAMS, BLOCK_FRAMES};
 use crate::drone::{Drone, DroneControls, DRONE_PARAMS};
+use crate::drone_echo::{DroneEchoControls, DRONE_ECHO_PARAMS};
+use crate::echo::{EchoControls, ECHO_PARAMS};
 use crate::param::ParamSpec;
-use crate::pedal_drone::{PedalDroneControls, PEDAL_DRONE_PARAMS};
+use crate::pedal_drone::{PedalDroneControls, PEDAL_DRONE_KNOB_COUNT, PEDAL_DRONE_PARAMS};
 use crate::processor::{Frame, Processor};
 use crate::resonator_bank::Resonator;
 use crate::resonator_controls::{ResonatorControls, RESONATOR_CONTROL_PARAMS};
@@ -127,6 +129,49 @@ impl ControlSurface for PedalDroneControls {
 
     fn is_discrete(index: usize) -> bool {
         crate::drone::is_discrete(index + 1)
+    }
+}
+
+impl ControlSurface for EchoControls {
+    const PARAMS: &'static [ParamSpec] = &ECHO_PARAMS;
+
+    fn positions(&self) -> &[f32] {
+        &self.positions
+    }
+
+    fn positions_mut(&mut self) -> &mut [f32] {
+        &mut self.positions
+    }
+
+    fn from_real_values(values: &[(&str, f32)]) -> Result<Self, String> {
+        set_positions::<Self>("echo", values)
+    }
+
+    fn is_discrete(index: usize) -> bool {
+        crate::echo::is_discrete(index)
+    }
+}
+
+impl ControlSurface for DroneEchoControls {
+    const PARAMS: &'static [ParamSpec] = &DRONE_ECHO_PARAMS;
+
+    fn positions(&self) -> &[f32] {
+        &self.positions
+    }
+
+    fn positions_mut(&mut self) -> &mut [f32] {
+        &mut self.positions
+    }
+
+    fn from_real_values(values: &[(&str, f32)]) -> Result<Self, String> {
+        set_positions::<Self>("drone-echo", values)
+    }
+
+    fn is_discrete(index: usize) -> bool {
+        match index.checked_sub(PEDAL_DRONE_KNOB_COUNT) {
+            None => PedalDroneControls::is_discrete(index),
+            Some(echo) => EchoControls::is_discrete(echo),
+        }
     }
 }
 

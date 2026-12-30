@@ -1,0 +1,675 @@
+//! Reverse echoes with octaves: what was just played comes back backwards, again and again.
+//!
+//! [`Echo`] records the input in a buffer its caller provides and plays it back in reverse, one
+//! grain of the chosen length after another. Longer echoes bring in copies an octave up and an
+//! octave down (the bloom). The echoes are recorded again at the feedback level, and each grain
+//! lands somewhere else in stereo.
+//!
+//! # Method
+//!
+//! Each sample, before the new one is written, a grain that started `a` samples ago reads at a
+//! distance of `1 + (1 + r) * a` samples behind the write head, for a playback rate `r`: 1 for the
+//! echo itself, 2 and 0.5 for its octaves. So it starts at the newest sample and moves back in
+//! time. The distances are whole or half samples and are counted in integers. A slow random walk
+//! adds a fraction of a millisecond to them (flutter), and the read interpolates linearly.
+//!
+//! A grain ends in a short crossfade to the next one, whose two gains sum to 1. The rest of the
+//! grain plays at full level, because the attack of a reversed note is at its end.
+//!
+//! What is recorded is
+//!
+//! ```text
+//! line = lowpass(saturate(send * highpass(input) + feedback * echoes))
+//! ```
+//!
+//! with the input and the echoes in mono. The high-pass keeps the input's DC out of the loop. The
+//! low-pass darkens each repeat and limits what the octave-up reader folds back.
+//!
+//! # Guarantees
+//!
+//! - **Bounded.** The saturation gives at most 1 and the low-pass is an average of what went in, so
+//!   the line stays within 1. The reads interpolate, the gains of the readers and of the crossfade
+//!   each sum to 1, and pan and mix are at most 1. So no output exceeds its input by more than 1, at
+//!   any feedback.
+//! - **Decaying.** The saturation never raises a magnitude and no read reaches further back than
+//!   three lengths (and a millisecond). So once the input is silent, the peak of the line falls at
+//!   least by the feedback factor in every three lengths. A high-pass inside the loop would break
+//!   this, as its peak gain is above 1.
+//! - **Off means over.** Off stops the recording and the feedback. What is in the line plays out
+//!   within three lengths. Once the smoothers have reached exactly zero too, less than a second
+//!   later, the output is the input bit for bit.
+//! - As in every processor here, a non-finite sample counts as silence.
+//!
+//! # The buffer
+//!
+//! A buffer of [`ECHO_BUFFER_SAMPLES`] holds the longest echo at 48 kHz. A shorter one, or a higher
+//! sample rate, caps the length, and one too short for a grain gives no echo. The contents need no
+//! initialising: anything older than the last reset reads as silence.
+
+use core::borrow::BorrowMut;
+use core::f32::consts::TAU;
+
+use libm::{expf, sqrtf};
+
+use crate::param::{ParamSpec, Taper};
+use crate::processor::{Frame, Processor};
+use crate::random_walk::{RandomWalk, RandomWalkParams};
+use crate::smooth::{clean, sanitize, Smoother};
+
+/// Buffer length for the whole range of `echo_length_ms` at 48 kHz: 5.46 s, 1 MiB.
+pub const ECHO_BUFFER_SAMPLES: usize = 262_144;
+
+/// Number of controls in [`ECHO_PARAMS`].
+pub const ECHO_KNOB_COUNT: usize = 5;
+
+/// Parameter table for [`Echo`]; the only source of its ranges, tapers and defaults.
+pub const ECHO_PARAMS: [ParamSpec; ECHO_KNOB_COUNT] = [
+    ParamSpec {
+        name: "echo_on",
+        unit: "",
+        min: 0.0,
+        max: 1.0,
+        taper: Taper::Linear,
+        default: 1.0,
+    },
+    ParamSpec {
+        name: "echo_mix",
+        unit: "",
+        min: 0.0,
+        max: 1.0,
+        taper: Taper::Linear,
+        default: 0.5,
+    },
+    ParamSpec {
+        name: "echo_length_ms",
+        unit: "ms",
+        min: 100.0,
+        max: 1600.0,
+        taper: Taper::Log,
+        default: 500.0,
+    },
+    ParamSpec {
+        name: "echo_feedback",
+        unit: "",
+        min: 0.0,
+        max: 0.95,
+        taper: Taper::Linear,
+        default: 0.35,
+    },
+    ParamSpec {
+        name: "echo_width",
+        unit: "",
+        min: 0.0,
+        max: 1.0,
+        taper: Taper::Linear,
+        default: 0.7,
+    },
+];
+
+const ON: usize = 0;
+const MIX: usize = 1;
+const LENGTH: usize = 2;
+const FEEDBACK: usize = 3;
+const WIDTH: usize = 4;
+
+/// Crossfade from one grain to the next.
+const FADE_MS: f32 = 20.0;
+const SMOOTH_MS: f32 = 10.0;
+
+const HIGHPASS_HZ: f32 = 60.0;
+/// Corner of each of the two low-pass stages.
+const LOWPASS_HZ: f32 = 5000.0;
+
+/// The flutter moves the read position by up to this much either way.
+const FLUTTER_MS: f32 = 0.3;
+const FLUTTER_HZ: f32 = 6.0;
+const FLUTTER_SEED: u32 = 0x400;
+
+/// Share of the travel of the length control below which there are no octaves.
+const BLOOM_START: f32 = 0.25;
+/// Level of each octave at full bloom. The echo itself gives up as much as both get.
+const OCTAVE_LEVEL: f32 = 0.25;
+
+/// Successive multiples of this, modulo 1, are never close together.
+const GOLDEN: f32 = 0.618_034;
+
+/// Input beyond this is far into the saturation. Clamping keeps the high-pass state finite.
+const MAX_INPUT: f32 = 16.0;
+
+/// Control surface of the echo. Each entry is a normalised position in `[0, 1]`, mapped through
+/// [`ECHO_PARAMS`]; out-of-range positions clamp and NaN falls back to the default.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EchoControls {
+    pub positions: [f32; ECHO_KNOB_COUNT],
+}
+
+impl Default for EchoControls {
+    fn default() -> Self {
+        Self {
+            positions: core::array::from_fn(|i| {
+                ECHO_PARAMS[i].to_normalised(ECHO_PARAMS[i].default)
+            }),
+        }
+    }
+}
+
+impl EchoControls {
+    fn value(&self, index: usize) -> f32 {
+        let spec = &ECHO_PARAMS[index];
+        clean(spec.from_normalised(self.positions[index]), spec)
+    }
+}
+
+/// Whether the control at `index` has no values between its settings: only on/off.
+#[cfg(feature = "std")]
+pub(crate) fn is_discrete(index: usize) -> bool {
+    index == ON
+}
+
+/// One stretch of the line played backwards.
+#[derive(Clone, Copy)]
+struct Grain {
+    /// Samples since it started.
+    age: usize,
+    /// Left and right gain. The octaves use them swapped.
+    gains: Frame,
+}
+
+/// Odd, within 1, and never larger than its argument.
+#[inline]
+fn saturate(x: f32) -> f32 {
+    let x = x.clamp(-3.0, 3.0);
+    let x2 = x * x;
+    (x * (27.0 + x2) / (27.0 + 9.0 * x2)).clamp(-1.0, 1.0)
+}
+
+#[inline]
+fn smoothstep(p: f32) -> f32 {
+    p * p * (3.0 - 2.0 * p)
+}
+
+fn one_pole(corner_hz: f32, sample_rate_hz: f32) -> f32 {
+    1.0 - expf(-TAU * corner_hz / sample_rate_hz)
+}
+
+/// The reverse echo. See the module docs.
+pub struct Echo<B: BorrowMut<[f32]>> {
+    buffer: B,
+    /// Where the next sample goes.
+    write: usize,
+    /// Samples written since the last reset, up to the buffer length.
+    written: usize,
+    sample_rate_hz: f32,
+    /// The controls the targets below were derived from.
+    controls: EchoControls,
+    width: f32,
+    /// Grain length in samples.
+    length: usize,
+    /// Crossfade length in samples.
+    fade: usize,
+    /// The longest grain the buffer has room for. Below two fades there is no echo.
+    max_length: usize,
+    send: Smoother,
+    feedback: Smoother,
+    mix: Smoother,
+    bloom: Smoother,
+    flutter: RandomWalk,
+    flutter_samples: f32,
+    highpass_alpha: f32,
+    lowpass_alpha: f32,
+    highpass: f32,
+    lowpass: [f32; 2],
+    grain: Grain,
+    /// The grain that fades out while `grain` fades in.
+    ending: Option<Grain>,
+    /// Place of the next grain between left (0) and right (1).
+    place: f32,
+}
+
+#[cfg(feature = "std")]
+impl Default for Echo<Vec<f32>> {
+    /// At 48 kHz with the default controls and a buffer of [`ECHO_BUFFER_SAMPLES`].
+    fn default() -> Self {
+        Self::new(
+            48_000.0,
+            vec![0.0; ECHO_BUFFER_SAMPLES],
+            &EchoControls::default(),
+        )
+    }
+}
+
+impl<B: BorrowMut<[f32]>> Echo<B> {
+    /// An echo that has heard nothing. `buffer` may hold anything; see the module docs for its
+    /// length.
+    pub fn new(sample_rate_hz: f32, buffer: B, controls: &EchoControls) -> Self {
+        let smoother = || Smoother::new(0.0, SMOOTH_MS, 48_000.0);
+        let mut echo = Self {
+            buffer,
+            write: 0,
+            written: 0,
+            sample_rate_hz: 48_000.0,
+            controls: controls.clone(),
+            width: 0.0,
+            length: 0,
+            fade: 1,
+            max_length: 0,
+            send: smoother(),
+            feedback: smoother(),
+            mix: smoother(),
+            bloom: smoother(),
+            flutter: RandomWalk::new(
+                48_000.0,
+                FLUTTER_SEED,
+                &RandomWalkParams {
+                    rate_hz: FLUTTER_HZ,
+                },
+            ),
+            flutter_samples: 0.0,
+            highpass_alpha: 0.0,
+            lowpass_alpha: 0.0,
+            highpass: 0.0,
+            lowpass: [0.0; 2],
+            grain: Grain {
+                age: 0,
+                gains: [0.0; 2],
+            },
+            ending: None,
+            place: 0.0,
+        };
+        // A bad rate is ignored, so the default one has to be in force first.
+        echo.set_sample_rate(48_000.0);
+        echo.set_sample_rate(sample_rate_hz);
+        echo
+    }
+
+    /// The echoes alone, without the input, for mixing with other effects on the same input.
+    #[inline]
+    pub fn wet(&mut self, input: Frame) -> Frame {
+        if self.max_length < 2 * self.fade {
+            return [0.0; 2];
+        }
+        self.follow_length();
+
+        let bloom = self.bloom.advance();
+        let octave_level = OCTAVE_LEVEL * bloom;
+        let unison_level = 1.0 - 2.0 * octave_level;
+        let offset = (1.0 + self.flutter.tick()) * self.flutter_samples;
+        let fade_in = match self.ending {
+            Some(_) => smoothstep(self.grain.age as f32 / self.fade as f32),
+            None => 1.0,
+        };
+
+        let mut mono = 0.0;
+        let mut wet = [0.0f32; 2];
+        for (grain, window) in [(Some(self.grain), fade_in), (self.ending, 1.0 - fade_in)] {
+            let Some(Grain { age, gains }) = grain else {
+                continue;
+            };
+            let unison = window * unison_level * self.read(2 + 4 * age, offset);
+            let octaves = if octave_level > 0.0 {
+                window
+                    * octave_level
+                    * (self.read(2 + 6 * age, offset) + self.read(2 + 3 * age, offset))
+            } else {
+                0.0
+            };
+            mono += unison + octaves;
+            wet[0] += unison * gains[0] + octaves * gains[1];
+            wet[1] += unison * gains[1] + octaves * gains[0];
+        }
+
+        self.record(input, mono);
+        self.grain.age += 1;
+        if let Some(ending) = &mut self.ending {
+            ending.age += 1;
+        }
+        let mix = self.mix.advance();
+        wet.map(|v| mix * v)
+    }
+
+    /// End a crossfade that is over, and start the next one when the grain has reached its length.
+    /// The length may have changed under it. A length is at least two fades, so there are never
+    /// more than two grains.
+    #[inline]
+    fn follow_length(&mut self) {
+        if self.grain.age >= self.fade {
+            self.ending = None;
+            if self.grain.age >= self.length - self.fade {
+                self.ending = Some(self.grain);
+                self.grain = self.next_grain();
+            }
+        }
+    }
+
+    fn next_grain(&mut self) -> Grain {
+        let pan = (2.0 * self.place - 1.0) * self.width;
+        self.place += GOLDEN;
+        if self.place >= 1.0 {
+            self.place -= 1.0;
+        }
+        Grain {
+            age: 0,
+            gains: [sqrtf(0.5 * (1.0 - pan)), sqrtf(0.5 * (1.0 + pan))],
+        }
+    }
+
+    /// The line `half_samples / 2 + offset` samples behind the write head, 1 being the newest one.
+    #[inline]
+    fn read(&self, half_samples: usize, offset: f32) -> f32 {
+        let past = offset + if half_samples % 2 == 1 { 0.5 } else { 0.0 };
+        let whole = past as usize;
+        let fraction = past - whole as f32;
+        let distance = half_samples / 2 + whole;
+        let newer = self.at(distance);
+        newer + fraction * (self.at(distance + 1) - newer)
+    }
+
+    /// The sample written `distance` samples ago, and silence from before the last reset.
+    #[inline]
+    fn at(&self, distance: usize) -> f32 {
+        if distance > self.written {
+            return 0.0;
+        }
+        let buffer = self.buffer.borrow();
+        let index = if distance <= self.write {
+            self.write - distance
+        } else {
+            self.write + buffer.len() - distance
+        };
+        buffer[index]
+    }
+
+    #[inline]
+    fn record(&mut self, input: Frame, echoes: f32) {
+        let [left, right] = input.map(|v| sanitize(v).clamp(-MAX_INPUT, MAX_INPUT));
+        let mono = 0.5 * (left + right);
+        self.highpass = sanitize(self.highpass + self.highpass_alpha * (mono - self.highpass));
+        let send = self.send.advance() * (mono - self.highpass);
+        let mut x = saturate(send + self.feedback.advance() * echoes);
+        for state in &mut self.lowpass {
+            *state = sanitize(*state + self.lowpass_alpha * (x - *state));
+            x = *state;
+        }
+        let buffer = self.buffer.borrow_mut();
+        buffer[self.write] = x;
+        self.write += 1;
+        if self.write == buffer.len() {
+            self.write = 0;
+        }
+        self.written = (self.written + 1).min(buffer.len());
+    }
+
+    /// Derive everything from the controls. The smoothed ones glide there.
+    fn update_targets(&mut self) {
+        let c = &self.controls;
+        let on = c.value(ON) >= 0.5;
+        self.send.set_target(f32::from(u8::from(on)));
+        self.feedback
+            .set_target(if on { c.value(FEEDBACK) } else { 0.0 });
+        self.mix.set_target(c.value(MIX));
+        self.width = c.value(WIDTH);
+        let length_ms = c.value(LENGTH);
+        let travel = ECHO_PARAMS[LENGTH].to_normalised(length_ms);
+        self.bloom
+            .set_target(((travel - BLOOM_START) / (1.0 - BLOOM_START)).clamp(0.0, 1.0));
+        self.length = ((length_ms * self.sample_rate_hz / 1000.0) as usize)
+            .min(self.max_length)
+            .max(2 * self.fade);
+    }
+}
+
+impl<B: BorrowMut<[f32]>> Processor for Echo<B> {
+    type Params = EchoControls;
+
+    /// Retarget to a new sample rate, forgetting what was recorded. A rate that is not positive and
+    /// finite is ignored.
+    fn set_sample_rate(&mut self, hz: f32) {
+        if !(hz.is_finite() && hz > 0.0) {
+            return;
+        }
+        self.sample_rate_hz = hz;
+        for smoother in [
+            &mut self.send,
+            &mut self.feedback,
+            &mut self.mix,
+            &mut self.bloom,
+        ] {
+            smoother.update_sample_rate(SMOOTH_MS, hz);
+        }
+        self.flutter.set_sample_rate(hz);
+        self.flutter_samples = FLUTTER_MS * hz / 1000.0;
+        self.highpass_alpha = one_pole(HIGHPASS_HZ, hz);
+        self.lowpass_alpha = one_pole(LOWPASS_HZ, hz);
+        // The octave up reaches three lengths back, plus the flutter, the sample it starts at and
+        // the one it interpolates to.
+        let spare = (2.0 * self.flutter_samples) as usize;
+        let room = self.buffer.borrow().len();
+        self.max_length = room.saturating_sub(spare).saturating_sub(4) / 3;
+        // No grain can be longer than the buffer, so neither need a fade be. This also keeps the
+        // arithmetic in range at absurd rates.
+        self.fade = ((FADE_MS * hz / 1000.0) as usize).clamp(1, room + 1);
+        self.reset();
+    }
+
+    /// Set the controls. Controls equal to the ones in force do nothing, so it is cheap to call
+    /// every block.
+    fn set_params(&mut self, controls: &EchoControls) {
+        if *controls != self.controls {
+            self.controls = controls.clone();
+            self.update_targets();
+        }
+    }
+
+    fn tick(&mut self, input: Frame) -> Frame {
+        let wet = self.wet(input);
+        let input = input.map(sanitize);
+        [input[0] + wet[0], input[1] + wet[1]]
+    }
+
+    /// Silence, with everything recorded forgotten. The controls are kept. The buffer is not
+    /// touched, so this takes no longer for a long one.
+    fn reset(&mut self) {
+        self.write = 0;
+        self.written = 0;
+        self.update_targets();
+        self.feedback.snap();
+        self.mix.snap();
+        self.bloom.snap();
+        // The recording fades in, so that a signal already there does not start with a step.
+        self.send = Smoother::new(0.0, SMOOTH_MS, self.sample_rate_hz);
+        self.send
+            .set_target(f32::from(u8::from(self.controls.value(ON) >= 0.5)));
+        self.flutter.reset();
+        self.highpass = 0.0;
+        self.lowpass = [0.0; 2];
+        self.place = 0.0;
+        self.ending = None;
+        self.grain = self.next_grain();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FS: f32 = 48_000.0;
+
+    /// The defaults with real-unit `values` set.
+    fn controls(values: &[(usize, f32)]) -> EchoControls {
+        let mut c = EchoControls::default();
+        for &(i, v) in values {
+            c.positions[i] = ECHO_PARAMS[i].to_normalised(v);
+        }
+        c
+    }
+
+    fn wet(echo: &mut Echo<Vec<f32>>, x: &[f32]) -> Vec<Frame> {
+        x.iter().map(|v| echo.wet([*v; 2])).collect()
+    }
+
+    fn echo(c: &EchoControls) -> Echo<Vec<f32>> {
+        Echo::new(FS, vec![0.0; ECHO_BUFFER_SAMPLES], c)
+    }
+
+    fn sine(hz: f32, frames: usize) -> Vec<f32> {
+        (0..frames)
+            .map(|n| 0.5 * (TAU * ((hz * n as f32 / FS) % 1.0)).sin())
+            .collect()
+    }
+
+    /// Best normalised correlation of `y` with `x` over small shifts of `y` around `start`.
+    fn likeness(y: &[f32], start: usize, x: &[f32]) -> f32 {
+        let energy = |v: &[f32]| v.iter().map(|a| a * a).sum::<f32>();
+        (start - 60..start + 60)
+            .map(|s| {
+                let y = &y[s..s + x.len()];
+                let dot: f32 = y.iter().zip(x).map(|(a, b)| a * b).sum();
+                dot / (energy(y) * energy(x)).sqrt().max(1e-9)
+            })
+            .fold(-1.0, f32::max)
+    }
+
+    /// Amplitude of `y` at `hz`, under a Hann window.
+    fn level_at(y: &[f32], hz: f32) -> f32 {
+        let (mut re, mut im) = (0.0f64, 0.0f64);
+        for (n, v) in y.iter().enumerate() {
+            let phase = std::f64::consts::TAU * f64::from(hz) * n as f64 / f64::from(FS);
+            let turn = std::f64::consts::TAU * n as f64 / y.len() as f64;
+            let v = f64::from(*v) * (1.0 - turn.cos());
+            re += v * phase.cos();
+            im += v * phase.sin();
+        }
+        (2.0 * re.hypot(im) / y.len() as f64) as f32
+    }
+
+    #[test]
+    fn a_rising_and_growing_sweep_comes_back_reversed() {
+        // At 100 ms a grain starts every 80 ms, so the third starts at sample 7680 and is the only
+        // one to play this sweep.
+        let (from, len) = (4_000, 2_600);
+        let sweep: Vec<f32> = (0..len)
+            .map(|n| {
+                let t = n as f32 / FS;
+                0.4 * n as f32 / len as f32 * (TAU * (400.0 * t + 7_000.0 * t * t)).sin()
+            })
+            .collect();
+        let mut x = vec![0.0; 14_000];
+        x[from..from + len].copy_from_slice(&sweep);
+        let c = controls(&[(LENGTH, 100.0), (FEEDBACK, 0.0), (WIDTH, 0.0), (MIX, 1.0)]);
+        let y: Vec<f32> = wet(&mut echo(&c), &x).iter().map(|f| f[0]).collect();
+
+        let reversed: Vec<f32> = sweep.iter().rev().copied().collect();
+        let start = 2 * 7_680 - (from + len);
+        let backwards = likeness(&y, start, &reversed);
+        assert!(backwards > 0.95, "{backwards}");
+        let forwards = likeness(&y, start, &sweep);
+        assert!(forwards < 0.5, "{forwards}");
+        // And nothing but that. The high-pass rings on after the sweep, so that comes back first.
+        let elsewhere = y[..start - 1_000].iter().chain(&y[start + len + 100..]);
+        assert!(elsewhere.fold(0.0f32, |m, v| m.max(v.abs())) < 2e-3);
+    }
+
+    #[test]
+    fn long_echoes_bloom_into_octaves_and_short_ones_do_not() {
+        for (length, blooms) in [(100.0, false), (190.0, false), (1600.0, true)] {
+            let c = controls(&[(LENGTH, length), (FEEDBACK, 0.0), (MIX, 1.0), (WIDTH, 0.0)]);
+            let y: Vec<f32> = wet(&mut echo(&c), &sine(440.0, 6 * 48_000))
+                .iter()
+                .map(|f| f[0])
+                .collect();
+            // The middle of the first grain that starts after 3 s.
+            let period = ((length - FADE_MS) * FS / 1000.0) as usize;
+            let middle = (3 * 48_000 / period + 1) * period + period / 2;
+            let settled = &y[middle - 1_440..middle + 1_440];
+            let level = level_at(settled, 440.0);
+            assert!(level > 0.15, "{length} ms: {level}");
+            for hz in [220.0, 880.0] {
+                let level = level_at(settled, hz);
+                assert_eq!(level > 0.03, blooms, "{length} ms, {hz} Hz: {level}");
+                assert!(blooms || level < 0.003, "{length} ms, {hz} Hz: {level}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_echo_lands_somewhere_else_and_no_width_is_mono() {
+        let balance = |width: f32| -> Vec<f32> {
+            let c = controls(&[(LENGTH, 100.0), (FEEDBACK, 0.0), (WIDTH, width)]);
+            let y = wet(&mut echo(&c), &sine(440.0, 20 * 3_840));
+            // Between the crossfades. The first two grains are silent or partly so.
+            (2..20)
+                .map(|g| {
+                    let part = &y[g * 3_840 + 960..(g + 1) * 3_840];
+                    let rms = |ch: usize| part.iter().map(|f| f[ch] * f[ch]).sum::<f32>().sqrt();
+                    (rms(1) - rms(0)) / (rms(1) + rms(0))
+                })
+                .collect()
+        };
+        let wide = balance(1.0);
+        for pair in wide.windows(2) {
+            assert!((pair[0] - pair[1]).abs() > 0.3, "{wide:?}");
+        }
+        assert!(balance(0.0).iter().all(|b| *b == 0.0));
+    }
+
+    #[test]
+    fn a_buffer_too_short_for_a_grain_gives_the_input_alone() {
+        for len in [0, 1, 16, 1_000] {
+            let mut echo = Echo::new(FS, vec![f32::NAN; len], &EchoControls::default());
+            for v in sine(440.0, 5_000) {
+                assert_eq!(echo.tick([v, -v]), [sanitize(v), sanitize(-v)], "{len}");
+            }
+        }
+    }
+
+    /// Every read of a short buffer stays inside it (the index is checked), and what comes back is
+    /// the input within the shorter grain.
+    #[test]
+    fn a_short_buffer_or_a_high_rate_caps_the_length() {
+        for (rate, len) in [(FS, 6_000), (FS, 48_000), (192_000.0, ECHO_BUFFER_SAMPLES)] {
+            let c = controls(&[(LENGTH, 1600.0), (FEEDBACK, 0.95), (MIX, 1.0)]);
+            let mut echo = Echo::new(rate, vec![f32::NAN; len], &c);
+            assert!(3 * echo.length <= len && echo.length >= 2 * echo.fade);
+            let mut peak = 0.0f32;
+            for _ in 0..4 {
+                for v in sine(440.0, len) {
+                    let y = echo.wet([v; 2]);
+                    assert!(y.iter().all(|v| v.is_finite() && v.abs() <= 1.0));
+                    peak = peak.max(y[0].abs());
+                }
+            }
+            assert!(peak > 0.1, "{rate} Hz, {len} samples: {peak}");
+        }
+    }
+
+    #[test]
+    fn absurd_sample_rates_do_not_panic() {
+        for rate in [f32::MIN_POSITIVE, 1.0, 100.0, 1e12, f32::MAX, f32::NAN, 0.0] {
+            let mut echo = Echo::new(rate, vec![0.0; 4_096], &EchoControls::default());
+            for v in sine(440.0, 10_000) {
+                assert!(echo.tick([v; 2]).iter().all(|v| v.is_finite()), "{rate}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_saturation_is_odd_bounded_and_never_louder() {
+        for i in -5_000..=5_000 {
+            let x = i as f32 * 1e-3;
+            let y = saturate(x);
+            assert!(y.abs() <= 1.0 && y.abs() <= x.abs(), "{x} -> {y}");
+            assert_eq!(saturate(-x), -y);
+        }
+    }
+
+    #[test]
+    fn default_controls_are_the_table_defaults() {
+        let c = EchoControls::default();
+        for (i, spec) in ECHO_PARAMS.iter().enumerate() {
+            assert!((c.value(i) - spec.default).abs() < 1e-3 * spec.max);
+            let mut bad = c.clone();
+            bad.positions[i] = f32::NAN;
+            assert_eq!(bad.value(i), spec.default, "{}", spec.name);
+        }
+    }
+}

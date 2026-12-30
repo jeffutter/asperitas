@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use asperitas_dsp::asperitas::Controls;
+use asperitas_dsp::drone_echo::DroneEchoControls;
 use asperitas_dsp::pedal_drone::PedalDroneControls;
 use asperitas_dsp::resonator_controls::ResonatorControls;
 use asperitas_live::{ControlSlot, EffectKind, Engine, LoopSource, Source};
@@ -127,4 +128,37 @@ fn pedal_drone_render_does_not_allocate() {
     }
     assert_eq!(ALLOCS.with(|c| c.get()), before);
     assert!(pad_heard);
+}
+
+/// As the pedal drone, with the echo beside it changing length and switched off and on.
+#[test]
+fn drone_echo_render_does_not_allocate() {
+    let slot = Arc::new(ControlSlot::new(&DroneEchoControls::default()));
+    let mut clip = pitched(24_000);
+    clip.extend(vec![[0.0; 2]; 9_600]);
+    let mut looped = Engine::with_effect(
+        EffectKind::DroneEcho,
+        Source::Loop(LoopSource::new(clip.clone())),
+        slot.clone(),
+    );
+    let mut live = Engine::with_effect(EffectKind::DroneEcho, Source::External, slot.clone());
+    let mut out = vec![[0.0f32; 2]; 480];
+    let (mut echo_heard, mut pad_heard) = (false, false);
+
+    let before = ALLOCS.with(|c| c.get());
+    for (i, input) in clip.chunks(480).cycle().take(400).enumerate() {
+        let mut controls = DroneEchoControls::default();
+        // The echo alone, then the pad alone once the echoes are over, then both.
+        controls.positions[3] = f32::from(u8::from(i % 60 >= 30 && i >= 100));
+        controls.positions[10] = f32::from(u8::from(!(100..300).contains(&i)));
+        controls.positions[12] = (i % 7) as f32 / 10.0;
+        slot.write(&controls);
+        looped.render(&[], &mut out);
+        live.render(input, &mut out);
+        let sounds = out[0] != input[0];
+        echo_heard |= sounds && i < 100;
+        pad_heard |= sounds && (270..300).contains(&i);
+    }
+    assert_eq!(ALLOCS.with(|c| c.get()), before);
+    assert!(echo_heard && pad_heard);
 }

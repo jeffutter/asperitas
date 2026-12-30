@@ -33,6 +33,10 @@ The monophonic pitch estimator in `asperitas-dsp` (method, accuracy, latency, re
 
 The drone behind a pedal, which takes the root of what was just played, is in
 [docs/reference/pedal-drone.md](docs/reference/pedal-drone.md).
+
+The reverse echo with octaves in `asperitas-dsp`, and the drone with the echo beside it (controls, bound,
+buffer), are in [docs/reference/echo.md](docs/reference/echo.md).
+
 The chord root analyzer for strums the tracker rejects (method, accuracy report `asperitas-cli chord-corpus`, limits) is in
 [docs/reference/chord-root.md](docs/reference/chord-root.md).
 
