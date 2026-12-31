@@ -221,8 +221,17 @@ fn main() -> ExitCode {
     }
 }
 
+/// The most any time flag accepts (24 h). `Duration` alone takes values that overflow `Instant`
+/// arithmetic, or size a sweep schedule past what memory holds.
+const MAX_SECONDS: f64 = 86_400.0;
+
 fn seconds(name: &str, s: f64) -> Result<Duration, ControlError> {
-    Duration::try_from_secs_f64(s).map_err(|e| ControlError::Usage(format!("invalid {name}: {e}")))
+    let bad = |why: String| ControlError::Usage(format!("invalid {name}: {why}"));
+    let duration = Duration::try_from_secs_f64(s).map_err(|e| bad(e.to_string()))?;
+    if s > MAX_SECONDS {
+        return Err(bad(format!("{s:e} s is over the {MAX_SECONDS} s limit")));
+    }
+    Ok(duration)
 }
 
 fn candidates(explicit: &Option<PathBuf>) -> Result<Vec<PathBuf>, ControlError> {
@@ -365,6 +374,7 @@ fn go(command: Command) -> Result<Outcome, ControlError> {
             device,
             reenumerate_timeout,
         } => {
+            let reenumerate_timeout = seconds("--reenumerate-timeout", reenumerate_timeout)?;
             let link = Link::new(open(&pick(&device)?)?, REPLY_TIMEOUT);
             let explicit = device.device.clone();
             let r = restart(
@@ -377,7 +387,7 @@ fn go(command: Command) -> Result<Outcome, ControlError> {
                 |p| open(p).map_err(|e| std::io::Error::other(e.to_string())),
                 std::thread::sleep,
                 RestartOpts {
-                    reenumerate_timeout: seconds("--reenumerate-timeout", reenumerate_timeout)?,
+                    reenumerate_timeout,
                     poll: Duration::from_millis(100),
                 },
             )?;
@@ -584,5 +594,55 @@ mod tests {
             a.extend(extra);
             assert!(Cli::try_parse_from(a).is_err(), "{extra:?}");
         }
+    }
+
+    #[test]
+    fn every_time_flag_refuses_a_value_over_the_limit() {
+        // `--device /nonexistent` keeps a missing check off any real board: it fails as `NoDevice`.
+        const SESSION: &str = "session --device /nonexistent --out x --fx-f 1 --knob 0";
+        let cases = [
+            (
+                "--duration",
+                "capture --device /nonexistent --out x --duration 1e19".to_string(),
+            ),
+            (
+                "--duration",
+                "override --device /nonexistent --out x --knob 0 --value 0.5 --duration 1e19"
+                    .to_string(),
+            ),
+            (
+                "--reenumerate-timeout",
+                "restart --device /nonexistent --reenumerate-timeout 1e19".to_string(),
+            ),
+            (
+                "--duration",
+                format!("{SESSION} --max-seconds 30 sweep --from 0 --to 1 --duration 1e19"),
+            ),
+            (
+                "--start-after-arm",
+                format!(
+                    "{SESSION} --max-seconds 30 sweep --from 0 --to 1 --duration 1 \
+                     --start-after-arm 1e19"
+                ),
+            ),
+            (
+                "--max-seconds",
+                format!("{SESSION} --max-seconds 1e19 hold --level 0.5"),
+            ),
+            (
+                "--preset-save",
+                format!("{SESSION} --max-seconds 30 --preset-save 0@1e19 hold --level 0.5"),
+            ),
+        ];
+        for (flag, line) in cases {
+            let args = std::iter::once("asperitas-rig").chain(line.split_whitespace());
+            let result = go(Cli::try_parse_from(args).unwrap().command);
+            let Err(ControlError::Usage(message)) = result else {
+                panic!("{line}: not a usage error");
+            };
+            let want = format!("invalid {flag}: 1e19 s is over the 86400 s limit");
+            assert_eq!(message, want, "{line}");
+        }
+        assert!(seconds("--duration", MAX_SECONDS).is_ok());
     }
 }

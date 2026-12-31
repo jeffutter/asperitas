@@ -24,6 +24,10 @@ cargo run -p asperitas-rig -- capture --device /dev/cu.usbmodem1234 --duration 3
 
 A summary (the artifact header, up to the `--` line) is printed to stdout.
 
+Every seconds value on any subcommand (`--duration`, `--start-after-arm`, `--max-seconds`,
+`--preset-save SLOT@SECONDS`, `--reenumerate-timeout`) is limited to 86400 (24 h). A larger one
+is a usage error.
+
 ## Exit codes
 
 | Code | Meaning |
