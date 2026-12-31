@@ -14,7 +14,7 @@ use crossterm::event::{
 use crossterm::terminal::{self, Clear, ClearType};
 use crossterm::{queue, ExecutableCommand};
 use signal_hook::consts::{SIGINT, SIGTERM};
-use signal_hook::flag;
+use signal_hook::iterator::Signals;
 
 use asperitas_live::view::{handle_key, render_view, Action, PedalKey, ViewSurface};
 use asperitas_live::ControlSlot;
@@ -22,6 +22,10 @@ use asperitas_live::ControlSlot;
 /// How long one wait for a key or a signal lasts; it bounds how late `--seconds` or a stop signal
 /// can end the session.
 const POLL: Duration = Duration::from_millis(50);
+
+/// How long after the first stop signal further ones count as the same request. One request can
+/// arrive twice: GNU `timeout` signals its child and then the child's process group.
+const REPEAT: Duration = Duration::from_secs(1);
 
 /// Whether the terminal has been asked to report key releases, which [`restore`] must undo.
 static REPORTS_RELEASES: AtomicBool = AtomicBool::new(false);
@@ -104,16 +108,36 @@ fn draw(out: &mut impl Write, lines: &[String], redraw: bool) -> io::Result<()> 
 }
 
 /// Return a flag that SIGINT and SIGTERM set, so that [`wait`] ends the session and the caller's
-/// teardown runs. A second signal quits the process at once, without that teardown.
+/// teardown runs. A further signal at least [`REPEAT`] after the first quits the process at once,
+/// without that teardown; an earlier one is ignored.
 pub fn stop_on_signals() -> Result<Arc<AtomicBool>, String> {
+    let mut signals =
+        Signals::new([SIGINT, SIGTERM]).map_err(|e| format!("cannot handle stop signals: {e}"))?;
     let stop = Arc::new(AtomicBool::new(false));
-    for signal in [SIGINT, SIGTERM] {
-        // The shutdown goes first: it must see the flag as it was before this signal.
-        flag::register_conditional_shutdown(signal, 128 + signal, stop.clone())
-            .and_then(|_| flag::register(signal, stop.clone()))
-            .map_err(|e| format!("cannot handle signal {signal}: {e}"))?;
-    }
+    let flag = stop.clone();
+    // Its own thread, so that a second request still quits when the teardown hangs.
+    std::thread::spawn(move || {
+        let mut first = None;
+        for signal in signals.forever() {
+            let now = Instant::now();
+            match first {
+                None => {
+                    first = Some(now);
+                    flag.store(true, Ordering::Relaxed);
+                }
+                Some(first) if forces_quit(first, now) => {
+                    signal_hook::low_level::exit(128 + signal)
+                }
+                Some(_) => {}
+            }
+        }
+    });
     Ok(stop)
+}
+
+/// Whether a stop signal at `now` is a new request to quit, the first having come at `first`.
+fn forces_quit(first: Instant, now: Instant) -> bool {
+    now.duration_since(first) >= REPEAT
 }
 
 /// Sleep until `stop` is set or `deadline` passes.
@@ -250,11 +274,28 @@ mod tests {
         thread.join().unwrap();
     }
 
-    // The only test that may raise: registrations are process-wide, and a second signal quits.
     #[test]
-    fn a_signal_sets_the_flag() {
+    fn only_a_signal_a_second_after_the_first_forces_quit() {
+        let first = Instant::now();
+        assert!(!forces_quit(first, first));
+        assert!(!forces_quit(
+            first,
+            first + REPEAT - Duration::from_micros(1)
+        ));
+        assert!(forces_quit(first, first + REPEAT));
+        assert!(forces_quit(first, first + REPEAT * 5));
+    }
+
+    // The only test that may raise: registrations are process-wide, and a signal a second after
+    // another one quits.
+    #[test]
+    fn a_signal_sets_the_flag_and_an_immediate_repeat_does_not_quit() {
         let stop = stop_on_signals().unwrap();
         signal_hook::low_level::raise(SIGTERM).unwrap();
+        wait_for_stop(&stop, far());
         assert!(stop.load(Ordering::Relaxed));
+        signal_hook::low_level::raise(SIGTERM).unwrap();
+        // Long enough for the handler thread to act on it; quitting would end the test run.
+        std::thread::sleep(POLL * 4);
     }
 }

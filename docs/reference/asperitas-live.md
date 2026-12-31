@@ -130,9 +130,10 @@ handed to the device, not what the device played: it cannot show glitches from t
 audio path, which you hear on the live output.
 
 SIGINT and SIGTERM (`kill`, or ctrl-c when the knob view is off) stop the run as `--seconds` does: the
-recording is finalized and the exit status is that of a normal stop. A second such signal quits at
-once. That, SIGKILL or SIGHUP (closing the terminal window) can leave an unfinished file, whose
-header shows no data.
+recording is finalized and the exit status is that of a normal stop. Another such signal at least
+1 s after the first quits at once; an earlier one is ignored, because one request can arrive twice
+(GNU `timeout` signals the program and then its process group). That forced quit, SIGKILL or SIGHUP
+(closing the terminal window) can leave an unfinished file, whose header shows no data.
 
 A WAV holds at most 4 GiB, so the recording stops at about 3.1 hours. The file is closed there,
 the session keeps running, and the status line and the exit report say that the recording stopped.
