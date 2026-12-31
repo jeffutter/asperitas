@@ -55,18 +55,14 @@
 //! - The line must end cleanly at the source location, with no trailing NUL garbage. `L:C` is the
 //!   `panic!`'s own position — the column is where the `panic!` token starts — so read it off the
 //!   wire instead of asserting a number any edit to this file moves.
-//! - Expect `panictest:` twice, as in `PANIC: panictest: deliberate panic, …`. The handler prepends
-//!   the module path whenever the message contains no `::`, so the doubling is it working, not a
-//!   defect.
 //! - `seq` counts every record since boot, including ones nobody logged: `BOOT` takes `0`, the
 //!   drain task's own `USB connected` takes `1`, the ten countdown lines take `2`–`11`, so the
 //!   `PANIC:` line normally arrives as `0000000c`. A single `STATUS` record in that window shifts
 //!   it, so treat that as arithmetic rather than an expected constant.
 //! - Green → red is the LED half of the same signal, and is the only half that works with no host
 //!   attached.
-//! - Keep the message short: `PANIC_MSG_BUF` is 128 bytes and this one renders 105, so growing it
-//!   by more than 23 bytes truncates the body silently — a truncated panic still carries a valid
-//!   CRC and trips no counter, so nothing on the wire admits the loss.
+//! - A message too long for the panic buffer is shortened and the location is kept. Nothing on the
+//!   wire marks the cut: the record carries a valid CRC and trips no counter.
 
 #![no_std]
 #![no_main]

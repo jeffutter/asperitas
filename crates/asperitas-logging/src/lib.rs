@@ -161,6 +161,11 @@ pub mod inbound;
 #[cfg(any(feature = "log-usb", test))]
 mod spin_budget;
 
+// Same gate, same reason: the panic handler that calls it needs `boot-led`, so the formatter
+// lives apart from it to be testable on the host.
+#[cfg(any(feature = "log-usb", feature = "log-defmt", test))]
+mod panic_record;
+
 #[cfg(feature = "log-usb")]
 pub mod usb;
 

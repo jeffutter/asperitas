@@ -29,21 +29,8 @@
 
 use core::panic::PanicInfo;
 
-// Both feed [`format_panic_message`], which exists only when some transport can carry its output.
-// Ungated, a build with no transport at all warns about them.
 #[cfg(any(feature = "log-usb", feature = "log-defmt"))]
-use core::fmt::Write;
-
-#[cfg(any(feature = "log-usb", feature = "log-defmt"))]
-use asperitas_wire::body::BodyWriter;
-
-/// Size of the panic message buffer, in bytes.
-///
-/// A local on the panic stack, so it stays small on purpose: the alternative is a
-/// 228-byte `MAX_FRAME` array, and this handler runs on a stack that may already be
-/// nearly exhausted.
-#[cfg(any(feature = "log-usb", feature = "log-defmt"))]
-const PANIC_MSG_BUF: usize = 128;
+use crate::panic_record::{self, PANIC_MSG_BUF};
 
 /// Handle a panic — called by the binary crate's `#[panic_handler]`.
 ///
@@ -112,16 +99,9 @@ pub fn handle_panic(info: &PanicInfo) -> ! {
 #[cfg(any(feature = "log-usb", feature = "log-defmt"))]
 fn format_panic_message(info: &PanicInfo) -> ([u8; PANIC_MSG_BUF], usize) {
     let mut buf = [0u8; PANIC_MSG_BUF];
-
-    let mut w = BodyWriter::new(&mut buf);
-    let _ = core::write!(w, "PANIC: {}", info.message());
-    if let Some(loc) = info.location() {
-        let _ = core::write!(w, " at {}:{}:{}", loc.file(), loc.line(), loc.column());
-    }
-    // No trailing CRLF: this text becomes the *body* of a framed record, and the frame
-    // supplies the delimiter. A CR or LF inside a body would only be neutralised to `_`
-    // by the sanitiser, so the line break belongs to the framing and nowhere else.
-
-    let len = w.filled();
+    let location = info
+        .location()
+        .map(|loc| (loc.file(), loc.line(), loc.column()));
+    let len = panic_record::render(&info.message(), location, &mut buf);
     (buf, len)
 }
