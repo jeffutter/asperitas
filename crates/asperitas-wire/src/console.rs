@@ -64,7 +64,9 @@
 //! Pacing: at most once per second ([`StatusGate`]) and only when a counter actually moved,
 //! emitted from the drain loop only when the ring is empty. Debouncing is not politeness: during
 //! a full-ring condition the `STATUS` record competes for the very space that is missing, so an
-//! undebounced emitter starves the logs it is reporting on.
+//! undebounced emitter starves the logs it is reporting on. A moved counter is reported within one
+//! interval once the ring is empty, even if the device then goes quiet: the drain loop wakes itself
+//! for a report that pacing is holding back ([`StatusGate::wait_ms`]).
 //!
 //! CRC and `seq` detect damage, never absence. A gap is equally consistent with "bytes lost" and
 //! "board rebooted and restarted numbering at 0"; the second `BOOT` (or a `seq` regression)
@@ -1088,8 +1090,9 @@ const _: () = assert!(DUMPEND_WORST < crate::frame::MAX_BODY);
 ///
 /// Debouncing is not politeness. During a full-ring condition the `STATUS` record competes
 /// for the very space that is missing, so an undebounced emitter starves real logs of the
-/// bytes it is reporting on. Riding the drain task also means no timer and no second
-/// task — spawning one would force a change to every firmware call site.
+/// bytes it is reporting on. Riding the drain task also means no second task — spawning one
+/// would force a change to every firmware call site. The drain task needs a timer only while a
+/// report is owed and still paced, for the time [`StatusGate::wait_ms`] returns.
 #[derive(Default, Clone, Copy)]
 pub struct StatusGate {
     /// When we last *attempted* an emission, whether or not the record survived.
@@ -1116,22 +1119,29 @@ impl StatusGate {
     /// `now_ms` is `u32` milliseconds and wraps every ~49.7 days; the comparison is
     /// `wrapping_sub`, which stays correct across that wrap.
     pub fn due(&mut self, now_ms: u32, snap: &ConsoleCounters) -> bool {
-        let changed = match self.last_seen {
-            Some(prev) => prev != *snap,
-            // Nothing has been reported yet, so the current state is itself news.
-            None => true,
-        };
-        let paced = match self.last_attempt_ms {
-            Some(prev) => now_ms.wrapping_sub(prev) >= STATUS_MIN_INTERVAL_MS,
-            None => true,
-        };
-
-        if changed && paced {
+        if self.wait_ms(now_ms, snap) == Some(0) {
             self.last_attempt_ms = Some(now_ms);
             true
         } else {
             false
         }
+    }
+
+    /// How long until a `STATUS` record for `snap` is due: `None` when nothing changed and so
+    /// none is owed, `Some(0)` when [`Self::due`] would say yes now, otherwise the milliseconds
+    /// left of the pacing window.
+    ///
+    /// A caller about to park asks this so that a report held back by pacing still goes out when
+    /// no later record arrives to wake it.
+    pub fn wait_ms(&self, now_ms: u32, snap: &ConsoleCounters) -> Option<u32> {
+        // Before anything has been reported, the current state is itself news.
+        if self.last_seen.as_ref() == Some(snap) {
+            return None;
+        }
+        Some(match self.last_attempt_ms {
+            Some(prev) => STATUS_MIN_INTERVAL_MS.saturating_sub(now_ms.wrapping_sub(prev)),
+            None => 0,
+        })
     }
 
     /// Note that a `STATUS` record was built and handed to the commit path, recording the
@@ -1441,6 +1451,41 @@ mod tests {
         );
         // Past the wrap by 1000 ms of real time.
         assert!(gate.due(500, &b));
+    }
+
+    #[test]
+    fn gate_reports_the_remaining_wait_only_while_a_report_is_owed() {
+        let mut gate = StatusGate::new();
+        let a = counters(1, 0, 0, 0, 0, 1);
+        assert_eq!(gate.wait_ms(0, &a), Some(0), "never attempted");
+        assert!(gate.due(10, &a));
+        gate.mark_sent(&a);
+        assert_eq!(gate.wait_ms(10, &a), None, "a quiet board arms nothing");
+        assert_eq!(gate.wait_ms(5_000, &a), None);
+
+        let b = counters(1, 1, 0, 0, 0, 2);
+        assert_eq!(gate.wait_ms(410, &b), Some(600));
+        assert!(!gate.due(1_009, &b));
+        assert_eq!(
+            gate.wait_ms(1_500, &b),
+            Some(0),
+            "overdue does not underflow"
+        );
+        assert!(gate.due(1_010, &b), "due exactly when the wait ends");
+        gate.mark_sent(&b);
+        assert_eq!(gate.wait_ms(1_010, &b), None);
+    }
+
+    #[test]
+    fn gate_wait_survives_the_clock_wrapping_at_2_pow_32_ms() {
+        let mut gate = StatusGate::new();
+        let a = counters(1, 0, 0, 0, 0, 1);
+        assert!(gate.due(u32::MAX - 500, &a));
+        gate.mark_sent(&a);
+
+        let b = counters(2, 0, 0, 0, 0, 2);
+        assert_eq!(gate.wait_ms(399, &b), Some(100));
+        assert!(gate.due(499, &b));
     }
 
     // -- measurement-rig verbs ---------------------------------------------------------

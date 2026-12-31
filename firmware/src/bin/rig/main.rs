@@ -118,19 +118,19 @@ pub(crate) fn emit_console(_body: &[u8]) {}
 /// critical section on the highest-rate path in the firmware, where the whole point of the
 /// interrupt executor is to avoid one.
 ///
-/// ### Timer-slot budget: 6 named users of 8 slots, and none of them here
+/// ### Timer-slot budget: 7 named users of 8 slots, and none of them here
 ///
 /// `generic-queue-8` is fixed by daisy-embassy's own `embassy-time` dependency; adding a
 /// `generic-queue-N` here would collide on `const QUEUE_SIZE` and fail to compile, so eight is
 /// the whole budget. Its users: boot 1 (DWT calibration, the codec's 2 ms startup delay,
 /// `slow-boot`'s linger), `CAPSTAT` reporting ticker 1, LED blink 1, capture timeline 1 (arm delay,
 /// window deadline, early-stop poll), dump retry 1, excerpt install 1 (the flash driver's
-/// `with_timeout` on every erase and page program), USB drain 0 - deliberately zero, see `usb.rs`'s
-/// parking drain. Six, as a ceiling. In practice fewer are held at once: slots are keyed by
-/// *waker*, every one of those six runs inside `main`'s task (boot before the select, the rest
-/// joined inside it), and so they collapse onto that task's single slot. Overflow does not panic:
+/// `with_timeout` on every erase and page program), USB drain 1 (`STATUS` pacing, armed only while
+/// a report is owed, see `usb.rs`'s parking drain). Seven, as a ceiling. In practice fewer are held
+/// at once: slots are keyed by *waker*, every one of those seven runs
+/// inside `main`'s task (boot before the select, the rest joined inside it), and so they collapse onto that task's single slot. Overflow does not panic:
 /// `queue_generic.rs` evicts the furthest-out timer and wakes it early, so a blown budget shows up
-/// as a mistimed `CAPSTAT` rather than an error. Count a new timer against the six above, and a
+/// as a mistimed `CAPSTAT` rather than an error. Count a new timer against the seven above, and a
 /// new *task* with a timer against the eight. The `display` feature adds two such tasks, the display
 /// (its retry delay) and its load's ticker, so that build holds three slots. The two tasks of the
 /// `drone` feature wait on channels only and take none.

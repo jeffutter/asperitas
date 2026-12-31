@@ -30,13 +30,14 @@ use core::future::Future;
 use core::sync::atomic::{AtomicPtr, Ordering};
 use core::task::{Context, Waker};
 
+use embassy_futures::select::{select, Either};
 use embassy_stm32::{
     self as hal,
     usb::{Config as UsbConfig, Driver},
 };
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::{Channel, Receiver};
-use embassy_time::Instant;
+use embassy_time::{Instant, Timer};
 use embassy_usb::class::cdc_acm::{self, CdcAcmClass, State};
 use static_cell::StaticCell;
 
@@ -284,9 +285,21 @@ impl UsbConsole {
                             }
 
                             // Park until a byte exists instead of `yield_now()`-spinning, which
-                            // was stealing executor slots from the audio loop. Consumes bytes
-                            // only in the poll that returns Ready, so this cannot eat a record.
-                            crate::LOG_PIPE.read(&mut buf).await
+                            // was stealing executor slots from the audio loop. A timer joins the
+                            // wait only while a STATUS report is held back by pacing, so those
+                            // counts go out even if nothing is logged again and an idle board arms
+                            // no timer. The read consumes bytes only in the poll that returns
+                            // Ready, so losing to the timer cannot eat a record.
+                            let read = crate::LOG_PIPE.read(&mut buf);
+                            match status_gate.wait_ms(now, &snap) {
+                                None => read.await,
+                                Some(ms) => {
+                                    match select(read, Timer::after_millis(ms.into())).await {
+                                        Either::First(n) => n,
+                                        Either::Second(()) => continue,
+                                    }
+                                }
+                            }
                         }
                     };
 
