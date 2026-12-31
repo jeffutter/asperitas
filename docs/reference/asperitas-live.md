@@ -20,7 +20,7 @@ cargo run -p asperitas-live --release -- --line-in --params cutoff_hz=800 gain_d
 | `--params k=v ...` | Starting knob values in real units, the same syntax and translation as `asperitas-cli process` for the selected effect (`cutoff_hz`, `gain_db` for `asperitas`; the keys below for `resonator`, `pedal-drone` and `drone-echo`). The knob view moves them afterwards. A key of the other effect is an error naming the key and the effect. |
 | `--buffer <frames>` | Host buffer size, default 128; `0` takes the device default. Clamped to the device's range. |
 | `--record <wav>` | Also write what is sent to the output device, after the clamp, to a 48 kHz stereo 32-bit float WAV (overwritten). Works with `--input` and `--line-in`. |
-| `--seconds <n>` | Stop after `n` seconds. Without it the stream runs until esc (knob view) or Enter (no terminal). |
+| `--seconds <n>` | Stop after `n` seconds. Without it the stream runs until esc (knob view) or Enter (no terminal). SIGINT and SIGTERM stop it too (see [Recording](#recording)). |
 
 ## Resonator
 
@@ -128,6 +128,11 @@ file has gaps. With line-in, the silence sent while waiting for input (at the st
 underrun) is recorded too, so the file's length follows the output stream. The file is what was
 handed to the device, not what the device played: it cannot show glitches from the host buffer or the
 audio path, which you hear on the live output.
+
+SIGINT and SIGTERM (`kill`, or ctrl-c when the knob view is off) stop the run as `--seconds` does: the
+recording is finalized and the exit status is that of a normal stop. A second such signal quits at
+once. That, SIGKILL or SIGHUP (closing the terminal window) can leave an unfinished file, whose
+header shows no data.
 
 A WAV holds at most 4 GiB, so the recording stops at about 3.1 hours. The file is closed there,
 the session keeps running, and the status line and the exit report say that the recording stopped.

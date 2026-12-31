@@ -3,6 +3,7 @@
 
 use std::io::{self, IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossterm::cursor::{Hide, MoveToColumn, MoveUp, Show};
@@ -12,11 +13,14 @@ use crossterm::event::{
 };
 use crossterm::terminal::{self, Clear, ClearType};
 use crossterm::{queue, ExecutableCommand};
+use signal_hook::consts::{SIGINT, SIGTERM};
+use signal_hook::flag;
 
 use asperitas_live::view::{handle_key, render_view, Action, PedalKey, ViewSurface};
 use asperitas_live::ControlSlot;
 
-/// How long one wait for a key lasts; it bounds how late `--seconds` can end the session.
+/// How long one wait for a key or a signal lasts; it bounds how late `--seconds` or a stop signal
+/// can end the session.
 const POLL: Duration = Duration::from_millis(50);
 
 /// Whether the terminal has been asked to report key releases, which [`restore`] must undo.
@@ -91,15 +95,55 @@ fn draw(out: &mut impl Write, lines: &[String], redraw: bool) -> io::Result<()> 
     out.flush()
 }
 
-/// Block until the session ends. On a terminal that is esc, ctrl-c or `seconds`, while key
-/// presses write knob positions into `slot`; otherwise the knobs stay fixed and the session
-/// ends after `seconds` or on Enter; `error` reports the message for the view's status line; with stdin closed and no `seconds` it runs until killed.
+/// Return a flag that SIGINT and SIGTERM set, so that [`wait`] ends the session and the caller's
+/// teardown runs. A second signal quits the process at once, without that teardown.
+pub fn stop_on_signals() -> Result<Arc<AtomicBool>, String> {
+    let stop = Arc::new(AtomicBool::new(false));
+    for signal in [SIGINT, SIGTERM] {
+        // The shutdown goes first: it must see the flag as it was before this signal.
+        flag::register_conditional_shutdown(signal, 128 + signal, stop.clone())
+            .and_then(|_| flag::register(signal, stop.clone()))
+            .map_err(|e| format!("cannot handle signal {signal}: {e}"))?;
+    }
+    Ok(stop)
+}
+
+/// Sleep until `stop` is set or `deadline` passes.
+fn wait_for_stop(stop: &AtomicBool, deadline: Option<Instant>) {
+    while !stop.load(Ordering::Relaxed) {
+        let left = deadline.map_or(POLL, |d| d.saturating_duration_since(Instant::now()));
+        if left.is_zero() {
+            break;
+        }
+        std::thread::sleep(left.min(POLL));
+    }
+}
+
+/// Set `stop` when Enter is pressed or stdin fails. The read has its own thread because a signal
+/// does not interrupt it.
+fn stop_on_enter(stop: Arc<AtomicBool>) {
+    println!("press Enter to stop");
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        if matches!(io::stdin().read_line(&mut line), Ok(0)) {
+            println!("stdin closed: running until killed");
+        } else {
+            stop.store(true, Ordering::Relaxed);
+        }
+    });
+}
+
+/// Block until the session ends. It ends when `stop` is set or after `seconds`. On a terminal
+/// esc and ctrl-c end it too, while key presses write knob positions into `slot`; otherwise the
+/// knobs stay fixed, and without `seconds` Enter ends it (with stdin closed, only `stop` does).
+/// `error` reports the message for the view's status line.
 pub fn wait<C: ViewSurface>(
     slot: &ControlSlot,
     error: &dyn Fn() -> Option<String>,
     initial: &C,
     source: &str,
     seconds: Option<f64>,
+    stop: &Arc<AtomicBool>,
 ) -> Result<(), String> {
     let deadline = match seconds {
         Some(s) => Some(
@@ -112,19 +156,10 @@ pub fn wait<C: ViewSurface>(
     };
     if !(io::stdout().is_terminal() && io::stdin().is_terminal()) {
         println!("stdout is not a terminal: knob view disabled, knobs fixed");
-        match deadline {
-            Some(d) => std::thread::sleep(d.saturating_duration_since(Instant::now())),
-            None => {
-                println!("press Enter to stop");
-                let mut line = String::new();
-                if matches!(io::stdin().read_line(&mut line), Ok(0)) {
-                    println!("stdin closed: running until killed");
-                    loop {
-                        std::thread::park();
-                    }
-                }
-            }
+        if deadline.is_none() {
+            stop_on_enter(stop.clone());
         }
+        wait_for_stop(stop, deadline);
         return Ok(());
     }
 
@@ -145,7 +180,7 @@ pub fn wait<C: ViewSurface>(
     )
     .map_err(|e| e.to_string())?;
     loop {
-        if deadline.is_some_and(|d| Instant::now() >= d) {
+        if stop.load(Ordering::Relaxed) || deadline.is_some_and(|d| Instant::now() >= d) {
             return Ok(());
         }
         let mut redraw = false;
@@ -175,5 +210,41 @@ pub fn wait<C: ViewSurface>(
             )
             .map_err(|e| e.to_string())?;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn far() -> Option<Instant> {
+        Some(Instant::now() + Duration::from_secs(3600))
+    }
+
+    #[test]
+    fn a_set_flag_ends_the_wait() {
+        wait_for_stop(&AtomicBool::new(true), far());
+        wait_for_stop(&AtomicBool::new(true), None);
+    }
+
+    #[test]
+    fn setting_the_flag_from_another_thread_ends_the_wait() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let setter = stop.clone();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(POLL);
+            setter.store(true, Ordering::Relaxed);
+        });
+        wait_for_stop(&stop, far());
+        assert!(stop.load(Ordering::Relaxed));
+        thread.join().unwrap();
+    }
+
+    // The only test that may raise: registrations are process-wide, and a second signal quits.
+    #[test]
+    fn a_signal_sets_the_flag() {
+        let stop = stop_on_signals().unwrap();
+        signal_hook::low_level::raise(SIGTERM).unwrap();
+        assert!(stop.load(Ordering::Relaxed));
     }
 }

@@ -83,7 +83,7 @@ struct Args {
     record: Option<PathBuf>,
 
     /// Stop after this many seconds. Without it the stream runs until esc (knob view) or Enter
-    /// (when stdout is not a terminal) is pressed; if stdin is closed the stream runs until killed.
+    /// (when stdout is not a terminal) is pressed; SIGINT and SIGTERM stop it too.
     #[arg(long, value_name = "SECONDS", value_parser = parse_seconds)]
     seconds: Option<f64>,
 }
@@ -119,13 +119,15 @@ fn run_with<C: ViewSurface>(args: &Args, controls: C) -> Result<(), String> {
         None => "line-in".to_string(),
     };
     let seconds = args.seconds;
+    // Before the streams and the recorder exist, so that a signal during setup still finalizes.
+    let stop = terminal::stop_on_signals()?;
     backend::run(
         clip,
         args.effect.into(),
         Arc::new(ControlSlot::new(&controls)),
         args.buffer,
         args.record.as_deref(),
-        |slot, error| terminal::wait(slot, error, &controls, &source, seconds),
+        |slot, error| terminal::wait(slot, error, &controls, &source, seconds, &stop),
     )
 }
 
