@@ -1,8 +1,8 @@
 //! Load a rig capture from the framed console stream as mono 16-bit samples.
 //!
 //! Reassembly and its strictness live in [`asperitas_host::capture`]: a bad frame, a discarded
-//! byte, a refused or abandoned block, or a malformed dump record is an error. A short sample
-//! vector that looks fine is the failure that exists to prevent.
+//! byte, a refused or abandoned block, a malformed dump record, or a dump that is not whole is an
+//! error. A short sample vector that looks fine is the failure that exists to prevent.
 
 use std::fmt;
 use std::io::Read;

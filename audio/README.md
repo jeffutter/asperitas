@@ -171,7 +171,8 @@ captures/ASP-x/<name>.txt.zst                   text output of other bench tools
 
 The console capture is the artifact, not the PCM: it carries the device's own `CAPSTAT`,
 `DUMPEND` and gate lines beside the audio, and the PCM is re-derived from it, refusing any block
-it cannot prove:
+it cannot prove and any dump that is not whole (no matching `DUMPEND`, a gap in block ids, or a
+ring overrun):
 
 ```sh
 zstd -dc captures/ASP-x/<name>.console.zst \

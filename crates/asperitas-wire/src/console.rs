@@ -679,7 +679,7 @@ pub fn riggen_body(describe: &[u8], out: &mut [u8; BODY_WINDOW]) -> usize {
 /// appears on the wire once* puts it elsewhere: `sent` and `bytes_dropped` belong to `STATUS`
 /// (which also carries `seq_next`, so an interval is still bracketable), and `free` is
 /// derivable from [`crate::capture::RING_BLOCKS`] plus two fields already here.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CaptureStatus {
     /// Blocks handed to the ring since boot.
     pub delivered: u32,
@@ -726,6 +726,30 @@ wire_verb! {
         audio_exit: Dec = st.audio_exit,
         dumped: Dec = st.dumped,
         dropped_full: Dec = st.dropped_full,
+    }
+}
+
+impl CaptureStatus {
+    /// Parse a body rendered by [`capstat_body`]: protocol 1, every field, in order. `None` for
+    /// anything else.
+    pub fn parse(body: &[u8]) -> Option<CaptureStatus> {
+        let text = core::str::from_utf8(body).ok()?;
+        let mut tokens = text.strip_prefix("CAPSTAT proto=1 ")?.split(' ');
+        let mut field = |name: &str| -> Option<u32> {
+            let (key, value) = tokens.next()?.split_once('=')?;
+            (key == name).then_some(value)?.parse().ok()
+        };
+        let parsed = CaptureStatus {
+            delivered: field("delivered")?,
+            expected: field("expected")?,
+            overrun: field("overrun")?,
+            max_block_us: field("max_block_us")?,
+            worst_gap_us: field("worst_gap_us")?,
+            audio_exit: field("audio_exit")?,
+            dumped: field("dumped")?,
+            dropped_full: field("dropped_full")?,
+        };
+        tokens.next().is_none().then_some(parsed)
     }
 }
 
@@ -907,7 +931,7 @@ wire_verb! {
 /// in the repeating `CAPSTAT`: they describe the transfer this record closes, not the device's
 /// life so far. `sent`/`bytes_dropped` are the console's cumulative ledger, restated here for
 /// the interval the dump spans.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DumpSummary {
     /// Blocks transferred in this dump.
     pub blocks: u32,
@@ -941,6 +965,31 @@ wire_verb! {
         sent: Dec = d.sent,
         dropped_full: Dec = d.dropped_full,
         bytes_dropped: Dec = d.bytes_dropped,
+    }
+}
+
+impl DumpSummary {
+    /// Parse a body rendered by [`dumpend_body`]: protocol 1, every field, in order. `None` for
+    /// anything else.
+    pub fn parse(body: &[u8]) -> Option<DumpSummary> {
+        let text = core::str::from_utf8(body).ok()?;
+        let mut tokens = text.strip_prefix("DUMPEND proto=1 ")?.split(' ');
+        let mut field = |name: &str| -> Option<u32> {
+            let (key, value) = tokens.next()?.split_once('=')?;
+            (key == name).then_some(value)?.parse().ok()
+        };
+        let parsed = DumpSummary {
+            blocks: field("blocks")?,
+            chunks: field("chunks")?,
+            bytes: field("bytes")?,
+            elapsed_ms: field("elapsed_ms")?,
+            refused: field("refused")?,
+            stall_ms: field("stall_ms")?,
+            sent: field("sent")?,
+            dropped_full: field("dropped_full")?,
+            bytes_dropped: field("bytes_dropped")?,
+        };
+        tokens.next().is_none().then_some(parsed)
     }
 }
 
@@ -1825,6 +1874,24 @@ mod tests {
             core::str::from_utf8(&out[..n]).unwrap(),
             "DUMPEND proto=1 blocks=879 chunks=224145 bytes=28800000 elapsed_ms=311402 refused=17 stall_ms=940 sent=4118 dropped_full=3 bytes_dropped=12288"
         );
+    }
+
+    #[test]
+    fn capstat_and_dumpend_round_trip_and_nothing_else_parses() {
+        let mut out = [0u8; BODY_WINDOW];
+        let status = saturated_capture_status();
+        let n = capstat_body(&status, &mut out);
+        assert_eq!(CaptureStatus::parse(&out[..n]), Some(status));
+        assert_eq!(CaptureStatus::parse(&out[..n - 12]), None);
+        let extra = [&out[..n], b" x=1"].concat();
+        assert_eq!(CaptureStatus::parse(&extra), None);
+
+        let summary = saturated_dump_summary();
+        let n = dumpend_body(&summary, &mut out);
+        assert_eq!(DumpSummary::parse(&out[..n]), Some(summary));
+        assert_eq!(DumpSummary::parse(&out[..n - 16]), None);
+        let extra = [&out[..n], b" x=1"].concat();
+        assert_eq!(DumpSummary::parse(&extra), None);
     }
 
     #[test]

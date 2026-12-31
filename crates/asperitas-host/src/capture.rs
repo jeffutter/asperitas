@@ -1,8 +1,8 @@
-//! Load a recorded console capture and prove every dump block in it complete.
+//! Load a recorded console capture and prove the dump in it complete.
 //!
 //! A bad frame, a discarded byte after the first valid frame, a refused or abandoned block, or a
-//! malformed dump record is an error. A short sample vector that looks fine is the failure this
-//! exists to prevent.
+//! malformed dump record is an error, and so is breaking any whole-capture rule of
+//! [`Completeness`]. A short sample vector that looks fine is the failure this exists to prevent.
 //!
 //! Bytes discarded before the first valid frame are the exception. A bootloaded rig is already
 //! streaming when the host attaches, so the capture always opens on the tail of a record cut by
@@ -18,6 +18,7 @@ use asperitas_wire::dump::{CHUNK_RAW, MAX_CHUNKS_PER_BLOCK};
 use asperitas_wire::frame::Decoder;
 
 use crate::assemble::{Action, BlockAssembler};
+use crate::completeness::Completeness;
 use crate::stream::pump;
 
 /// Staging room for one maximum-size block, from the grammar.
@@ -80,12 +81,15 @@ pub fn load_console<R: Read>(input: R) -> Result<ProvedPcm, LoadError> {
     let mut pcm: Vec<u8> = Vec::new();
     let mut blocks = 0usize;
     let mut problems: Vec<String> = Vec::new();
+    let mut completeness = Completeness::default();
 
     pump(input, &mut decoder, |record| {
+        completeness.record(record.body);
         let actions = assembler.accept(record.body);
         for action in actions.as_slice() {
             match *action {
-                Action::Complete { bytes, .. } => {
+                Action::Complete { block, bytes } => {
+                    completeness.block(block);
                     let p = assembler.pcm();
                     debug_assert_eq!(p.len(), bytes);
                     pcm.extend_from_slice(p);
@@ -118,6 +122,14 @@ pub fn load_console<R: Read>(input: R) -> Result<ProvedPcm, LoadError> {
             stats.bad_frames
         ));
     }
+    // Damage is reported ahead of an empty capture, and an empty capture ahead of the
+    // completeness rules it would also break.
+    if problems.is_empty() {
+        if blocks == 0 {
+            return Err(LoadError::Empty);
+        }
+        problems = completeness.finish();
+    }
     if !problems.is_empty() {
         let shown = problems
             .iter()
@@ -130,9 +142,6 @@ pub fn load_console<R: Read>(input: R) -> Result<ProvedPcm, LoadError> {
             problems.len(),
             blocks
         )));
-    }
-    if blocks == 0 {
-        return Err(LoadError::Empty);
     }
     Ok(ProvedPcm {
         pcm,

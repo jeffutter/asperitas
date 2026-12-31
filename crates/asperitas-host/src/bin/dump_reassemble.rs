@@ -26,9 +26,10 @@
 //!   would corrupt whatever terminal it landed in. Raw samples go to `--out <file>`, and the manifest
 //!   — what was assembled, what was refused, and the numbers behind both — goes to stderr with the
 //!   `dump_reassemble: ` prefix, so it interleaves safely with any redirection.
-//! - **The exit code is a verdict.** `0` means every block this capture claimed, it proved. `1`
-//!   means some block was incomplete, conflicted, short, or checksum-wrong, or a frame failed its own
-//!   CRC. `2` means the input could not be read at all, which is not a clean capture — it is an
+//! - **The exit code is a verdict.** `0` means the capture holds the whole dump and proved it. `1`
+//!   means some block was incomplete, conflicted, short, or checksum-wrong, a frame failed its own
+//!   CRC, or a whole-capture rule of
+//!   [`Completeness`](asperitas_host::completeness::Completeness) broke. `2` means the input could not be read at all, which is not a clean capture — it is an
 //!   unexamined one. A rig that gates on this tool needs a code that means *no*, so reporting-only
 //!   semantics would make every scripted measurement vacuously green.
 //!
@@ -44,6 +45,7 @@ use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::process::exit;
 
 use asperitas_host::assemble::{Abandoned, Action, BlockAssembler, Failure, Finish, Tally};
+use asperitas_host::completeness::Completeness;
 use asperitas_host::stream::pump;
 use asperitas_wire::console::StatusRecord;
 use asperitas_wire::dump::{
@@ -178,6 +180,8 @@ struct Summary {
     blocks: Vec<BlockRow>,
     refused: Vec<(u32, Failure)>,
     abandoned: Vec<Abandoned>,
+    /// Broken whole-capture rules, from [`Completeness`].
+    incomplete: Vec<String>,
     /// Set when the input itself could not be read to the end: this describes the tool's failure to
     /// look at all the capture, kept apart from every counter that describes the capture.
     unread: bool,
@@ -200,6 +204,7 @@ impl Summary {
             || self.tally.malformed_records > 0
             || self.tally.late_records > 0
             || self.stats.bad_frames > 0
+            || !self.incomplete.is_empty()
     }
 }
 
@@ -296,6 +301,7 @@ fn consume(input: &mut dyn Read, sink: &mut WriteOrDiscard<'_>) -> Summary {
         blocks: got.blocks,
         refused: got.refused,
         abandoned: got.abandoned,
+        incomplete: got.completeness.finish(),
         unread,
     }
 }
@@ -308,6 +314,7 @@ struct Assembled {
     abandoned: Vec<Abandoned>,
     /// Where the next completed block's samples begin in the output.
     pcm_offset: u64,
+    completeness: Completeness,
 }
 
 /// Hand one record to the assembler, charging its wire cost and writing out any block it just
@@ -319,6 +326,7 @@ fn handle(
     got: &mut Assembled,
 ) {
     {
+        got.completeness.record(record.body);
         let actions = assembler.accept(record.body);
         // The body borrow ends with the record, so the assembler's PCM slice and the next record never
         // coexist: copy out whatever a completion promises before asking for anything else.
@@ -328,6 +336,7 @@ fn handle(
                     let pcm = assembler.pcm();
                     debug_assert_eq!(pcm.len(), bytes);
                     sink.write(pcm);
+                    got.completeness.block(block);
                     got.blocks.push(BlockRow {
                         block,
                         bytes,
@@ -402,6 +411,10 @@ fn report(summary: &Summary, out_path: Option<&str>) {
         );
     }
 
+    for problem in &summary.incomplete {
+        eprintln!("dump_reassemble: incomplete: {problem}");
+    }
+
     let accounted =
         summary.stats.framed_bytes + summary.stats.discarded_bytes + summary.buffered as u64;
     eprintln!(
@@ -434,7 +447,8 @@ fn report(summary: &Summary, out_path: Option<&str>) {
     );
     eprintln!(
         "dump_reassemble: note: a block is complete only when every chunk it promised arrived and the \
-         block checksum matches the assembled bytes. A CRC verifies integrity, never absence."
+         block checksum matches the assembled bytes. A CRC verifies integrity, never absence; only \
+         DUMPEND's block count says how many blocks there were."
     );
 }
 
@@ -472,7 +486,9 @@ fn fail_with(code: i32, message: &str) -> ! {
 /// in [`main`], whose predicate is exactly the one these checks assert.
 mod selftest {
     use super::*;
-    use asperitas_wire::frame::crc16_ccitt;
+    use asperitas_wire::capture::RING_BLOCKS;
+    use asperitas_wire::console::{self, CaptureStatus, DumpSummary, BODY_WINDOW};
+    use asperitas_wire::frame::{self, crc16_ccitt};
 
     /// Chunks per generated block: two at full width plus a short tail, which exercises the
     /// padded-final-chunk path and the length arithmetic in one shape.
@@ -515,7 +531,7 @@ mod selftest {
     type Check = fn(summary: &Summary, produced: &[u8], expected: &[u8]) -> Result<(), String>;
 
     pub(super) fn run() -> i32 {
-        let cases: [(&str, Vec<u8>, Check); 11] = [
+        let cases: [(&str, Vec<u8>, Check); 16] = [
             ("clean", clean_stream(), expect_clean),
             (
                 "record-deleted",
@@ -559,10 +575,36 @@ mod selftest {
                 cut_after_close_stream(),
                 expect_cut_after_close,
             ),
+            ("dumpend-missing", flatten(blocks(None)), expect_incomplete),
+            (
+                "whole-block-absent",
+                absent_block_stream(),
+                expect_incomplete,
+            ),
+            (
+                "dumpend-count-wrong",
+                with_dumpend(flatten(blocks(None)), BLOCKS as u32 + 1),
+                expect_incomplete,
+            ),
+            ("empty-stream", Vec::new(), expect_incomplete),
+            (
+                "overrun-on-a-short-dump",
+                [capstat_record(1), clean_stream()].concat(),
+                expect_incomplete,
+            ),
         ];
         let expected = clean_pcm();
 
         let mut failures = 0usize;
+        // A ring-sized dump is too large to generate, so this exception is asked of the rule
+        // itself.
+        match ring_fill_overrun_is_accepted() {
+            Ok(()) => eprintln!("dump_reassemble: selftest ring-fill-overrun ok"),
+            Err(reason) => {
+                eprintln!("dump_reassemble: selftest ring-fill-overrun FAILED: {reason}");
+                failures += 1;
+            }
+        }
         for (name, stream, check) in &cases {
             let mut input: &[u8] = stream;
             let mut produced = Vec::new();
@@ -580,12 +622,15 @@ mod selftest {
         }
 
         if failures == 0 {
-            eprintln!("dump_reassemble: selftest passed ({} cases)", cases.len());
+            eprintln!(
+                "dump_reassemble: selftest passed ({} cases)",
+                cases.len() + 1
+            );
             0
         } else {
             eprintln!(
                 "dump_reassemble: selftest FAILED ({failures} of {} cases)",
-                cases.len()
+                cases.len() + 1
             );
             1
         }
@@ -725,9 +770,100 @@ mod selftest {
         stream
     }
 
-    /// The reference stream: every block sent as a healthy device sends it.
+    /// Wire bytes of one console record carrying `body`.
+    fn console_record(body: &[u8]) -> Vec<u8> {
+        let mut frame_buf = [0u8; MAX_FRAME];
+        let encoded = frame::encode(Level::Info, 0, 0, body, &mut frame_buf);
+        frame_buf[..encoded.len].to_vec()
+    }
+
+    fn dumpend(blocks: u32) -> Vec<u8> {
+        let mut body = [0u8; BODY_WINDOW];
+        let n = console::dumpend_body(
+            &DumpSummary {
+                blocks,
+                chunks: 0,
+                bytes: 0,
+                elapsed_ms: 0,
+                refused: 0,
+                stall_ms: 0,
+                sent: 0,
+                dropped_full: 0,
+                bytes_dropped: 0,
+            },
+            &mut body,
+        );
+        body[..n].to_vec()
+    }
+
+    fn with_dumpend(mut stream: Vec<u8>, blocks: u32) -> Vec<u8> {
+        stream.extend_from_slice(&console_record(&dumpend(blocks)));
+        stream
+    }
+
+    fn capstat_body(overrun: u32) -> Vec<u8> {
+        let mut body = [0u8; BODY_WINDOW];
+        let n = console::capstat_body(
+            &CaptureStatus {
+                delivered: 0,
+                expected: 0,
+                overrun,
+                max_block_us: 0,
+                worst_gap_us: 0,
+                audio_exit: 0,
+                dumped: 0,
+                dropped_full: 0,
+            },
+            &mut body,
+        );
+        body[..n].to_vec()
+    }
+
+    fn capstat_record(overrun: u32) -> Vec<u8> {
+        console_record(&capstat_body(overrun))
+    }
+
+    /// The reference stream: every block and the `DUMPEND`, as a healthy device sends them.
     fn clean_stream() -> Vec<u8> {
-        flatten(blocks(None))
+        with_dumpend(flatten(blocks(None)), BLOCKS as u32)
+    }
+
+    /// The middle block gone without a trace, while `DUMPEND` still counts it.
+    fn absent_block_stream() -> Vec<u8> {
+        let mut built = blocks(None);
+        built.remove(MIDDLE_BLOCK as usize);
+        with_dumpend(flatten(built), BLOCKS as u32)
+    }
+
+    fn ring_fill_overrun_is_accepted() -> Result<(), String> {
+        let mut completeness = Completeness::default();
+        completeness.record(&capstat_body(1));
+        for id in 0..RING_BLOCKS as u32 {
+            completeness.block(id);
+        }
+        completeness.record(&dumpend(RING_BLOCKS as u32));
+        require(
+            completeness.finish().is_empty(),
+            "the overrun ending a ring fill is not damage",
+        )
+    }
+
+    /// Every block that arrived is sound, and the capture as a whole is still refused.
+    fn expect_incomplete(
+        summary: &Summary,
+        _produced: &[u8],
+        _expected: &[u8],
+    ) -> Result<(), String> {
+        require(summary.refused.is_empty(), "no block is refused")?;
+        require(summary.abandoned.is_empty(), "nothing abandoned")?;
+        require(
+            !summary.incomplete.is_empty(),
+            "a broken whole-capture rule",
+        )?;
+        require(
+            summary.verdict_is_dirty(),
+            "an incomplete capture is not clean",
+        )
     }
 
     /// The samples that stream must assemble.
@@ -845,7 +981,7 @@ mod selftest {
             }
             stream.extend_from_slice(&block.summary);
         }
-        stream
+        with_dumpend(stream, BLOCKS as u32)
     }
 
     /// Remove every `~`: the blind spot `frame.rs` documents, where a record that lost its start
@@ -878,7 +1014,7 @@ mod selftest {
             }
             stream.extend_from_slice(&block.summary);
         }
-        stream
+        with_dumpend(stream, BLOCKS as u32)
     }
 
     /// A clean stream with one chunk per block re-sent carrying *different* samples under a frame that

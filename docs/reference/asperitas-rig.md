@@ -633,7 +633,8 @@ job and is described above.
 ### Reassembling a dump
 
 The reassembler turns `capture.bin` back into PCM and exits non-zero if any block is incomplete or fails
-its CRC:
+its CRC, or if the dump is not whole: a missing or mismatched `DUMPEND`, a gap in block ids, or a
+`CAPSTAT` overrun (rules in the rustdoc of `asperitas_host::completeness`):
 
 ```bash
 cargo run -p asperitas-host --release --bin dump_reassemble -- capture.bin --out capture.pcm
