@@ -283,7 +283,7 @@ fn measure_drone(buffer: &mut [f32]) -> Option<[Stats; 4]> {
     for block in 0..WARM_BLOCKS + BLOCKS {
         let (mono, _) = signal.next();
         if block % PEDAL_BLOCKS == 0 {
-            echo.set_held(block / PEDAL_BLOCKS % 2 == 0);
+            echo.set_held((block / PEDAL_BLOCKS).is_multiple_of(2));
         }
         let mut frames: [Frame; BLOCK_LENGTH] = mono.map(|x| [x, x]);
         let mut wet: [Frame; BLOCK_LENGTH] = [[0.0; 2]; BLOCK_LENGTH];
@@ -363,7 +363,11 @@ async fn main(_spawner: embassy_executor::Spawner) {
         asperitas_firmware::caches::enable(&mut cp.MPU, &mut cp.SCB, &mut cp.CPUID);
         // Nothing here gives the SDRAM to a DMA.
         #[cfg(feature = "drone")]
-        asperitas_firmware::caches::cache_sdram(&mut cp.MPU);
+        asperitas_firmware::caches::cache_sdram(
+            &mut cp.MPU,
+            asperitas_firmware::caches::SDRAM_BASE,
+            asperitas_firmware::caches::SDRAM_REGION_LOG2,
+        );
         let Some(time_base) = measure_time_base(&mut cp, declared_hz).await else {
             return;
         };

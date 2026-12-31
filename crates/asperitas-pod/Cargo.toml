@@ -8,7 +8,7 @@ default = []
 pod-hw = ["dep:embassy-stm32"]
 # The Pod mapping of the pedal drone. Off by default: `asperitas-logging` links this crate into every
 # firmware image, and builds without the drone must not shift.
-pedal-drone = ["asperitas-dsp/pedal-drone"]
+pedal-drone = ["asperitas-dsp/pedal-drone", "asperitas-dsp/echo"]
 
 [dependencies]
 # embassy-time types (Instant, Duration) are plain u64-backed structs —
@@ -24,7 +24,7 @@ libm = "0.2"
 
 [dev-dependencies]
 # Lets a plain `cargo test` cover the drone mapping.
-asperitas-dsp = { path = "../asperitas-dsp", features = ["pedal-drone"] }
+asperitas-dsp = { path = "../asperitas-dsp", features = ["pedal-drone", "echo"] }
 
 # Inherit the workspace rustdoc denies (see root Cargo.toml).
 [lints]

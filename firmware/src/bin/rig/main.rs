@@ -412,7 +412,29 @@ async fn main(
         spawner
             .spawn(drone_fx::analysis_task(analyses).expect("failed to spawn root analysis task"));
         spawner.spawn(drone_fx::report_task().expect("failed to spawn pad report task"));
-        fx_ctl::FxState::new(drone_fx::DroneFx::new(callback))
+        #[cfg(feature = "rig-echo")]
+        let echo_buffer = {
+            use asperitas_firmware::caches;
+            // Above the capture ring, which stays uncached because a DMA reads it.
+            const OFFSET: usize = 48 * 1024 * 1024;
+            const SIZE_LOG2: u32 = 21;
+            const _: () = assert!(asperitas_wire::capture::RING_BYTES <= OFFSET);
+            const _: () = assert!(asperitas_firmware::drone::BUFFER_SAMPLES * 4 <= 1 << SIZE_LOG2);
+            caches::cache_sdram(&mut cp.MPU, caches::SDRAM_BASE + OFFSET as u32, SIZE_LOG2);
+            // SAFETY: the SDRAM is up, the ring ends below `OFFSET`, this is the one slice made of
+            // what is above it, and every bit pattern is an `f32`.
+            unsafe {
+                core::slice::from_raw_parts_mut(
+                    (caches::SDRAM_BASE + OFFSET as u32) as *mut f32,
+                    asperitas_firmware::drone::BUFFER_SAMPLES,
+                )
+            }
+        };
+        fx_ctl::FxState::new(drone_fx::DroneFx::new(
+            callback,
+            #[cfg(feature = "rig-echo")]
+            echo_buffer,
+        ))
     };
     #[cfg(not(feature = "drone"))]
     let fx = fx_ctl::FxState::new();

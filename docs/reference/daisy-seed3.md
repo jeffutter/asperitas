@@ -141,8 +141,9 @@ What that settles:
   64-byte callbacks and passed 879 blocks, and the dump encoder reads the ring one byte at a time.
   New code that reaches SDRAM through a misaligned pointer, a wide load over an arbitrary slice or
   `#[repr(packed)]` data is the risk.
-- `costbench` with the feature `drone` does add that region (`caches::cache_sdram`), as no DMA there
-  touches SDRAM. It about halves the cost of delay lines kept in SDRAM
+- `main`'s drone build and `costbench` with the feature `drone` add that region (`caches::cache_sdram`),
+  as no DMA there touches SDRAM; `rig` with `rig-echo` adds it over a part the capture ring does not
+  reach. It about halves the cost of delay lines kept in SDRAM
   ([`captures/ASP-191/`](../../captures/ASP-191/README.md)).
 - daisy-embassy's region base looks like a mistaken `0xD000_0000`, perhaps from AN4891's wording for
   the bank-2 window. It lives in a third-party crate, so it is recorded here rather than patched.

@@ -405,9 +405,10 @@ async fn app(spawner: embassy_executor::Spawner) {
     });
     // `None` only if something in `hal::init` had claimed them, and then the caches stay off and
     // the callback is not timed.
-    if let Some(mut cp) = cortex_m::Peripherals::take() {
+    let mut core_peripherals = cortex_m::Peripherals::take();
+    if let Some(cp) = core_peripherals.as_mut() {
         asperitas_firmware::caches::enable(&mut cp.MPU, &mut cp.SCB, &mut cp.CPUID);
-        load::start_cycle_counter(&mut cp);
+        load::start_cycle_counter(cp);
     }
     // The flash's DMA channel, taken before the macro, which moves what it uses out of `p`.
     #[cfg(feature = "resonator")]
@@ -538,8 +539,37 @@ async fn app(spawner: embassy_executor::Spawner) {
         ),
     });
 
+    // The drone's echo and reverb live in SDRAM, which `sdram` keeps up for as long as this task,
+    // which never returns. No DMA of this image touches it, so it can be cached.
+    #[cfg(all(feature = "drone", not(feature = "log-defmt")))]
+    let mut sdram = {
+        let Some(cp) = core_peripherals.as_mut() else {
+            panic!("the core peripherals are taken, so the SDRAM cannot be set up");
+        };
+        let sdram = board.sdram.build(&mut cp.MPU, &mut cp.SCB);
+        // After the SDRAM builder, which rewrites the MPU.
+        asperitas_firmware::caches::enable(&mut cp.MPU, &mut cp.SCB, &mut cp.CPUID);
+        asperitas_firmware::caches::cache_sdram(
+            &mut cp.MPU,
+            asperitas_firmware::caches::SDRAM_BASE,
+            asperitas_firmware::caches::SDRAM_REGION_LOG2,
+        );
+        sdram
+    };
     #[cfg(feature = "drone")]
-    let (chain, analyses) = drone::init(knob_state.read());
+    let (chain, analyses) = {
+        #[cfg(not(feature = "log-defmt"))]
+        let buffer = {
+            let start = sdram.init(&mut embassy_time::Delay).cast::<f32>();
+            // SAFETY: SDRAM is far larger than this, it is up, nothing else in this image uses it,
+            // this is the one slice made of it, and every bit pattern is an `f32`.
+            unsafe { core::slice::from_raw_parts_mut(start, drone::BUFFER_SAMPLES) }
+        };
+        // No echo in this image (see `drone`), so no SDRAM.
+        #[cfg(feature = "log-defmt")]
+        let buffer: &mut [f32] = &mut [];
+        drone::init(knob_state.read(), buffer)
+    };
 
     // Prepare the audio interface (SAI + codec init + DMA buffers)
     let interface = board

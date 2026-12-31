@@ -1,0 +1,14 @@
+asperitas-session v1
+fx_f=3
+fx_v=0
+mode=automation
+from=0
+to=0
+duration_s=1.6
+start_after_arm_s=0
+snaps=
+snap_level=0
+automation_crc32=39e5ef7d
+automation=0     attack_ms=300 release_ms=300\n0.25  gate=1\n0.3   ramp cutoff_hz=3000\n1.0   ramp cutoff_hz=300\n1.6   ramp cutoff_hz=2000\n
+arm_t_ms=2311
+first_set_t_ms=1213

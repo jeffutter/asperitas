@@ -476,11 +476,13 @@ interrupts, so they do not add up exactly to the callback's figures.
 ## Drone mapping as built
 
 Building `main` with the feature `drone` runs the [pedal drone](pedal-drone.md): play something, hold
-button 1, and a pad swells on its root. It replaces the default patch, and enabling it together with
+button 1, and a pad swells on its root. The [reverse echo with octaves and its reverb](echo.md) run beside
+it, held by the same button. It replaces the default patch, and enabling it together with
 `resonator` is a compile error.
 
-`cd firmware && make build BINARY=main FEATURES="seed3 drone" LAYOUT=bootloaded` (166,716 bytes against
-491,520). The RTT-only internal build fits too, at 113,704 bytes of 131,072.
+`cd firmware && make build BINARY=main FEATURES="seed3 drone" LAYOUT=bootloaded` (185,667 bytes against
+491,520). The echo and reverb need the data cache, so they run only in this bootloaded console build: an
+internal-flash or `log-defmt` image runs the drone alone.
 
 The mapping and the LEDs are host-tested (`asperitas_pod::drone_surface`). On a board, `main` enumerates,
 its audio keeps running (`AUDIO_EXIT` 0), and a press sent by the host turns LED 2 blue with nothing
@@ -497,9 +499,12 @@ board: button 1, the knobs and their pages, and the sound of the pad.
 | Knob 1 while the encoder is pressed | `decay_ms` |
 | Knob 2 while the encoder is pressed | `sustain` |
 | Encoder turn | `resonance`, 5 % of its range per detent, stopping at the ends |
+| Encoder turn while button 2 is held | `echo_length_ms`, 2.5 % of its range per detent |
+| Button 2 tap (released within 300 ms, nothing else done) | Echo off and on; LED 2 shows red or green for 0.6 s |
+| Knob 1 while button 2 and the encoder are both pressed | `echo_mix` |
+| Knob 2 while button 2 and the encoder are both pressed | `echo_feedback` |
 
-Button 2 wins when the encoder is pressed as well. The pedal and the encoder turn work the same whatever
-is held.
+The pedal works the same whatever is held. With the echo off, the reverb still sounds on the pad.
 
 **Holding or letting go of button 2 or the encoder moves no control.** A control keeps its value until its
 knob has moved more than 2 % of its travel, and then jumps to the knob's position. That goes for `cutoff_hz` and
@@ -508,13 +513,27 @@ knob has moved more than 2 % of its travel, and then jumps to the knob's positio
 The envelope settings are lost at power-off, and no LED shows which pair the knobs work.
 
 `detune_cents` and `saw` stay at their defaults. The host can override every control (`CTL SET`), with
-these ids:
+these ids (the echo's mix, length, feedback and the rest follow from id 10 in the order of
+`DRONE_ECHO_PARAMS`, of which the host reaches ids up to 12):
 
-| Id | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 |
-|---|---|---|---|---|---|---|---|---|---|---|
-| Control | `level_db` | `cutoff_hz` | `resonance` | `gate` | `attack_ms` | `release_ms` | `detune_cents` | `saw` | `decay_ms` | `sustain` |
+| Id | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Control | `level_db` | `cutoff_hz` | `resonance` | `gate` | `attack_ms` | `release_ms` | `detune_cents` | `saw` | `decay_ms` | `sustain` | `echo_on` | `echo_mix` | `echo_length_ms` |
 
 There are no presets, and `display` is ignored.
+
+### Echo cost on the board
+
+Measured 2026-12-30, the echo and reverb at their defaults beside the drone, within the 600 us budget with no
+overrun and `audio_exit=0`. Captures in [`captures/ASP-191/`](../../captures/ASP-191/README.md). The drone's own
+figures [below](#drone-cost-and-timing-on-the-board) are from before the echo.
+
+| Image | Worst audio block | Thread mode |
+|---|---|---|
+| `rig`, `seed3 stim-excerpt rig-echo`, three clips with the pedal scripted | 530 to 556 us of 667 | root analysis 10 to 23 ms (180 ms window), 25 to 55 ms (341 ms window) |
+| `main`, `seed3 drone`, pedal held by the host, loopback cable in | 81 % of the block (540 us) | lowest idle 20 % |
+
+`main` logs those two figures every 10 s as a `Load:` line.
 
 ### Drone LEDs
 

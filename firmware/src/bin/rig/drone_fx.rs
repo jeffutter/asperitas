@@ -10,6 +10,9 @@
 //! rig: root analysis event=1 window=first us=12345
 //! ```
 //!
+//! With the feature `rig-echo` the stage also runs the echo and reverb of `main`'s drone build behind
+//! the drone, at their default controls, held while the pedal is.
+//!
 //! The time is wall time, so it includes the audio callbacks that preempt the analysis. Its steps are
 //! the 31 us of `embassy_time`'s clock.
 
@@ -30,11 +33,36 @@ pub struct DroneFx {
     analysis: CallbackEnd,
     /// Blocks rendered since the generator started, whatever the stage was.
     block: u32,
+    #[cfg(feature = "rig-echo")]
+    echo: asperitas_dsp::Echo<&'static mut [f32]>,
+    #[cfg(feature = "rig-echo")]
+    reverb: asperitas_dsp::Reverb<&'static mut [f32]>,
 }
 
 impl DroneFx {
-    pub fn new(analysis: CallbackEnd) -> Self {
-        Self { analysis, block: 0 }
+    /// `buffer` is `asperitas_firmware::drone::BUFFER_SAMPLES` long.
+    pub fn new(
+        analysis: CallbackEnd,
+        #[cfg(feature = "rig-echo")] buffer: &'static mut [f32],
+    ) -> Self {
+        #[cfg(feature = "rig-echo")]
+        let (echo, reverb) = {
+            use asperitas_dsp::{DroneEchoControls, Echo, Reverb, ECHO_BUFFER_SAMPLES};
+            let controls = DroneEchoControls::default();
+            let (lines, plate) = buffer.split_at_mut(ECHO_BUFFER_SAMPLES);
+            (
+                Echo::new(48_000.0, lines, &controls.echo()),
+                Reverb::new(48_000.0, plate, &controls.reverb()),
+            )
+        };
+        Self {
+            analysis,
+            block: 0,
+            #[cfg(feature = "rig-echo")]
+            echo,
+            #[cfg(feature = "rig-echo")]
+            reverb,
+        }
     }
 
     /// The stage was reset.
@@ -50,7 +78,22 @@ impl DroneFx {
     /// Run the drone over one block and report what the pedal did in it.
     pub fn process(&mut self, effect: &mut PedalDrone, frames: &mut [Frame]) {
         let before = effect.state();
+        #[cfg(feature = "rig-echo")]
+        let dry: [Frame; asperitas_firmware::audio::BLOCK_LENGTH] =
+            core::array::from_fn(|i| frames[i]);
         self.analysis.process(effect, frames);
+        #[cfg(feature = "rig-echo")]
+        {
+            self.echo.set_held(effect.state() != PedalState::Up);
+            for (frame, input) in frames.iter_mut().zip(dry) {
+                *frame = asperitas_dsp::add_echo_and_reverb(
+                    &mut self.echo,
+                    &mut self.reverb,
+                    input,
+                    *frame,
+                );
+            }
+        }
         let pad = |did, event| DronePad {
             did,
             block: self.block,

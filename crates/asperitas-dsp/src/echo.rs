@@ -242,6 +242,11 @@ impl Default for EchoControls {
 }
 
 impl EchoControls {
+    /// Whether `echo_on` is on.
+    pub fn is_on(&self) -> bool {
+        self.value(ON) >= 0.5
+    }
+
     fn value(&self, index: usize) -> f32 {
         let spec = &ECHO_PARAMS[index];
         clean(spec.from_normalised(self.positions[index]), spec)

@@ -46,6 +46,10 @@ drone = [
     "asperitas-pod/pedal-drone",
     "asperitas-stimulus/pedal-drone",
 ]
+# `rig` only, to measure what `main`'s drone build costs: the pedal drone stage runs the echo and
+# reverb behind it, on a cached part of SDRAM. Its captures do not compare with an offline render of
+# the drone alone.
+rig-echo = ["drone"]
 # The OLED driver and display task (docs/reference/display.md). Additive and never in `default`, so an
 # image with the display can be measured against the same image without it. The screens show the
 # resonator's controls, so `main` starts the display only when `resonator` is on too. In `rig` it is a

@@ -26,3 +26,16 @@ Same build and settings, SDRAM cached, mean / worst:
 
 With the drone's callback the echo and reverb would now take it to about 555 us worst (an estimate:
 a sum of separate measurements, not yet run together in `main`).
+
+## Echo and reverb beside the drone
+
+Taken 2026-12-30 by an agent; results in [daisy-pod.md](../../docs/reference/daisy-pod.md#echo-cost-on-the-board).
+
+- `rig-note-wait`, `rig-run-press`, `rig-strum-press`: `rig` built with
+  `ASP_RIG_CAPTURE_SECONDS=10 ASP_RIG_EXCERPT_SLOT=<0|2|3> make build BINARY=rig LAYOUT=bootloaded FEATURES="seed3 stim-excerpt rig-echo"`,
+  each run with `asperitas-rig session --probe-reset --fx-f 3` and the script of the same name in
+  [`../ASP-178.2/`](../ASP-178.2/README.md). They carry no audio verdict: the offline render has no echo.
+- `main-gate`: `main` with `seed3 drone`, loopback connected, `asperitas-rig override --knob 3 --value 1
+  --duration 45`.
+  The runner discarded a few dozen bytes at attach, so its own verdict for this run is `fail` on that
+  count; the load lines themselves are whole.

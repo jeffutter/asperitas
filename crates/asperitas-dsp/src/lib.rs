@@ -44,7 +44,9 @@ pub use chord::{
 #[cfg(feature = "drone")]
 pub use drone::{Drone, DroneControls, DroneParams, DRONE_KNOB_COUNT, DRONE_PARAMS};
 #[cfg(all(feature = "echo", feature = "pedal-drone"))]
-pub use drone_echo::{DroneEcho, DroneEchoControls, DRONE_ECHO_KNOB_COUNT, DRONE_ECHO_PARAMS};
+pub use drone_echo::{
+    add_echo_and_reverb, DroneEcho, DroneEchoControls, DRONE_ECHO_KNOB_COUNT, DRONE_ECHO_PARAMS,
+};
 #[cfg(feature = "echo")]
 pub use echo::{Echo, EchoControls, ECHO_BUFFER_SAMPLES, ECHO_KNOB_COUNT, ECHO_PARAMS};
 pub use envelope::{EnvelopeFollower, EnvelopeParams, ENVELOPE_PARAMS};

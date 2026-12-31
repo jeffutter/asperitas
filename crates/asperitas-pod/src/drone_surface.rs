@@ -2,15 +2,20 @@
 //! LEDs show. Pure logic, as [`crate::resonator_surface`] is for the resonator.
 //!
 //! - button 1 is the pedal: down while it is held;
-//! - an encoder turn moves the resonance by [`RESONANCE_STEP`] per detent;
+//! - an encoder turn moves the resonance by [`RESONANCE_STEP`] per detent, and while button 2 is
+//!   held the echo length, by [`LENGTH_STEP`];
+//! - a tap of button 2 (released within [`TAP_LIMIT_TICKS`],
+//!   with nothing else done) turns the echo off and on, and LED 2 shows which for
+//!   [`ECHO_SHOWN_TICKS`];
 //! - the two knobs work a page of two controls, which button 2 and the encoder's click select while
 //!   they are held:
 //!
 //! | Held | Knob 1 | Knob 2 |
 //! |---|---|---|
 //! | neither | cutoff | level |
-//! | button 2, with or without the click | attack | release |
+//! | button 2 | attack | release |
 //! | the click | decay | sustain |
+//! | button 2 and the click | echo mix | echo feedback |
 //!
 //! A change of page moves nothing. Each control of the new page keeps its value until its knob has
 //! moved more than [`PICKUP_DISTANCE`](crate::resonator_surface::PICKUP_DISTANCE), and then takes the
@@ -20,10 +25,12 @@
 //! downstream of [`DroneSurface::positions`] sets them.
 
 use crate::encoder::ControlEvent;
+use crate::preset_gesture::TAP_LIMIT_TICKS;
 use crate::resonator_surface::{
-    led2_shown, led_level, led_root_colour, Pickup, Rgb, BLUE, CYAN, RGB_OFF, TRACKED_GAP_PERIOD,
+    led2_shown, led_level, led_root_colour, Pickup, Rgb, BLUE, CYAN, GREEN, RED, RGB_OFF,
+    TRACKED_GAP_PERIOD,
 };
-use asperitas_dsp::{PedalDroneControls, PedalState, PEDAL_DRONE_KNOB_COUNT};
+use asperitas_dsp::{DroneEchoControls, PedalState, DRONE_ECHO_KNOB_COUNT, PEDAL_DRONE_KNOB_COUNT};
 
 /// Position indices in [`asperitas_dsp::PEDAL_DRONE_PARAMS`].
 const LEVEL: usize = 0;
@@ -34,22 +41,42 @@ const ATTACK: usize = 4;
 const RELEASE: usize = 5;
 const DECAY: usize = 8;
 const SUSTAIN: usize = 9;
+/// The echo's controls follow the drone's, as in [`asperitas_dsp::DRONE_ECHO_PARAMS`].
+const ECHO_ON: usize = PEDAL_DRONE_KNOB_COUNT;
+const ECHO_MIX: usize = PEDAL_DRONE_KNOB_COUNT + 1;
+const ECHO_LENGTH: usize = PEDAL_DRONE_KNOB_COUNT + 2;
+const ECHO_FEEDBACK: usize = PEDAL_DRONE_KNOB_COUNT + 3;
 
 /// The controls of the two knobs, in knob order.
 type Page = [usize; 2];
 const TONE: Page = [CUTOFF, LEVEL];
 const ATTACK_RELEASE: Page = [ATTACK, RELEASE];
 const DECAY_SUSTAIN: Page = [DECAY, SUSTAIN];
+const ECHO: Page = [ECHO_MIX, ECHO_FEEDBACK];
 
 /// How far one encoder detent moves the resonance, as a fraction of its range.
 pub const RESONANCE_STEP: f32 = 0.05;
+/// How far one encoder detent moves the echo length, as a fraction of its range.
+pub const LENGTH_STEP: f32 = 0.025;
+/// How long LED 2 shows the echo switching, in calls of [`DroneSurface::tick`].
+pub const ECHO_SHOWN_TICKS: u32 = 600;
 
-/// The Pod's state for the pedal drone.
+/// A hold of button 2.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Hold {
+    ticks: u32,
+    /// Something else was done with it, so its release is no tap.
+    used: bool,
+}
+
+/// The Pod's state for the pedal drone and its echo.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DroneSurface {
     /// Every control as last set, whichever page the knobs work.
-    positions: [f32; PEDAL_DRONE_KNOB_COUNT],
-    button2: bool,
+    positions: [f32; DRONE_ECHO_KNOB_COUNT],
+    button2: Option<Hold>,
+    /// Ticks for which LED 2 still shows the echo switching.
+    echo_shown: u32,
     click: bool,
     /// The page the knobs worked at the last [`Self::positions`].
     page: Page,
@@ -60,8 +87,9 @@ impl Default for DroneSurface {
     /// Nothing held, every control at its default.
     fn default() -> Self {
         Self {
-            positions: PedalDroneControls::default().positions,
-            button2: false,
+            positions: DroneEchoControls::default().positions,
+            button2: None,
+            echo_shown: 0,
             click: false,
             page: TONE,
             pickup: [Pickup::default(); 2],
@@ -76,21 +104,65 @@ impl DroneSurface {
             ControlEvent::Button1Press => self.positions[GATE] = 1.0,
             ControlEvent::Button1Release => self.positions[GATE] = 0.0,
             ControlEvent::EncoderDelta(detents) => {
-                let moved = self.positions[RESONANCE] + RESONANCE_STEP * f32::from(detents);
-                self.positions[RESONANCE] = moved.clamp(0.0, 1.0);
+                let (control, step) = match &mut self.button2 {
+                    Some(hold) => {
+                        hold.used = true;
+                        (ECHO_LENGTH, LENGTH_STEP)
+                    }
+                    None => (RESONANCE, RESONANCE_STEP),
+                };
+                let moved = self.positions[control] + step * f32::from(detents);
+                self.positions[control] = moved.clamp(0.0, 1.0);
             }
-            ControlEvent::ClickPress => self.click = true,
+            ControlEvent::ClickPress => {
+                self.click = true;
+                if let Some(hold) = &mut self.button2 {
+                    hold.used = true;
+                }
+            }
             ControlEvent::ClickRelease => self.click = false,
-            ControlEvent::Button2Press => self.button2 = true,
-            ControlEvent::Button2Release => self.button2 = false,
+            ControlEvent::Button2Press => {
+                self.button2 = Some(Hold {
+                    ticks: 0,
+                    used: self.click,
+                })
+            }
+            ControlEvent::Button2Release => {
+                if let Some(hold) = self.button2.take() {
+                    if !hold.used && hold.ticks < TAP_LIMIT_TICKS {
+                        let on = self.echo_on();
+                        self.positions[ECHO_ON] = if on { 0.0 } else { 1.0 };
+                        self.echo_shown = ECHO_SHOWN_TICKS;
+                    }
+                }
+            }
         }
     }
 
-    /// All control positions for the two knob readings. A reading that sets a control is passed on
-    /// as given: clamping and NaN handling belong to [`PedalDroneControls`].
-    pub fn positions(&mut self, knobs: [f32; 2]) -> [f32; PEDAL_DRONE_KNOB_COUNT] {
-        let page = match (self.button2, self.click) {
-            (true, _) => ATTACK_RELEASE,
+    /// Count one poll of the controls, which come every millisecond.
+    pub fn tick(&mut self) {
+        if let Some(hold) = &mut self.button2 {
+            hold.ticks = hold.ticks.saturating_add(1);
+        }
+        self.echo_shown = self.echo_shown.saturating_sub(1);
+    }
+
+    fn echo_on(&self) -> bool {
+        self.positions[ECHO_ON] >= 0.5
+    }
+
+    /// What LED 2 shows of the echo switching: green for on, red for off.
+    pub fn echo_led(&self) -> Option<Rgb> {
+        (self.echo_shown > 0).then(|| if self.echo_on() { GREEN } else { RED })
+    }
+
+    /// All control positions for the two knob readings, in the order of
+    /// [`asperitas_dsp::DRONE_ECHO_PARAMS`]. A reading that sets a control is passed on as given:
+    /// clamping and NaN handling belong to [`DroneEchoControls`].
+    pub fn positions(&mut self, knobs: [f32; 2]) -> [f32; DRONE_ECHO_KNOB_COUNT] {
+        let page = match (self.button2.is_some(), self.click) {
+            (true, true) => ECHO,
+            (true, false) => ATTACK_RELEASE,
             (false, true) => DECAY_SUSTAIN,
             (false, false) => TONE,
         };
@@ -99,7 +171,14 @@ impl DroneSurface {
             self.pickup = core::array::from_fn(|k| Pickup::hold(self.positions[page[k]], knobs[k]));
         }
         for (k, control) in page.into_iter().enumerate() {
-            self.positions[control] = self.pickup[k].follow(knobs[k]);
+            let value = self.pickup[k].follow(knobs[k]);
+            // A knob that moved a control has used the hold.
+            if value != self.positions[control] {
+                if let Some(hold) = &mut self.button2 {
+                    hold.used = true;
+                }
+            }
+            self.positions[control] = value;
         }
         self.positions
     }
@@ -127,15 +206,16 @@ pub fn led1(state: PedalState, recent_hz: Option<f32>, refresh: u32) -> Rgb {
 /// - down and waiting for a root: cyan on every other refresh, because a wait lasts only a few;
 /// - down with the pad sounding: cyan;
 /// - down with nothing recent to take a root from: blue;
+/// - [`DroneSurface::echo_led`], given as `echo`, over all of those;
 /// - the load alarm over all of them while `load_low`.
-pub fn led2(state: PedalState, peak: f32, load_low: bool, refresh: u32) -> Rgb {
+pub fn led2(state: PedalState, peak: f32, load_low: bool, refresh: u32, echo: Option<Rgb>) -> Rgb {
     let shown = match state {
         PedalState::Up => led_level(peak),
         PedalState::Waiting { .. } if !refresh.is_multiple_of(2) => RGB_OFF,
         PedalState::Waiting { .. } | PedalState::Sounding(_) => CYAN,
         PedalState::Silent => BLUE,
     };
-    led2_shown(None, load_low, shown)
+    led2_shown(None, load_low, echo.unwrap_or(shown))
 }
 
 #[cfg(test)]
@@ -209,7 +289,7 @@ mod tests {
 
     #[test]
     fn at_boot_the_knobs_set_cutoff_and_level_at_once_and_the_rest_is_default() {
-        let mut want = PedalDroneControls::default().positions;
+        let mut want = DroneEchoControls::default().positions;
         want[index("cutoff_hz")] = KNOBS[0];
         want[index("level_db")] = KNOBS[1];
         assert_eq!(DroneSurface::default().positions(KNOBS), want);
@@ -274,28 +354,8 @@ mod tests {
     }
 
     #[test]
-    fn button_two_wins_over_the_click() {
-        let mut s = surface_after(&[ControlEvent::ClickPress, ControlEvent::Button2Press]);
-        let before = s.positions(KNOBS);
-        let moved = [0.6, 0.4];
-        let mut want = before;
-        want[index("attack_ms")] = moved[0];
-        want[index("release_ms")] = moved[1];
-        assert_eq!(s.positions(moved), want);
-        // Letting go of it leaves the click's page, which moves nothing by itself.
-        s.apply_event(ControlEvent::Button2Release);
-        assert_eq!(s.positions(moved), want);
-        want[index("decay_ms")] = 0.1;
-        assert_eq!(s.positions([0.1, moved[1]]), want);
-    }
-
-    #[test]
-    fn the_pedal_and_the_encoder_turn_work_on_every_page() {
-        let pages: [&[ControlEvent]; 3] = [
-            &[],
-            &[ControlEvent::Button2Press],
-            &[ControlEvent::ClickPress],
-        ];
+    fn the_pedal_works_on_every_page_and_the_encoder_turn_without_button_two() {
+        let pages: [&[ControlEvent]; 2] = [&[], &[ControlEvent::ClickPress]];
         for held in pages {
             let mut s = surface_after(held);
             let mut want = s.positions(KNOBS);
@@ -372,12 +432,101 @@ mod tests {
             ("sounding", sounding(A2), 0.95, CYAN, all),
             ("nothing recent", PedalState::Silent, 0.95, BLUE, all),
         ] {
-            assert_eq!(lit(|n| led2(state, peak, false, n), colour), want, "{what}");
             assert_eq!(
-                lit(|n| led2(state, peak, true, n), LOAD_ALARM),
+                lit(|n| led2(state, peak, false, n, None), colour),
+                want,
+                "{what}"
+            );
+            assert_eq!(
+                lit(|n| led2(state, peak, true, n, None), LOAD_ALARM),
                 all,
                 "{what}"
             );
         }
+    }
+
+    fn echo_index(name: &str) -> usize {
+        asperitas_dsp::DRONE_ECHO_PARAMS
+            .iter()
+            .position(|p| p.name == name)
+            .unwrap()
+    }
+
+    fn ticks(surface: &mut DroneSurface, count: u32) {
+        for _ in 0..count {
+            surface.tick();
+        }
+    }
+
+    #[test]
+    fn a_tap_of_button_two_turns_the_echo_off_and_on() {
+        let on = echo_index("echo_on");
+        let mut s = DroneSurface::default();
+        assert_eq!(s.positions(KNOBS)[on], 1.0);
+        for (want, led) in [(0.0, RED), (1.0, GREEN)] {
+            s.apply_event(ControlEvent::Button2Press);
+            s.positions(KNOBS);
+            ticks(&mut s, 50);
+            s.apply_event(ControlEvent::Button2Release);
+            assert_eq!(s.positions(KNOBS)[on], want);
+            assert_eq!(s.echo_led(), Some(led));
+            ticks(&mut s, ECHO_SHOWN_TICKS);
+            assert_eq!(s.echo_led(), None);
+        }
+    }
+
+    #[test]
+    fn a_long_or_used_hold_of_button_two_is_no_tap() {
+        let on = echo_index("echo_on");
+        let holds: [&[ControlEvent]; 3] = [
+            &[ControlEvent::EncoderDelta(1)],
+            &[ControlEvent::ClickPress, ControlEvent::ClickRelease],
+            &[],
+        ];
+        for (n, events) in holds.into_iter().enumerate() {
+            let mut s = DroneSurface::default();
+            s.apply_event(ControlEvent::Button2Press);
+            for &e in events {
+                s.apply_event(e);
+            }
+            ticks(&mut s, if n == 2 { TAP_LIMIT_TICKS } else { 10 });
+            s.apply_event(ControlEvent::Button2Release);
+            assert_eq!(s.positions(KNOBS)[on], 1.0, "hold {n}");
+        }
+        // Turning a knob of the page uses the hold too.
+        let mut s = DroneSurface::default();
+        s.positions(KNOBS);
+        s.apply_event(ControlEvent::Button2Press);
+        s.positions(KNOBS);
+        s.positions([0.9, KNOBS[1]]);
+        s.apply_event(ControlEvent::Button2Release);
+        assert_eq!(s.positions(KNOBS)[on], 1.0);
+    }
+
+    #[test]
+    fn the_encoder_under_button_two_moves_the_echo_length() {
+        let length = echo_index("echo_length_ms");
+        let mut s = DroneSurface::default();
+        let before = s.positions(KNOBS);
+        s.apply_event(ControlEvent::Button2Press);
+        s.apply_event(ControlEvent::EncoderDelta(-2));
+        let after = s.positions(KNOBS);
+        assert!((after[length] - (before[length] - 2.0 * LENGTH_STEP)).abs() < 1e-6);
+        assert_eq!(after[index("resonance")], before[index("resonance")]);
+    }
+
+    #[test]
+    fn both_held_the_knobs_set_echo_mix_and_feedback() {
+        let (mix, feedback) = (echo_index("echo_mix"), echo_index("echo_feedback"));
+        let mut s = DroneSurface::default();
+        let before = s.positions(KNOBS);
+        s.apply_event(ControlEvent::Button2Press);
+        s.apply_event(ControlEvent::ClickPress);
+        assert_eq!(s.positions(KNOBS), before);
+        let after = s.positions([0.81, 0.22]);
+        let mut want = before;
+        want[mix] = 0.81;
+        want[feedback] = 0.22;
+        assert_eq!(after, want);
     }
 }

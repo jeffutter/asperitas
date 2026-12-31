@@ -95,6 +95,23 @@ fn pedal_down(controls: &DroneEchoControls) -> bool {
     DRONE_ECHO_PARAMS[gate].from_normalised(controls.positions[gate]) >= 0.5
 }
 
+/// One frame of what [`DroneEcho`] puts out, for a caller that runs the drone itself: `input`, what
+/// the drone made of it (`dry_and_pad`, which holds the input too), and the echoes and reverb beside
+/// them.
+#[inline]
+pub fn add_echo_and_reverb<B: BorrowMut<[f32]>>(
+    echo: &mut Echo<B>,
+    reverb: &mut Reverb<B>,
+    input: Frame,
+    dry_and_pad: Frame,
+) -> Frame {
+    let echoes = echo.wet(input);
+    let dry = input.map(sanitize);
+    let pad_and_echoes = core::array::from_fn(|c| dry_and_pad[c] - dry[c] + echoes[c]);
+    let room = reverb.wet(pad_and_echoes);
+    core::array::from_fn(|c| dry_and_pad[c] + echoes[c] + room[c])
+}
+
 /// The drone and the echo in parallel, into the reverb. See the module docs. The parts are public for a caller that
 /// runs the drone's root analysis elsewhere.
 pub struct DroneEcho<B: BorrowMut<[f32]>> {
@@ -141,11 +158,7 @@ impl<B: BorrowMut<[f32]>> Processor for DroneEcho<B> {
 
     fn tick(&mut self, input: Frame) -> Frame {
         let dry_and_pad = self.drone.tick(input);
-        let echoes = self.echo.wet(input);
-        let dry = input.map(sanitize);
-        let pad_and_echoes = core::array::from_fn(|c| dry_and_pad[c] - dry[c] + echoes[c]);
-        let room = self.reverb.wet(pad_and_echoes);
-        core::array::from_fn(|c| dry_and_pad[c] + echoes[c] + room[c])
+        add_echo_and_reverb(&mut self.echo, &mut self.reverb, input, dry_and_pad)
     }
 
     fn reset(&mut self) {

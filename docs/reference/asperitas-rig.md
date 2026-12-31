@@ -278,6 +278,10 @@ tracker and modulation (6944 bytes on the host).
 
 #### The pedal drone stage
 
+Built with `rig-echo` in place of `drone`, this stage also runs the echo and reverb of `main`'s drone build,
+to measure their cost ([daisy-pod.md](daisy-pod.md#echo-cost-on-the-board)). Its audio then does not compare
+with an offline render of the drone.
+
 ```bash
 ASP_RIG_CAPTURE_SECONDS=10 ASP_RIG_EXCERPT_SLOT=0 \
   make flash BINARY=rig LAYOUT=bootloaded FEATURES="seed3 stim-excerpt drone"

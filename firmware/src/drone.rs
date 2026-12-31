@@ -1,5 +1,11 @@
 //! The pedal drone in `main`: the audio callback, the root analysis and the control task.
 //!
+//! The reverse echo runs beside the drone, and the reverb over both, on buffers the caller gives
+//! [`init`] (`asperitas_dsp::DroneEcho` is the same chain in one piece). Both need the data cache to
+//! fit in the block beside the drone, so an image that runs without it (see [`crate::caches`]) runs
+//! the drone alone. A `log-defmt` image leaves them out altogether: it has no data cache, and they do
+//! not fit its internal flash.
+//!
 //! The callback runs the drone but not its root analysis, which [`analysis_task`] does in thread mode:
 //! see [`crate::root_analysis`].
 //!
@@ -9,8 +15,11 @@
 use core::sync::atomic::Ordering;
 
 use asperitas_dsp::processor::{Frame, Processor};
+#[cfg(not(feature = "log-defmt"))]
+use asperitas_dsp::{add_echo_and_reverb, Echo, Reverb};
 use asperitas_dsp::{
-    CapturedRoot, PedalDrone, PedalDroneControls, PedalState, RootSource, PEDAL_DRONE_KNOB_COUNT,
+    CapturedRoot, DroneEchoControls, PedalDrone, PedalState, RootSource, DRONE_ECHO_KNOB_COUNT,
+    ECHO_BUFFER_SAMPLES, REVERB_BUFFER_SAMPLES,
 };
 use asperitas_logging::info;
 use asperitas_pod::drone_surface::{led1, led2 as led2_colour, DroneSurface};
@@ -31,9 +40,12 @@ use crate::controls::{ControlState, LED_TICKS, POLL_INTERVAL_MS};
 use crate::root_analysis::{self, Analyses, CallbackEnd};
 use crate::{host_control, load};
 
-/// The pedal drone's control positions, in `PEDAL_DRONE_PARAMS` order. The control task writes them
+/// Samples of the buffer [`init`] takes: the echo's and then the reverb's.
+pub const BUFFER_SAMPLES: usize = ECHO_BUFFER_SAMPLES + REVERB_BUFFER_SAMPLES;
+
+/// The control positions of the drone and its echo, in `DRONE_ECHO_PARAMS` order. The control task writes them
 /// from the Pod surface, and host overrides are merged over them in the callback.
-static POSITIONS: ControlState<PEDAL_DRONE_KNOB_COUNT> = ControlState::new();
+static POSITIONS: ControlState<DRONE_ECHO_KNOB_COUNT> = ControlState::new();
 
 /// Signalled in the audio interrupt, so its lock has to mask interrupts.
 static STATUS: Signal<CriticalSectionRawMutex, Status> = Signal::new();
@@ -54,22 +66,89 @@ struct Status {
     waited_blocks: u32,
 }
 
+/// The echo beside the drone and the reverb over both.
+#[cfg(not(feature = "log-defmt"))]
+struct Echoes {
+    echo: Echo<&'static mut [f32]>,
+    reverb: Reverb<&'static mut [f32]>,
+    /// Whether the block has room for the two above.
+    fits: bool,
+}
+
+#[cfg(not(feature = "log-defmt"))]
+impl Echoes {
+    fn new(buffer: &'static mut [f32], controls: &DroneEchoControls) -> Self {
+        let rate = SAMPLE_RATE_HZ as f32;
+        let (lines, plate) = buffer.split_at_mut(ECHO_BUFFER_SAMPLES);
+        let mut echo = Echo::new(rate, lines, &controls.echo());
+        echo.set_held(false);
+        // A pedal that starts up has nothing to ramp down from.
+        echo.reset();
+        Self {
+            echo,
+            reverb: Reverb::new(rate, plate, &controls.reverb()),
+            fits: cortex_m::peripheral::SCB::dcache_enabled(),
+        }
+    }
+
+    /// Add them to `frames`, which hold what the drone made of `dry`.
+    fn process(
+        &mut self,
+        controls: &DroneEchoControls,
+        held: bool,
+        dry: &[Frame; BLOCK_LENGTH],
+        frames: &mut [Frame; BLOCK_LENGTH],
+    ) {
+        if !self.fits {
+            return;
+        }
+        self.echo.set_params(&controls.echo());
+        self.echo.set_held(held);
+        self.reverb.set_params(&controls.reverb());
+        for (frame, input) in frames.iter_mut().zip(dry) {
+            *frame = add_echo_and_reverb(&mut self.echo, &mut self.reverb, *input, *frame);
+        }
+    }
+}
+
+#[cfg(feature = "log-defmt")]
+struct Echoes;
+
+#[cfg(feature = "log-defmt")]
+impl Echoes {
+    fn new(_: &'static mut [f32], _: &DroneEchoControls) -> Self {
+        Self
+    }
+
+    fn process(
+        &mut self,
+        _: &DroneEchoControls,
+        _: bool,
+        _: &[Frame; BLOCK_LENGTH],
+        _: &mut [Frame; BLOCK_LENGTH],
+    ) {
+    }
+}
+
 /// The audio callback's state: the shared control positions and the effect they drive.
 pub struct DroneChain {
     effect: PedalDrone,
+    echoes: Echoes,
     analysis: CallbackEnd,
     press: u32,
     waited_blocks: u32,
 }
 
 /// Build the callback's state, with the controls as the Pod has them at the knob readings `knobs`.
-/// Call once.
-pub fn init(knobs: [f32; 2]) -> (&'static mut DroneChain, Analyses) {
+/// `buffer` holds the echoes and the reverb, [`BUFFER_SAMPLES`] long. Call once.
+pub fn init(knobs: [f32; 2], buffer: &'static mut [f32]) -> (&'static mut DroneChain, Analyses) {
     let positions = DroneSurface::default().positions(knobs);
     POSITIONS.write(positions);
     let (analysis, analyses) = root_analysis::init();
+    let controls = DroneEchoControls { positions };
     let chain = CHAIN.init(DroneChain {
-        effect: PedalDrone::new(SAMPLE_RATE_HZ as f32, &PedalDroneControls { positions }),
+        effect: PedalDrone::new(SAMPLE_RATE_HZ as f32, &controls.drone()),
+        echoes: Echoes::new(buffer, &controls),
         analysis,
         press: 0,
         waited_blocks: 0,
@@ -79,8 +158,10 @@ pub fn init(knobs: [f32; 2]) -> (&'static mut DroneChain, Analyses) {
 
 impl AudioProcessor for DroneChain {
     fn process(&mut self, input: &[u32], output: &mut [u32]) {
-        let positions = host_control::merge(POSITIONS.read());
-        self.effect.set_params(&PedalDroneControls { positions });
+        let controls = DroneEchoControls {
+            positions: host_control::merge(POSITIONS.read()),
+        };
+        self.effect.set_params(&controls.drone());
 
         let mut frames = [Frame::default(); BLOCK_LENGTH];
         decode_block(input, &mut frames);
@@ -88,7 +169,11 @@ impl AudioProcessor for DroneChain {
             .iter()
             .fold(0.0f32, |m, f| m.max(f[0].abs()).max(f[1].abs()));
         let before = self.effect.state();
+        let dry = frames;
         self.analysis.process(&mut self.effect, &mut frames);
+        // The pedal holds the echo while it holds the drone.
+        let held = self.effect.state() != PedalState::Up;
+        self.echoes.process(&controls, held, &dry, &mut frames);
         encode_block(&frames, output);
 
         let state = self.effect.state();
@@ -119,6 +204,9 @@ pub async fn analysis_task(mut analyses: Analyses) {
         analyses.run_next().await;
     }
 }
+
+/// LED refreshes between two lines of the load figures: ten seconds.
+const LOAD_LOG_REFRESHES: u32 = (10_000 / (LED_TICKS as u64 * POLL_INTERVAL_MS)) as u32;
 
 /// Log a press once it has come to something: a pad, silence, or a release before either. Taken
 /// from the merged controls, so a press by a host override is logged too.
@@ -178,10 +266,18 @@ pub async fn drone_control_task(
     let mut last_led2: Option<Rgb> = None;
     // Here rather than in thread mode, so the alarm keeps up when that starves.
     let mut meter = LoadMeter::default();
+    let mut echo_on = true;
 
     loop {
         controls.poll(|event| surface.apply_event(event));
-        POSITIONS.write(surface.positions(knob_state.read()));
+        surface.tick();
+        let positions = surface.positions(knob_state.read());
+        POSITIONS.write(positions);
+        let on = DroneEchoControls { positions }.echo().is_on();
+        if on != echo_on {
+            echo_on = on;
+            info!("Echo {}", if on { "on" } else { "off" });
+        }
 
         if let Some(new) = STATUS.try_take() {
             status = new;
@@ -205,7 +301,25 @@ pub async fn drone_control_task(
                 block_period_cycles,
                 audio::AUDIO_EXIT.load(Ordering::Relaxed) != 0,
             );
-            let shown = led2_colour(status.state, peak, load.low(), refreshes);
+            if refreshes.is_multiple_of(LOAD_LOG_REFRESHES) {
+                info!(
+                    "Load: worst block {} %, lowest idle {} %, audio {}",
+                    load.worst_pct.unwrap_or(0),
+                    load.lowest_idle_pct.unwrap_or(0),
+                    if load.audio_stopped {
+                        "stopped"
+                    } else {
+                        "running"
+                    }
+                );
+            }
+            let shown = led2_colour(
+                status.state,
+                peak,
+                load.low(),
+                refreshes,
+                surface.echo_led(),
+            );
             peak = 0.0;
             if last_led2 != Some(shown) {
                 led2.set_channels(shown.r, shown.g, shown.b);
