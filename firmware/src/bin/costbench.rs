@@ -16,7 +16,7 @@
 //! | `modulation` | follower and walk ticks, without the route arithmetic |
 //! | `retune` | `Resonator::set_params` with damping and spread moving every block |
 //! | `resonator` | `Resonator::process_block`, excitation included |
-//! | `excitation` | 32 `Excitation::tick` |
+//! | `excitation` | 32 `Excitation::tick_mono` |
 //! | `bank` | `resonator` minus `excitation`, block by block: the voices and panning |
 //! | `controls` | `TrackedResonator::set_controls`, which the callback does before processing |
 //! | `total` | `TrackedResonator::process_block` |
@@ -213,7 +213,7 @@ fn measure(controls: &ResonatorControls) -> Option<[Stats; 9]> {
         black_box(&frames);
         let stage = timed(&mut counting, || {
             for &x in black_box(&mono) {
-                black_box(excitation.tick([x, x]));
+                black_box(excitation.tick_mono(x));
             }
         });
         resonator_stats.add(whole);

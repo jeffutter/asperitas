@@ -209,6 +209,30 @@ impl Excitation {
         };
         soft_limit(shaped, ceiling)
     }
+
+    /// Advance the parameter smoothers by one frame and return `(alpha, amount, ceiling)`.
+    #[inline]
+    fn advance_params(&mut self) -> (f32, f32, f32) {
+        let ln_cut = self.cut.advance();
+        if ln_cut.to_bits() != self.cached_ln_cut.to_bits() {
+            self.cached_alpha = self.alpha(ln_cut);
+            self.cached_ln_cut = ln_cut;
+        }
+        (
+            self.cached_alpha,
+            self.amount.advance(),
+            self.ceiling.advance(),
+        )
+    }
+
+    /// `tick([x, x])[0]` for a caller that only ever uses one channel, at the cost of one.
+    /// The second channel's state is left untouched, so do not mix it with `tick` on one
+    /// instance.
+    #[inline]
+    pub fn tick_mono(&mut self, input: f32) -> f32 {
+        let (alpha, amount, ceiling) = self.advance_params();
+        self.shape(0, sanitize(input), alpha, amount, ceiling)
+    }
 }
 
 impl Processor for Excitation {
@@ -239,16 +263,7 @@ impl Processor for Excitation {
     }
 
     fn tick(&mut self, input: Frame) -> Frame {
-        let ln_cut = self.cut.advance();
-        if ln_cut.to_bits() != self.cached_ln_cut.to_bits() {
-            self.cached_alpha = self.alpha(ln_cut);
-            self.cached_ln_cut = ln_cut;
-        }
-        let (alpha, amount, ceiling) = (
-            self.cached_alpha,
-            self.amount.advance(),
-            self.ceiling.advance(),
-        );
+        let (alpha, amount, ceiling) = self.advance_params();
         [
             self.shape(0, sanitize(input[0]), alpha, amount, ceiling),
             self.shape(1, sanitize(input[1]), alpha, amount, ceiling),
@@ -434,6 +449,30 @@ mod tests {
         b.reset();
         for f in &x {
             assert_eq!(a.tick(*f), b.tick(*f));
+        }
+    }
+
+    #[test]
+    fn tick_mono_is_bit_equal_to_the_left_channel_of_tick_across_a_parameter_change() {
+        let mut mono = Excitation::new(FS, &EXCITATION_PRESETS[1]);
+        let mut stereo = Excitation::new(FS, &EXCITATION_PRESETS[1]);
+        // A 220 Hz note restruck every 1000 frames, so the transient stage has attacks to act on.
+        for i in 0..6000 {
+            if i == 2500 {
+                mono.set_params(&EXCITATION_PRESETS[2]);
+                stereo.set_params(&EXCITATION_PRESETS[2]);
+            }
+            let t = (i % 1000) as f32 / FS;
+            let x = match i {
+                1234 => f32::NAN,
+                3456 => f32::INFINITY,
+                _ => libm::expf(-t / 0.005) * libm::sinf(2.0 * PI * 220.0 * t),
+            };
+            assert_eq!(
+                mono.tick_mono(x).to_bits(),
+                stereo.tick([x, x])[0].to_bits(),
+                "frame {i}"
+            );
         }
     }
 

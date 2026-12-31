@@ -303,7 +303,7 @@ impl Resonator {
         let mut spread = [0.0f32; BLOCK_FRAMES];
         for ((frame, excited), spread) in block.iter_mut().zip(&mut excited).zip(&mut spread) {
             let mono = 0.5 * (sanitize(frame[0]) + sanitize(frame[1]));
-            *excited = self.excitation.tick([mono, mono])[0];
+            *excited = self.excitation.tick_mono(mono);
             let gliding = self.spread.advance();
             if self.pan_phase == 0 {
                 self.held_spread = gliding;
