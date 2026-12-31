@@ -1,6 +1,8 @@
 //! The pedal as MIDI plays it: the sustain pedal (control change 64) on any channel, down at 64 and
-//! above. The channel mode messages that silence an instrument (all sound off, reset all controllers,
-//! all notes off) and a system reset lift it. Everything else, notes included, is ignored.
+//! above, up below 56. A value between leaves it as it was, so a half-damper pedal resting near the
+//! threshold does not chatter. The channel mode messages that silence an instrument (all sound off,
+//! reset all controllers, all notes off) and a system reset lift it. Everything else, notes included,
+//! is ignored.
 
 use midi_convert::midi_types::MidiMessage;
 use midi_convert::parse::MidiParser;
@@ -10,6 +12,10 @@ const SUSTAIN: u8 = 64;
 const ALL_SOUND_OFF: u8 = 120;
 const RESET_ALL_CONTROLLERS: u8 = 121;
 const ALL_NOTES_OFF: u8 = 123;
+
+/// Sustain values that put the pedal down (from this one up) and lift it (below this one).
+const DOWN_FROM: u8 = 64;
+const UP_BELOW: u8 = 56;
 
 /// Reads a MIDI byte stream for the pedal. Running status and real-time bytes between the bytes of a
 /// message are handled.
@@ -23,7 +29,11 @@ impl MidiPedal {
     pub fn receive(&mut self, byte: u8) -> Option<bool> {
         match self.parser.parse(byte)? {
             MidiMessage::ControlChange(_, control, value) => match u8::from(control) {
-                SUSTAIN => Some(u8::from(value) >= 64),
+                SUSTAIN => match u8::from(value) {
+                    DOWN_FROM.. => Some(true),
+                    ..UP_BELOW => Some(false),
+                    _ => None,
+                },
                 ALL_SOUND_OFF | RESET_ALL_CONTROLLERS | ALL_NOTES_OFF => Some(false),
                 _ => None,
             },
@@ -52,9 +62,17 @@ mod tests {
     }
 
     #[test]
-    fn the_sustain_pedal_is_down_from_64_on_any_channel() {
+    fn the_sustain_pedal_is_down_from_64_and_up_below_56_on_any_channel() {
         assert_eq!(pedal(&[0xB0, 64, 127, 0xB0, 64, 0]), [true, false]);
-        assert_eq!(pedal(&[0xBF, 64, 64, 0xB9, 64, 63]), [true, false]);
+        assert_eq!(pedal(&[0xBF, 64, 64, 0xB9, 64, 55]), [true, false]);
+    }
+
+    #[test]
+    fn sustain_values_from_56_to_63_move_nothing() {
+        assert_eq!(pedal(&[0xB0, 64, 63, 64, 56]), []);
+        assert_eq!(pedal(&[0xB0, 64, 127, 64, 63, 64, 56]), [true]);
+        assert_eq!(pedal(&[0xB0, 64, 0, 64, 56, 64, 63]), [false]);
+        assert_eq!(pedal(&[0xB0, 64, 64, 64, 63, 64, 64, 64, 63]), [true, true]);
     }
 
     #[test]
