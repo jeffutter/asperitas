@@ -9,7 +9,8 @@
 //! # What fails a capture
 //!
 //! * any bad frame, any discarded byte (including garbage before the first valid frame -
-//!   loud on purpose), or an accounting mismatch;
+//!   loud on purpose, excluding a last frame cut short by the end of the capture), or an
+//!   accounting mismatch;
 //! * device-reported drops (`dropped_full` from `STATUS` records, summed per boot) above
 //!   [`Policy::max_device_dropped`];
 //! * no `STATUS` record at all, since the device's drops are then unknowable.
@@ -59,6 +60,9 @@ pub struct Summary {
     pub resyncs: u64,
     /// Bytes that never became a validated record.
     pub discarded_bytes: u64,
+    /// The part of `discarded_bytes` that is a last frame cut short by the end of the
+    /// capture. Not a failure.
+    pub cut_bytes: u64,
     /// True when pushed bytes == framed + discarded + buffered.
     pub accounting_ok: bool,
     /// Sequence discontinuities, excluding those at a `BOOT` record.
@@ -99,7 +103,7 @@ pub struct Policy {
 pub enum Reason {
     /// Frames were rejected by the decoder.
     BadFrames(u64),
-    /// Bytes were discarded outside any valid record.
+    /// Bytes were discarded outside any valid record, not counting a cut last frame.
     DiscardedBytes(u64),
     /// The byte-accounting law did not hold.
     AccountingMismatch,
@@ -141,6 +145,11 @@ impl Verdict {
 
 /// Decode everything `reader` yields.
 ///
+/// End of stream means the host stopped listening, not that the device stopped sending, so a
+/// frame left unfinished there is counted in [`Summary::cut_bytes`] rather than held against
+/// the capture. A reader whose stream can end for any other reason must report that as an
+/// error, as [`cli::Deadline`] does.
+///
 /// Returns `Err` if the read fails partway (the partial capture is discarded rather than
 /// reported as complete).
 pub fn capture<R: Read>(reader: R) -> io::Result<Capture> {
@@ -155,6 +164,7 @@ pub fn capture<R: Read>(reader: R) -> io::Result<Capture> {
     summary.bad_frames = stats.bad_frames;
     summary.resyncs = stats.resyncs;
     summary.discarded_bytes = stats.discarded_bytes;
+    summary.cut_bytes = stats.cut_discarded;
     summary.accounting_ok = decoder.accounted(pushed);
     summary.seq_gaps = acc.continuity.gaps;
     summary.restarts = acc.continuity.restarts;
@@ -223,8 +233,9 @@ pub fn verdict(summary: &Summary, policy: &Policy) -> Verdict {
     if summary.bad_frames > 0 {
         reasons.push(Reason::BadFrames(summary.bad_frames));
     }
-    if summary.discarded_bytes > 0 {
-        reasons.push(Reason::DiscardedBytes(summary.discarded_bytes));
+    let lost_bytes = summary.discarded_bytes - summary.cut_bytes;
+    if lost_bytes > 0 {
+        reasons.push(Reason::DiscardedBytes(lost_bytes));
     }
     if !summary.accounting_ok {
         reasons.push(Reason::AccountingMismatch);
@@ -258,6 +269,7 @@ pub fn render(capture: &Capture, policy: &Policy) -> String {
     let _ = writeln!(out, "bad_frames={}", s.bad_frames);
     let _ = writeln!(out, "resyncs={}", s.resyncs);
     let _ = writeln!(out, "discarded_bytes={}", s.discarded_bytes);
+    let _ = writeln!(out, "cut_bytes={}", s.cut_bytes);
     let _ = writeln!(out, "accounting_ok={}", s.accounting_ok);
     let _ = writeln!(out, "seq_gaps={}", s.seq_gaps);
     match s.first_gap {
@@ -346,15 +358,46 @@ mod tests {
     }
 
     #[test]
-    fn truncated_final_frame_fails() {
-        let mut b = stream(&[(0, "a"), (1, "b")]);
+    fn truncated_final_frame_passes() {
+        let st = status(0);
+        let mut b = stream(&[(0, "a"), (1, &st)]);
         let last = frame(2, "cccc");
         b.extend_from_slice(&last[..last.len() - 3]);
         let c = run(&b);
         assert_eq!(c.summary.records, 2);
-        assert!(c.summary.discarded_bytes > 0);
+        assert!(c.summary.cut_bytes > 0);
+        assert_eq!(c.summary.cut_bytes, c.summary.discarded_bytes);
         assert!(c.summary.accounting_ok);
-        assert!(!verdict(&c.summary, &Policy::default()).is_pass());
+        assert!(verdict(&c.summary, &Policy::default()).is_pass());
+    }
+
+    #[test]
+    fn corruption_before_a_cut_final_frame_still_fails() {
+        let st = status(0);
+        let mut b = stream(&[(0, "a"), (1, "bbbbbb"), (2, &st)]);
+        let first = frame(0, "a").len();
+        b[first + 25] ^= 0x01;
+        b.extend_from_slice(&frame(3, "tail")[..7]);
+        let c = run(&b);
+        assert_eq!(c.summary.cut_bytes, 7);
+        let lost = c.summary.discarded_bytes - 7;
+        assert_eq!(
+            verdict(&c.summary, &Policy::default()),
+            Verdict::Fail(vec![Reason::BadFrames(1), Reason::DiscardedBytes(lost)])
+        );
+    }
+
+    #[test]
+    fn junk_tail_fails() {
+        let st = status(0);
+        let mut b = stream(&[(0, &st)]);
+        b.extend_from_slice(b"junk");
+        let c = run(&b);
+        assert_eq!(c.summary.cut_bytes, 0);
+        assert_eq!(
+            verdict(&c.summary, &Policy::default()),
+            Verdict::Fail(vec![Reason::DiscardedBytes(4)])
+        );
     }
 
     #[test]
@@ -524,7 +567,7 @@ mod tests {
         let second = frame(1, "hi").len();
         let expected = format!(
             "asperitas-rig capture v1\nrecords=2\nbytes_pushed={}\nbad_frames=0\nresyncs=0\n\
-             discarded_bytes=0\naccounting_ok=true\nseq_gaps=0\nfirst_gap=none\nrestarts=0\n\
+             discarded_bytes=0\ncut_bytes=0\naccounting_ok=true\nseq_gaps=0\nfirst_gap=none\nrestarts=0\n\
              status_records=0\nunparsed_status=0\nfirst_unparsed_status=none\ndevice_dropped=unknown\nverdict=fail no_status_record\n--\n\
              I 00000000 0 BOOT proto=1\nI 00000001 10 hi\n",
             first + second

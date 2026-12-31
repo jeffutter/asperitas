@@ -153,6 +153,7 @@ impl<'s> InboundFeed<'s> {
                 resyncs: 0,
                 discarded_bytes: 0,
                 lead_discarded: 0,
+                cut_discarded: 0,
                 framed_bytes: 0,
             },
             stats,

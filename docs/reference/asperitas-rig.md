@@ -37,11 +37,16 @@ and no artifact is written.
 
 ## What fails a capture
 
-- any bad frame, or any discarded byte (including garbage before the first valid frame);
+- any bad frame, or any discarded byte (including garbage before the first valid frame), other
+  than a last frame cut short by the end of `--duration`;
 - a byte accounting mismatch (`accounting_ok=false`);
 - device-reported drops (`dropped_full`, summed over boots from the last `STATUS` record
   of each) above `--max-drops`;
 - no parsed `STATUS` record at all (the rig always requires one, so a silent device fails).
+
+The deadline usually lands inside a frame on a busy console. That unfinished frame is counted in
+`discarded_bytes` and again in `cut_bytes`, and only `discarded_bytes - cut_bytes` can fail the
+capture (it is the number in the `discarded_bytes=N` reason).
 
 Sequence gaps (`seq_gaps`) and restarts (`restarts`, a gap at a `BOOT` record) are
 reported but do not fail on their own. Read them when the ticket cares about continuity.
@@ -58,6 +63,7 @@ bytes_pushed=38120
 bad_frames=0
 resyncs=0
 discarded_bytes=0
+cut_bytes=0
 accounting_ok=true
 seq_gaps=0
 first_gap=none

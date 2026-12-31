@@ -264,6 +264,32 @@ mod tests {
     }
 
     #[test]
+    fn frame_cut_by_the_deadline_is_not_a_failure() {
+        let d = tempfile::tempdir().unwrap();
+        let judge = |data: Vec<u8>| {
+            run(
+                Deadline::new(
+                    Flaky {
+                        script: vec![Ok(data)],
+                    },
+                    Instant::now() + Duration::from_millis(100),
+                ),
+                &Policy::default(),
+                &d.path().join("o"),
+                &mut Vec::new(),
+            )
+            .unwrap()
+        };
+        let mut data = frame(0, "BOOT proto=1 fw=x");
+        data.extend(frame(1, &status(0)));
+        let next = frame(2, "cut here");
+        data.extend_from_slice(&next[..next.len() / 2]);
+        assert_eq!(judge(data.clone()), Outcome::Pass);
+        data[25] ^= 1;
+        assert_eq!(judge(data), Outcome::Fail);
+    }
+
+    #[test]
     fn early_end_of_stream_is_error_not_verdict() {
         let mut b = frame(0, "hi");
         b.extend(frame(1, &status(0)));

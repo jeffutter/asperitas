@@ -662,7 +662,7 @@ impl Record<'_> {
     }
 }
 
-/// What a [`Decoder`] saw, in five counters that each answer one question.
+/// What a [`Decoder`] saw, in counters that each answer one question.
 ///
 /// Read these only after [`Decoder::finish`] — see there. The accounting law
 ///
@@ -689,6 +689,11 @@ pub struct Stats {
     /// of a stream joined mid-flight, such as the tail of a record cut by attaching late.
     /// Always at most `discarded_bytes`; equal to it when no record ever validated.
     pub lead_discarded: u64,
+    /// The part of `discarded_bytes` that [`Decoder::finish`] found to be an unterminated
+    /// record: the stream ended inside it. It starts with `~`, holds no CRLF, is shorter than
+    /// [`MAX_FRAME`], and as much of the fixed prefix as arrived matches the grammar. A reader
+    /// that chose where to stop listening may discount these; to any other they are lost bytes.
+    pub cut_discarded: u64,
     /// Bytes that made up validated records, start marker through CRLF. Together with
     /// `discarded_bytes` and [`Decoder::buffered`] this accounts for every byte pushed.
     pub framed_bytes: u64,
@@ -825,6 +830,7 @@ impl Decoder {
                 resyncs: 0,
                 discarded_bytes: 0,
                 lead_discarded: 0,
+                cut_discarded: 0,
                 framed_bytes: 0,
             },
         }
@@ -944,8 +950,12 @@ impl Decoder {
     /// unframed terminal text after the last record, leaves those bytes sitting in
     /// [`buffered`](Decoder::buffered) — and printing `discarded_bytes = 0` there is
     /// precisely the lie this protocol exists to prevent. After `finish()` those bytes
-    /// are counted, `buffered()` is zero, and the law still holds.
+    /// are counted, `buffered()` is zero, and the law still holds. A window that is a record
+    /// cut short is counted in [`Stats::cut_discarded`] as well.
     pub fn finish(&mut self) {
+        if self.in_candidate && is_cut_record(&self.buf[..self.len]) {
+            self.stats.cut_discarded += self.len as u64;
+        }
         self.discard_front(self.len);
         self.in_candidate = false;
     }
@@ -1082,7 +1092,7 @@ impl Decoder {
         let Some(crc_field) = parse_hex(&buf[q - 4..q]) else {
             return Decision::Reject;
         };
-        if !matches!(buf[1], b'I' | b'W' | b'E' | b'D' | b'T') {
+        if !is_level_letter(buf[1]) {
             return Decision::Reject;
         }
         if buf[2] != b' ' || buf[11] != b' ' || buf[20] != b' ' {
@@ -1153,6 +1163,28 @@ impl Decoder {
         self.queue_bodies[slot][..frame.body_len]
             .copy_from_slice(&self.buf[PREFIX_LEN..PREFIX_LEN + frame.body_len]);
     }
+}
+
+fn is_level_letter(byte: u8) -> bool {
+    matches!(byte, b'I' | b'W' | b'E' | b'D' | b'T')
+}
+
+/// Whether `window` could be the start of a record whose remaining bytes never arrived.
+fn is_cut_record(window: &[u8]) -> bool {
+    window.first() == Some(&b'~')
+        && window.len() < MAX_FRAME
+        && find_crlf(window).is_none()
+        && window
+            .iter()
+            .enumerate()
+            .take(PREFIX_LEN)
+            .skip(1)
+            .all(|(at, &byte)| match at {
+                1 => is_level_letter(byte),
+                2 | 11 | 20 => byte == b' ',
+                3..=10 => parse_hex(&[byte]).is_some(),
+                _ => byte.is_ascii_digit(),
+            })
 }
 
 fn find_byte(haystack: &[u8], needle: u8) -> Option<usize> {
@@ -1465,6 +1497,7 @@ mod tests {
                 resyncs: 0,
                 discarded_bytes: 0,
                 lead_discarded: 0,
+                cut_discarded: 0,
                 framed_bytes: enc.len as u64,
             },
             "a clean capture must report a clean capture"
@@ -1531,6 +1564,59 @@ mod tests {
         assert_eq!(decoder.buffered(), 0);
         assert_eq!(decoder.stats().discarded_bytes, truncated.len() as u64);
         assert_eq!(decoder.stats().records, 0);
+    }
+
+    /// The stats after one push of `bytes` and two calls to `finish`.
+    fn finished(bytes: &[u8]) -> Stats {
+        let mut decoder = Decoder::new();
+        assert_eq!(decoder.push(bytes), bytes.len());
+        while decoder.next_record().is_some() {}
+        decoder.finish();
+        let stats = decoder.stats();
+        decoder.finish();
+        assert_eq!(decoder.stats(), stats, "finish() is idempotent");
+        stats
+    }
+
+    #[test]
+    fn a_record_cut_at_any_offset_is_counted_as_cut() {
+        let (out, enc) = encoded(Level::Info, 0x42, 4567, b"ENC +1");
+        for cut in 1..enc.len {
+            let s = finished(&out[..cut]);
+            assert_eq!(
+                (s.cut_discarded, s.discarded_bytes, s.bad_frames),
+                (cut as u64, cut as u64, 0),
+                "cut at {cut}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tail_that_is_not_a_record_prefix_is_not_cut() {
+        for tail in [
+            &b"junk"[..],
+            b"~X",
+            b"~I-",
+            b"~I 0000004G",
+            b"~I 00000042 0000a",
+            b"~I 00000042 00004567x",
+        ] {
+            let s = finished(tail);
+            assert_eq!(s.cut_discarded, 0, "{tail:?}");
+            assert_eq!(s.discarded_bytes, tail.len() as u64, "{tail:?}");
+        }
+    }
+
+    #[test]
+    fn corruption_before_a_cut_tail_is_not_counted_as_cut() {
+        let (mut out, enc) = encoded(Level::Info, 1, 2, b"hello");
+        out[PREFIX_LEN] ^= 1;
+        let mut bytes = out[..enc.len].to_vec();
+        bytes.extend_from_slice(&out[..10]);
+        let s = finished(&bytes);
+        assert_eq!(s.bad_frames, 1);
+        assert_eq!(s.cut_discarded, 10);
+        assert_eq!(s.discarded_bytes, bytes.len() as u64);
     }
 
     #[test]
