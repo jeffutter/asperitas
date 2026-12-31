@@ -53,6 +53,9 @@ In `drone-echo` the drone's `gate` is the pedal for the echo too:
   more than half an echo length): the smear holds part of a note back, and waiting for it brings a note
   caught right after it was played back at its full level. A release during the wait ends it, so a
   quick tap still brings the note back.
+- **Pressed again** within one echo length of the last press: what is playing goes on, and what was
+  played in between comes with the next echo, along with what the first press caught. A catch still
+  waiting for the smear waits again from the new press.
 - **Held:** what is played is recorded.
 - **Released:** recording stops. The feedback goes on, so the tail rings out beside the fading pad.
 

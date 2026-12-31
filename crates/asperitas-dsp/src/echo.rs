@@ -53,6 +53,11 @@
 //! pedal ends a wait at once. The grain that fades out does not hear the new stretch, so the press
 //! does not click.
 //!
+//! A press less than one grain length after the last one stretches that press's catch up to the new
+//! one, taking in what was played with the pedal up between them, so that a quick re-press loses
+//! nothing. A catch that already has its grain is not restarted: that grain plays on and the next one
+//! takes the longer stretch.
+//!
 //! An echo nobody calls `set_held` on is always held.
 //!
 //! # Guarantees
@@ -293,7 +298,8 @@ pub(crate) fn one_pole(corner_hz: f32, sample_rate_hz: f32) -> f32 {
 }
 
 /// The stretch of history a press lets in: from `length` samples before the one numbered `at`, the
-/// first of the press, up to the one numbered `until`.
+/// first of the press, up to the one numbered `until`. Presses in quick succession share one, with
+/// `at` the latest of them.
 #[derive(Clone, Copy)]
 struct Catch {
     at: u64,
@@ -535,18 +541,31 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
         if !held {
             self.since_release = 0;
             // A tap shorter than the wait still brings back what was played, and nothing after it.
-            if let Some(press) = &mut self.press {
-                press.until = press.until.min(self.clock);
+            for catch in [&mut self.press, &mut self.catch].into_iter().flatten() {
+                catch.until = catch.until.min(self.clock);
             }
             return;
         }
         let just_played = self.length.min(self.since_release).min(self.written);
-        if just_played > 0 && self.controls.value(ON) >= 0.5 {
-            self.press = Some(Catch {
-                at: self.clock,
-                length: just_played,
-                until: self.clock + self.smear_length() as u64,
-            });
+        if just_played == 0 || self.controls.value(ON) < 0.5 {
+            return;
+        }
+        let new = Catch {
+            at: self.clock,
+            length: just_played,
+            until: self.clock + self.smear_length() as u64,
+        };
+        // Replacing a young catch would drop what it has not played yet, which was never recorded
+        // to the line.
+        let young = |old: &Catch| new.at - old.at < self.length as u64;
+        let extend = |old: Catch| Catch {
+            length: (new.at - old.at) as usize + old.length,
+            ..new
+        };
+        match (self.press, self.catch) {
+            (Some(pending), _) if young(&pending) => self.press = Some(extend(pending)),
+            (None, Some(playing)) if young(&playing) => self.catch = Some(extend(playing)),
+            _ => self.press = Some(new),
         }
     }
 
@@ -1200,12 +1219,17 @@ mod tests {
         x
     }
 
-    /// The left channel of the echoes of `x`, smeared all the way and with nothing but the echo
-    /// itself, with the pedal moved at each `(seconds, down)`. It starts down.
-    fn pedalled(length_ms: f32, x: &[f32], pedal: &[(f32, bool)]) -> (Echo<Vec<f32>>, Vec<f32>) {
+    /// The left channel of the echoes of `x`, with nothing but the echo itself, with the pedal moved
+    /// at each `(seconds, down)`. It starts down.
+    fn pedalled(
+        length_ms: f32,
+        smear: f32,
+        x: &[f32],
+        pedal: &[(f32, bool)],
+    ) -> (Echo<Vec<f32>>, Vec<f32>) {
         let c = controls(&[
             (LENGTH, length_ms),
-            (SMEAR, 1.0),
+            (SMEAR, smear),
             (OCTAVES, 0.0),
             (FEEDBACK, 0.0),
             (MIX, 1.0),
@@ -1235,8 +1259,8 @@ mod tests {
     /// next grain.
     fn press_against_held(note: (f32, f32)) -> f32 {
         let x = bursts(&[note], 3.0);
-        let (_, held) = pedalled(1000.0, &x, &[]);
-        let (_, pressed) = pedalled(1000.0, &x, &[(0.0, false), (0.4, true)]);
+        let (_, held) = pedalled(1000.0, 1.0, &x, &[]);
+        let (_, pressed) = pedalled(1000.0, 1.0, &x, &[(0.0, false), (0.4, true)]);
         let heard = span(0.4, 3.0);
         10.0 * libm::log10f(energy(&pressed[heard.clone()]) / energy(&held[heard]))
     }
@@ -1256,7 +1280,7 @@ mod tests {
 
     #[test]
     fn what_is_recorded_does_not_also_go_to_the_history() {
-        let (e, _) = pedalled(1000.0, &bursts(&[(0.5, 0.6)], 1.5), &[]);
+        let (e, _) = pedalled(1000.0, 1.0, &bursts(&[(0.5, 0.6)], 1.5), &[]);
         let line = &e.buffer[..e.line];
         let history = &e.buffer[e.line..2 * e.line];
         // From well after the recording has faded in.
@@ -1269,8 +1293,70 @@ mod tests {
     #[test]
     fn a_tap_catches_what_was_played_and_nothing_after_it() {
         let tap = [(0.0, false), (0.4, true), (0.45, false)];
-        let (_, alone) = pedalled(1000.0, &bursts(&[(0.28, 0.3)], 2.5), &tap);
-        let (_, more) = pedalled(1000.0, &bursts(&[(0.28, 0.3), (0.6, 0.7)], 2.5), &tap);
+        let (_, alone) = pedalled(1000.0, 1.0, &bursts(&[(0.28, 0.3)], 2.5), &tap);
+        let (_, more) = pedalled(1000.0, 1.0, &bursts(&[(0.28, 0.3), (0.6, 0.7)], 2.5), &tap);
+        assert!(energy(&alone) > 1.0, "{}", energy(&alone));
+        let apart = alone
+            .iter()
+            .zip(&more)
+            .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+        assert!(apart < 1e-4, "{apart}");
+    }
+
+    /// Down at 0.4 s, up 1 ms later and down again 1 ms after that.
+    const RE_PRESS: [(f32, bool); 4] = [(0.0, false), (0.4, true), (0.401, false), (0.402, true)];
+
+    /// Energy from `from_s` to 3 s of the echoes of `x` in grains of 1 s, in dB over that with
+    /// `against` as the pedal.
+    fn level_against(
+        smear: f32,
+        from_s: f32,
+        x: &[f32],
+        pedal: &[(f32, bool)],
+        against: &[(f32, bool)],
+    ) -> f32 {
+        let heard = |pedal| energy(&pedalled(1000.0, smear, x, pedal).1[span(from_s, 3.0)]);
+        10.0 * libm::log10f(heard(pedal) / heard(against))
+    }
+
+    /// Without smear, so that nothing of the note is left in the all-pass stages to stand in for a
+    /// lost catch.
+    #[test]
+    fn a_quick_re_press_keeps_the_catch() {
+        let x = bursts(&[(0.28, 0.3)], 3.0);
+        let db = level_against(0.0, 0.4, &x, &RE_PRESS, &[(0.0, false), (0.4, true)]);
+        assert!(db.abs() < 1.5, "{db} dB");
+    }
+
+    /// The grain at 0.98 s starts before the smear's wait after the first press is over.
+    #[test]
+    fn a_re_press_while_the_catch_waits_keeps_it() {
+        let x = bursts(&[(0.87, 0.89)], 3.0);
+        let again = [(0.0, false), (0.985, true), (0.986, false), (0.987, true)];
+        let db = level_against(1.0, 0.985, &x, &again, &[(0.0, false), (0.985, true)]);
+        assert!(db.abs() < 0.5, "{db} dB");
+    }
+
+    /// One note before the first press and one with the pedal up before the second. Either one lost
+    /// is 3 dB down, either one twice about 2 dB up.
+    #[test]
+    fn a_re_press_brings_what_was_played_in_between_and_nothing_twice() {
+        let x = bursts(&[(0.28, 0.3), (0.6, 0.7)], 3.0);
+        let again = [(0.0, false), (0.4, true), (0.45, false), (0.75, true)];
+        let db = level_against(1.0, 0.4, &x, &again, &[]);
+        assert!(db.abs() < 1.5, "{db} dB");
+    }
+
+    #[test]
+    fn a_release_after_a_re_press_ends_the_catch() {
+        let pedal: Vec<_> = RE_PRESS.into_iter().chain([(0.45, false)]).collect();
+        let (_, alone) = pedalled(1000.0, 1.0, &bursts(&[(0.28, 0.3)], 2.5), &pedal);
+        let (_, more) = pedalled(
+            1000.0,
+            1.0,
+            &bursts(&[(0.28, 0.3), (0.6, 0.7)], 2.5),
+            &pedal,
+        );
         assert!(energy(&alone) > 1.0, "{}", energy(&alone));
         let apart = alone
             .iter()
@@ -1282,8 +1368,8 @@ mod tests {
     #[test]
     fn a_short_grain_still_catches_the_note_just_before_the_press() {
         let x = bursts(&[(0.38, 0.4)], 1.0);
-        let (_, caught) = pedalled(100.0, &x, &[(0.0, false), (0.4, true)]);
-        let (_, missed) = pedalled(100.0, &x, &[(0.0, false)]);
+        let (_, caught) = pedalled(100.0, 1.0, &x, &[(0.0, false), (0.4, true)]);
+        let (_, missed) = pedalled(100.0, 1.0, &x, &[(0.0, false)]);
         assert!(energy(&caught) > 1.0, "{}", energy(&caught));
         assert!(energy(&missed) < 1e-6, "{}", energy(&missed));
     }
