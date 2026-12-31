@@ -11,7 +11,7 @@ use cpal::{
     SupportedStreamConfigRange,
 };
 use ringbuf::traits::{Consumer, Observer, Producer, Split};
-use ringbuf::HeapRb;
+use ringbuf::{HeapCons, HeapRb};
 
 use crate::recorder::{RecordTap, Recorder};
 use asperitas_live::errors::{Direction, StreamErrors};
@@ -108,6 +108,102 @@ fn write_interleaved(frames: &[Frame], data: &mut [f32], channels: usize) {
     }
 }
 
+/// The line-in output callback, free of any device so it can be driven directly.
+struct LineIn {
+    consumer: HeapCons<f32>,
+    sync: RingSync,
+    capacity: usize,
+    engine: Engine,
+    tap: Option<RecordTap>,
+    channels: usize,
+    counters: Arc<Counters>,
+    errors: Arc<StreamErrors>,
+    reported_size: bool,
+    mono: Vec<f32>,
+    scratch_in: Vec<Frame>,
+    scratch_out: Vec<Frame>,
+}
+
+impl LineIn {
+    fn new(
+        consumer: HeapCons<f32>,
+        engine: Engine,
+        tap: Option<RecordTap>,
+        channels: usize,
+        counters: Arc<Counters>,
+        errors: Arc<StreamErrors>,
+    ) -> Self {
+        let capacity = consumer.capacity().get();
+        Self {
+            consumer,
+            sync: RingSync::new(capacity),
+            capacity,
+            engine,
+            tap,
+            channels,
+            counters,
+            errors,
+            reported_size: false,
+            mono: vec![0.0; MAX_SLICE],
+            scratch_in: vec![[0.0; 2]; MAX_SLICE],
+            scratch_out: vec![[0.0; 2]; MAX_SLICE],
+        }
+    }
+
+    /// Fill one interleaved output buffer from the ring. Never allocates.
+    fn fill(&mut self, data: &mut [f32]) {
+        let total = data.len() / self.channels;
+        // Hold back until one host buffer is queued, and again after an underrun; drop surplus at
+        // the start and whenever the ring fills past its high-water mark, so clock drift does not
+        // turn into latency.
+        match self.sync.decide(self.consumer.occupied_len(), total) {
+            RingAction::Wait => {
+                data.fill(0.0);
+                if let Some(tap) = self.tap.as_mut() {
+                    tap.push_silence(total);
+                }
+                if !self.reported_size && self.sync.cannot_prime(total) {
+                    // The ring can never hold the buffer this callback wants, so it would stay
+                    // silent without any counter moving.
+                    self.errors.oversize_buffer(total, self.capacity);
+                    self.reported_size = true;
+                }
+                return;
+            }
+            RingAction::Run => {}
+            RingAction::Trim(surplus) => {
+                self.consumer.skip(surplus);
+                self.counters.trims.fetch_add(1, Ordering::Relaxed);
+            }
+            RingAction::Prime(surplus) => {
+                self.consumer.skip(surplus);
+            }
+        }
+        let mut short = false;
+        for out in data.chunks_mut(MAX_SLICE * self.channels) {
+            let n = out.len() / self.channels;
+            let got = self.consumer.pop_slice(&mut self.mono[..n]);
+            if got < n {
+                short = true;
+                self.mono[got..n].fill(0.0);
+            }
+            for (f, &s) in self.scratch_in[..n].iter_mut().zip(&self.mono[..n]) {
+                *f = [s, s];
+            }
+            self.engine
+                .render(&self.scratch_in[..n], &mut self.scratch_out[..n]);
+            if let Some(tap) = self.tap.as_mut() {
+                tap.push(&self.scratch_out[..n]);
+            }
+            write_interleaved(&self.scratch_out[..n], out, self.channels);
+        }
+        if short {
+            self.sync.underrun();
+            self.counters.underruns.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
 /// Start the streams running `effect`, whose control surface `slot` holds, hand the slot and a
 /// reader of the latest fatal stream error to `wait`
 /// (which returns when the session ends), then stop the streams and print the counters and that
@@ -151,8 +247,6 @@ pub fn run(
         None => (None, None),
     };
 
-    let mut scratch_in = vec![[0.0f32; 2]; MAX_SLICE];
-    let mut scratch_out = vec![[0.0f32; 2]; MAX_SLICE];
     let mut streams: Vec<Stream> = Vec::new();
 
     let out_stream = if live {
@@ -170,7 +264,7 @@ pub fn run(
         let in_channels = in_cfg.channels() as usize;
         let in_conf = stream_config(&in_cfg, buffer);
         let capacity = ring_capacity(in_conf.buffer_size, out_conf.buffer_size);
-        let (mut producer, mut consumer) = HeapRb::<f32>::new(capacity).split();
+        let (mut producer, consumer) = HeapRb::<f32>::new(capacity).split();
 
         let overruns = counters.clone();
         let mut in_mono = vec![0.0f32; MAX_SLICE];
@@ -197,65 +291,22 @@ pub fn run(
             .map_err(|e| format!("cannot open input stream: {e}"))?;
         streams.push(in_stream);
 
-        let underruns = counters.clone();
-        let trims = counters.clone();
-        let mut sync = RingSync::new(capacity);
-        let mut reported_size = false;
-        let size_errors = errors.clone();
-        let mut mono = vec![0.0f32; MAX_SLICE];
+        let mut line_in = LineIn::new(
+            consumer,
+            engine,
+            tap,
+            out_channels,
+            counters.clone(),
+            errors.clone(),
+        );
         out_dev.build_output_stream(
             out_conf,
-            move |data: &mut [f32], _| {
-                let total = data.len() / out_channels;
-                // Hold back until one host buffer is queued, and again after an underrun; drop
-                // surplus at the start and whenever the ring fills past its high-water mark, so
-                // clock drift does not turn into latency.
-                match sync.decide(consumer.occupied_len(), total) {
-                    RingAction::Wait => {
-                        data.fill(0.0);
-                        if !reported_size && sync.cannot_prime(total) {
-                            // The ring can never hold the buffer this callback wants, so it
-                            // would stay silent without any counter moving.
-                            size_errors.oversize_buffer(total, capacity);
-                            reported_size = true;
-                        }
-                        return;
-                    }
-                    RingAction::Run => {}
-                    RingAction::Trim(surplus) => {
-                        consumer.skip(surplus);
-                        trims.trims.fetch_add(1, Ordering::Relaxed);
-                    }
-                    RingAction::Prime(surplus) => {
-                        consumer.skip(surplus);
-                    }
-                }
-                let mut short = false;
-                for out in data.chunks_mut(MAX_SLICE * out_channels) {
-                    let n = out.len() / out_channels;
-                    let got = consumer.pop_slice(&mut mono[..n]);
-                    if got < n {
-                        short = true;
-                        mono[got..n].fill(0.0);
-                    }
-                    for (f, &s) in scratch_in[..n].iter_mut().zip(&mono[..n]) {
-                        *f = [s, s];
-                    }
-                    engine.render(&scratch_in[..n], &mut scratch_out[..n]);
-                    if let Some(tap) = tap.as_mut() {
-                        tap.push(&scratch_out[..n]);
-                    }
-                    write_interleaved(&scratch_out[..n], out, out_channels);
-                }
-                if short {
-                    sync.underrun();
-                    underruns.underruns.fetch_add(1, Ordering::Relaxed);
-                }
-            },
+            move |data: &mut [f32], _| line_in.fill(data),
             error_callback(&errors, Direction::Output),
             None,
         )
     } else {
+        let mut scratch_out = vec![[0.0f32; 2]; MAX_SLICE];
         out_dev.build_output_stream(
             out_conf,
             move |data: &mut [f32], _| {
@@ -322,6 +373,66 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::recorder::Summary;
+    use asperitas_dsp::asperitas::Controls;
+
+    #[test]
+    fn line_in_records_every_frame_sent_to_the_device() {
+        // Not two channels, so a sample count cannot pass for a frame count.
+        const CHANNELS: usize = 4;
+        const FRAMES: usize = 128;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.wav");
+        let (recorder, tap) = Recorder::start(&path).unwrap();
+        let (mut producer, consumer) = HeapRb::<f32>::new(MIN_RING_FRAMES).split();
+        let engine = Engine::with_effect(
+            EffectKind::Asperitas,
+            Source::External,
+            Arc::new(ControlSlot::new(&Controls::default())),
+        );
+        let mut line_in = LineIn::new(
+            consumer,
+            engine,
+            Some(tap),
+            CHANNELS,
+            Arc::default(),
+            Arc::default(),
+        );
+        let mut played = Vec::new();
+        let mut callback = |line_in: &mut LineIn| {
+            let mut data = vec![1.0f32; FRAMES * CHANNELS];
+            line_in.fill(&mut data);
+            played.extend(data.chunks_exact(CHANNELS).map(|c| [c[0], c[1]]));
+        };
+
+        callback(&mut line_in); // waiting to prime
+        producer.push_slice(&[0.5; FRAMES + FRAMES / 2]);
+        callback(&mut line_in); // runs
+        callback(&mut line_in); // underruns
+        callback(&mut line_in); // waiting again
+        drop(line_in);
+
+        let summary = recorder.finish().unwrap();
+        assert_eq!(
+            summary,
+            Summary {
+                frames_written: 4 * FRAMES as u64,
+                frames_dropped: 0
+            }
+        );
+        let recorded: Vec<f32> = hound::WavReader::open(&path)
+            .unwrap()
+            .samples::<f32>()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(recorded, played.as_flattened());
+        let silent = |callback: usize| {
+            played[callback * FRAMES..][..FRAMES]
+                .iter()
+                .all(|f| *f == [0.0; 2])
+        };
+        assert_eq!([0, 1, 2, 3].map(silent), [true, false, false, true]);
+    }
 
     #[test]
     fn ring_capacity_follows_the_larger_stream() {

@@ -1,4 +1,4 @@
-//! `--record`: write what the engine hands to the audio device into a WAV file.
+//! `--record`: write what is sent to the audio device, silence included, into a WAV file.
 //!
 //! The audio callback must not allocate or touch the disk, so it only pushes into a lock-free
 //! ring ([`RecordTap`]) and a writer thread drains the ring into the file. When the writer falls
@@ -33,13 +33,22 @@ impl RecordTap {
     /// Queue `frames` for the writer, clamped to [-1, 1] as the device boundary does. Wait-free;
     /// frames that do not fit are dropped and counted.
     pub fn push(&mut self, frames: &[Frame]) {
+        self.queue(frames.iter().map(|f| f.map(|s| s.clamp(-1.0, 1.0))));
+    }
+
+    /// Queue `frames` frames of silence, as [`push`](Self::push) does.
+    pub fn push_silence(&mut self, frames: usize) {
+        self.queue(std::iter::repeat_n([0.0; 2], frames));
+    }
+
+    fn queue(&mut self, frames: impl Iterator<Item = Frame>) {
         let mut dropped = 0;
         for frame in frames {
             if self.producer.vacant_len() < 2 {
                 dropped += 1;
                 continue;
             }
-            self.producer.push_slice(&frame.map(|s| s.clamp(-1.0, 1.0)));
+            self.producer.push_slice(&frame);
         }
         if dropped > 0 {
             self.dropped.fetch_add(dropped, Ordering::Relaxed);

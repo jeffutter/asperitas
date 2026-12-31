@@ -120,12 +120,14 @@ drone (`crates/asperitas-live/tests/equivalence_drone_echo.rs` and `no_alloc.rs`
 
 ## Recording
 
-`--record out.wav` writes the frames the engine hands to the device, so a session with knob moves can
+`--record out.wav` writes every frame sent to the device, so a session with knob moves can
 be listened to afterwards without a loopback cable. The audio callback only pushes into a lock-free
 ring and a writer thread does the file I/O. On exit it prints the frames written and dropped; frames
 are dropped (and counted) only if the writer falls two seconds behind, so a nonzero count means the
-file has gaps. The file is the engine's output, not what the device played: it cannot show glitches
-from the host buffer or the audio path, which you hear on the live output.
+file has gaps. With line-in, the silence sent while waiting for input (at the start and after an
+underrun) is recorded too, so the file's length follows the output stream. The file is what was
+handed to the device, not what the device played: it cannot show glitches from the host buffer or the
+audio path, which you hear on the live output.
 
 ## Knob view
 
