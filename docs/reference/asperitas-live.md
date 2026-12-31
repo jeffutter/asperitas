@@ -129,6 +129,9 @@ underrun) is recorded too, so the file's length follows the output stream. The f
 handed to the device, not what the device played: it cannot show glitches from the host buffer or the
 audio path, which you hear on the live output.
 
+A WAV holds at most 4 GiB, so the recording stops at about 3.1 hours. The file is closed there,
+the session keeps running, and the status line and the exit report say that the recording stopped.
+
 ## Knob view
 
 On a terminal the knobs are live. For `asperitas`, `q`/`a` raise/lower cutoff and `w`/`s` raise/lower

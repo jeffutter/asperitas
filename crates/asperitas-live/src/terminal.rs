@@ -93,7 +93,7 @@ fn draw(out: &mut impl Write, lines: &[String], redraw: bool) -> io::Result<()> 
 
 /// Block until the session ends. On a terminal that is esc, ctrl-c or `seconds`, while key
 /// presses write knob positions into `slot`; otherwise the knobs stay fixed and the session
-/// ends after `seconds` or on Enter; `error` reports the latest stream error for the view; with stdin closed and no `seconds` it runs until killed.
+/// ends after `seconds` or on Enter; `error` reports the message for the view's status line; with stdin closed and no `seconds` it runs until killed.
 pub fn wait<C: ViewSurface>(
     slot: &ControlSlot,
     error: &dyn Fn() -> Option<String>,

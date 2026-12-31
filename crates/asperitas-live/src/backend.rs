@@ -29,6 +29,9 @@ const MIN_RING_FRAMES: usize = 4096;
 /// runs; macOS default buffers can reach a few thousand frames.
 const DEFAULT_BUFFER_RING_FRAMES: usize = 16384;
 
+/// Shown on the knob view's status line and again on exit.
+const LIMIT_MESSAGE: &str = "recording stopped: WAV size limit reached";
+
 #[derive(Default)]
 struct Counters {
     /// Output callbacks that found the ring short.
@@ -205,7 +208,7 @@ impl LineIn {
 }
 
 /// Start the streams running `effect`, whose control surface `slot` holds, hand the slot and a
-/// reader of the latest fatal stream error to `wait`
+/// reader of the status message (the latest fatal stream error, else a full recording) to `wait`
 /// (which returns when the session ends), then stop the streams and print the counters and that
 /// error. With `record`, the frames handed to the device are also written to that WAV.
 pub fn run(
@@ -337,7 +340,12 @@ pub fn run(
         if live { "line-in" } else { "looping clip" }
     );
 
-    let waited = wait(&slot, &|| errors.message());
+    let waited = wait(&slot, &|| {
+        errors.message().or_else(|| {
+            let full = recorder.as_ref().is_some_and(Recorder::limit_reached);
+            full.then(|| LIMIT_MESSAGE.to_string())
+        })
+    });
     drop(streams);
     let recorded = recorder.map(Recorder::finish);
 
@@ -362,6 +370,9 @@ pub fn run(
             path.display(),
             summary.frames_dropped
         );
+        if summary.limit_reached {
+            println!("{LIMIT_MESSAGE}");
+        }
     }
     waited?;
     if errors.failed() {
@@ -417,7 +428,8 @@ mod tests {
             summary,
             Summary {
                 frames_written: 4 * FRAMES as u64,
-                frames_dropped: 0
+                frames_dropped: 0,
+                limit_reached: false
             }
         );
         let recorded: Vec<f32> = hound::WavReader::open(&path)
