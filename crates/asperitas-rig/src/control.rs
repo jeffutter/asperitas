@@ -870,6 +870,15 @@ mod tests {
         );
     }
 
+    /// A port with nothing more to say: every read times out.
+    struct Idle;
+    impl Read for Idle {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            std::thread::sleep(Duration::from_millis(2));
+            Err(io::ErrorKind::TimedOut.into())
+        }
+    }
+
     #[test]
     fn rejected_set_fails_the_run() {
         let w = Arc::new(Mutex::new(Vec::new()));
@@ -878,7 +887,7 @@ mod tests {
         a.extend(reply_frame(2, Reply::Error(ErrorCode::BadKnob)));
         let d = tempfile::tempdir().unwrap();
         let o = run_override(
-            &a[..],
+            a.as_slice().chain(Idle),
             Tee(w.clone()),
             &OverridePlan {
                 from: 0.5,

@@ -80,6 +80,10 @@ pub fn pick_device(
 /// Timeouts from the inner reader (a serial port with a short read timeout) are turned into
 /// `Interrupted`, which `capture` retries; they never end the capture early. The deadline is
 /// re-checked on every call, so an idle port still stops on time.
+///
+/// `Ok(0)` for a non-empty buffer means the deadline has passed. An inner reader that ends
+/// before then is an [`io::ErrorKind::UnexpectedEof`] error, so a cut-off capture is never
+/// judged as a complete one.
 pub struct Deadline<R> {
     inner: R,
     deadline: Instant,
@@ -98,6 +102,11 @@ impl<R: Read> Read for Deadline<R> {
             return Ok(0);
         }
         match self.inner.read(buf) {
+            // The clock is read again: an end that arrives as the deadline passes is normal.
+            Ok(0) if !buf.is_empty() && Instant::now() < self.deadline => Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "serial port closed before the capture deadline",
+            )),
             Err(e)
                 if matches!(
                     e.kind(),
@@ -148,6 +157,7 @@ pub fn run<R: Read>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control::ControlError;
     use asperitas_wire::frame::{encode, MAX_FRAME};
     use std::time::Duration;
 
@@ -251,6 +261,24 @@ mod tests {
         assert_eq!(o, Outcome::Pass);
         assert!(String::from_utf8(sink).unwrap().contains("verdict=pass"));
         assert!(std::fs::read_to_string(out).unwrap().contains("--\n"));
+    }
+
+    #[test]
+    fn early_end_of_stream_is_error_not_verdict() {
+        let mut b = frame(0, "hi");
+        b.extend(frame(1, &status(0)));
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("o");
+        let err = run(
+            Deadline::new(&b[..], Instant::now() + Duration::from_secs(3600)),
+            &Policy::default(),
+            &out,
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(ControlError::from(err).outcome().code(), 2);
+        assert!(!out.exists());
     }
 
     #[test]

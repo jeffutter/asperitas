@@ -32,6 +32,9 @@ A summary (the artifact header, up to the `--` line) is printed to stdout.
 | 1 | Capture completed but the verdict is `fail`. The artifact is still written. |
 | 2 | Usage, device selection, open, or I/O error. No trustworthy capture exists. |
 
+A port that closes before `--duration` ends (`capture` and `override`) is an I/O error: exit 2,
+and no artifact is written.
+
 ## What fails a capture
 
 - any bad frame, or any discarded byte (including garbage before the first valid frame);
