@@ -384,13 +384,8 @@ async fn run_preset(
                     info!("Preset slot {} saved", slot + 1);
                     PresetOutcome::Saved
                 }
-                Err(error) => {
-                    match error {
-                        preset::SaveError::Timeout => {
-                            info!("Preset slot {} save failed: flash timeout", slot + 1)
-                        }
-                        _ => info!("Preset slot {} save failed", slot + 1),
-                    }
+                Err(_) => {
+                    info!("Preset slot {} save failed", slot + 1);
                     PresetOutcome::Failed
                 }
             }

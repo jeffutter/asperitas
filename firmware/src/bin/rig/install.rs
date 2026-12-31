@@ -15,12 +15,12 @@
 //! daisy-embassy's blocking `read` / `write` / `erase` wait on the chip's WIP bit in an unbounded busy
 //! loop (`wait_for_write`): a stuck chip would hang thread mode, and with it the console that could
 //! say so. The async calls auto-poll the status register in QUADSPI hardware and wake on its match
-//! interrupt, so an erase pause is an await that costs thread mode nothing. Each wait is bounded -
-//! 600 ms per sector erase, 1.6 ms per 256-byte page program, twice the datasheet maxima - and returns
-//! `FlashTimeout`. An install `expect`s it, so a chip that misses one panics, and the panic handler
-//! turns that into a `PANIC` record and a red LED. That is the chosen failure for a measurement
-//! binary: loud and attributable, rather than a silent hang. The library's `flash::AsyncFlash` offers
-//! no blocking method, so none can be called. The one blocking wait left in the image is the driver's own
+//! interrupt, so an erase pause is an await that costs thread mode nothing. Their price is that each
+//! wait is bounded by `with_timeout(..).expect(..)` - 600 ms per sector erase, 1.6 ms per 256-byte page
+//! program, twice the datasheet maxima - so a chip that misses one panics, and the panic handler turns
+//! that into a `PANIC` record and a red LED. That is the chosen failure: loud and attributable, rather
+//! than a silent hang. The library's `flash::AsyncFlash` offers no blocking method, so
+//! none can be called. The one blocking wait left in the image is the driver's own
 //! `reset()` inside `build_async`, run once at boot before audio starts.
 //!
 //! Wall clock is dominated by erases: a full 516,096-byte slot is 127 PCM sectors plus the header
@@ -110,7 +110,6 @@ async fn rewrite_sector(
         Some(data) => flash.write_async(address, data).await,
         None => flash.erase_async(address, SECTOR).await,
     }
-    .expect("rig: flash timed out waiting for the chip");
 }
 
 /// Read `bytes` from `address` in sector-sized chunks and return their CRC-16 and how many bytes
@@ -230,7 +229,7 @@ async fn preset_reply(slot: u8, save: bool) -> asperitas_wire::control::Reply {
         };
         if preset::save(flash, slot, &controls).await.is_err() {
             drop(guard);
-            error!("rig: preset slot {slot} timed out or did not read back as written");
+            error!("rig: preset slot {slot} did not read back as written");
             return Reply::Error(ErrorCode::Corrupt);
         }
     }

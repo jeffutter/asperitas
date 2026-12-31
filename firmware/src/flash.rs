@@ -12,7 +12,6 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-pub use daisy_embassy::flash::FlashTimeout;
 use daisy_embassy::flash::{Flash, FlashBuilder};
 use daisy_embassy::hal::qspi::{Instance, InterruptHandler, QuadDma};
 use daisy_embassy::hal::{self, dma, mode::Async, peripherals::QUADSPI, Peri};
@@ -21,8 +20,7 @@ pub struct AsyncFlash(Flash<'static, Async>);
 
 static BUSY: AtomicBool = AtomicBool::new(false);
 
-/// Whether an erase or program is in progress. It clears when the call returns, including with
-/// [`FlashTimeout`], in which case the chip itself may still be busy.
+/// Whether an erase or program is in progress.
 pub fn busy() -> bool {
     BUSY.load(Ordering::SeqCst)
 }
@@ -63,12 +61,12 @@ impl AsyncFlash {
     }
 
     /// Erases every sector `data` touches, then programs it.
-    pub async fn write_async(&mut self, address: u32, data: &[u8]) -> Result<(), FlashTimeout> {
+    pub async fn write_async(&mut self, address: u32, data: &[u8]) {
         let _busy = Busy::set();
         self.0.write_async(address, data).await
     }
 
-    pub async fn erase_async(&mut self, address: u32, length: u32) -> Result<(), FlashTimeout> {
+    pub async fn erase_async(&mut self, address: u32, length: u32) {
         let _busy = Busy::set();
         self.0.erase_async(address, length).await
     }

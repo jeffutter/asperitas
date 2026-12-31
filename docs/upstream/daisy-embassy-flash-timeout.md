@@ -1,7 +1,7 @@
 # daisy-embassy: async flash calls panic when the chip is slow
 
 Status: not posted. Upstream is <https://github.com/daisy-embassy/daisy-embassy>; master `537f521`
-still panics. This repository carries the change in `vendor/daisy-embassy`.
+still panics. This repository uses upstream unchanged, so a slow chip still panics `main` and `rig`.
 
 The text below is ready to use as an issue or pull request.
 
