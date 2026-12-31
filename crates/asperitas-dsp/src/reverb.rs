@@ -196,6 +196,8 @@ impl Line {
 pub struct Reverb<B: BorrowMut<[f32]>> {
     buffer: B,
     lines: [Line; LINES],
+    /// Whether every line got room in the buffer.
+    complete: bool,
     /// Where each output listens, in samples back.
     taps: [[usize; 7]; 2],
     /// The rate the plate runs at, half the sample rate.
@@ -221,6 +223,7 @@ impl<B: BorrowMut<[f32]>> Reverb<B> {
         let mut reverb = Self {
             buffer,
             lines: [Line::default(); LINES],
+            complete: false,
             taps: [[1; 7]; 2],
             plate_hz: 24_000.0,
             held: None,
@@ -319,6 +322,7 @@ impl<B: BorrowMut<[f32]>> Reverb<B> {
             };
             start += size;
         }
+        self.complete = self.lines.iter().all(|line| line.size != 0);
         for (taps, spec) in self.taps.iter_mut().zip(&TAPS) {
             for (tap, &(_, at, _)) in taps.iter_mut().zip(spec) {
                 *tap = ((at as f32 * scale) as usize).max(1);
@@ -329,7 +333,7 @@ impl<B: BorrowMut<[f32]>> Reverb<B> {
     /// The reverberation of `input`, taken in mono, at `reverb_mix`.
     #[inline]
     pub fn wet(&mut self, input: Frame) -> Frame {
-        if self.lines.iter().any(|line| line.size == 0) {
+        if !self.complete {
             return [0.0; 2];
         }
         let [left, right] = input.map(|v| sanitize(v).clamp(-16.0, 16.0));
@@ -458,6 +462,9 @@ mod tests {
                 let mut reverb = Reverb::new(rate, vec![0.0; len], &controls(1.0, 0.9));
                 for _ in 0..2000 {
                     assert!(reverb.wet([1.0, f32::NAN])[0].is_finite());
+                }
+                if len == 0 {
+                    assert_eq!(reverb.wet([1.0; 2]), [0.0; 2]);
                 }
             }
         }

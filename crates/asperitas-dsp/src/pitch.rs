@@ -272,13 +272,11 @@ impl<const W: usize, const N: usize> Band<W, N> {
         }
     }
 
-    /// The strongest pitch candidate in the current window at input rate `rate`, or `None` for
-    /// silence or when no key maximum exists.
     /// Freeze the current window for analysis. `false` when it is too quiet to analyse.
     fn begin(&mut self) -> bool {
-        for (i, v) in self.x.iter_mut().enumerate() {
-            *v = self.ring[(self.head + i) % W];
-        }
+        let (newer, older) = self.ring.split_at(self.head);
+        self.x[..older.len()].copy_from_slice(older);
+        self.x[older.len()..].copy_from_slice(newer);
         let total: f32 = self.x.iter().map(|v| v * v).sum();
         self.energy = (total, total);
         let mean_square = total / W as f32;
@@ -306,7 +304,8 @@ impl<const W: usize, const N: usize> Band<W, N> {
         self.energy = (a, b);
     }
 
-    /// The period estimate, once every lag has been computed.
+    /// The strongest pitch candidate in the window at input rate `rate`, once every lag has been
+    /// computed, or `None` when no key maximum exists.
     fn pick(&self, rate: f32) -> Option<Candidate> {
         let nsdf = &self.nsdf;
         let mut peaks = [(0usize, 0.0f32); MAX_PEAKS];
@@ -555,6 +554,20 @@ impl PitchTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_frozen_window_is_the_ring_oldest_first() {
+        const W: usize = 8;
+        let mut band = Band::<W, 4>::new(1, 1, 1000.0, 48_000.0);
+        band.ring = core::array::from_fn(|i| i as f32 + 1.0);
+        for head in 0..W {
+            band.head = head;
+            band.begin();
+            for i in 0..W {
+                assert_eq!(band.x[i], band.ring[(head + i) % W], "head {head}, i {i}");
+            }
+        }
+    }
 
     #[test]
     fn fresh_tracker_has_no_estimate() {
