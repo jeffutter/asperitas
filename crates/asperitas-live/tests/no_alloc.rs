@@ -8,7 +8,9 @@ use asperitas_dsp::asperitas::Controls;
 use asperitas_dsp::drone_echo::DroneEchoControls;
 use asperitas_dsp::pedal_drone::PedalDroneControls;
 use asperitas_dsp::resonator_controls::ResonatorControls;
+use asperitas_live::errors::{Direction, StreamErrors};
 use asperitas_live::{ControlSlot, EffectKind, Engine, LoopSource, Source};
+use cpal::ErrorKind;
 
 struct Counting;
 
@@ -161,4 +163,18 @@ fn drone_echo_render_does_not_allocate() {
     }
     assert_eq!(ALLOCS.with(|c| c.get()), before);
     assert!(echo_heard && pad_heard);
+}
+
+/// The error callback runs on the real-time thread for an overload.
+#[test]
+fn recording_a_stream_error_does_not_allocate() {
+    let errors = StreamErrors::default();
+
+    let before = ALLOCS.with(|c| c.get());
+    errors.record(Direction::Output, ErrorKind::Xrun);
+    errors.record(Direction::Output, ErrorKind::DeviceChanged);
+    errors.record(Direction::Input, ErrorKind::DeviceNotAvailable);
+    errors.oversize_buffer(9000, 4096);
+    assert_eq!(ALLOCS.with(|c| c.get()), before);
+    assert_eq!(errors.stream_errors(), 2);
 }

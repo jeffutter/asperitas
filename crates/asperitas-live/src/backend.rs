@@ -2,7 +2,7 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use asperitas_dsp::processor::Frame;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -14,6 +14,7 @@ use ringbuf::traits::{Consumer, Observer, Producer, Split};
 use ringbuf::HeapRb;
 
 use crate::recorder::{RecordTap, Recorder};
+use asperitas_live::errors::{Direction, StreamErrors};
 use asperitas_live::ring::{RingAction, RingSync};
 use asperitas_live::{ControlSlot, EffectKind, Engine, LoopSource, Source, SAMPLE_RATE};
 
@@ -30,22 +31,12 @@ const DEFAULT_BUFFER_RING_FRAMES: usize = 16384;
 
 #[derive(Default)]
 struct Counters {
-    stream_errors: AtomicU64,
     /// Output callbacks that found the ring short.
     underruns: AtomicU64,
     /// Input callbacks that found the ring full and dropped samples.
     overruns: AtomicU64,
     /// Output callbacks that dropped queued frames to bring latency back down.
     trims: AtomicU64,
-    /// The most recent stream error. Written from a cpal error thread, never from an audio
-    /// callback, so a mutex is fine.
-    last_error: Mutex<Option<String>>,
-}
-
-impl Counters {
-    fn last_error(&self) -> Option<String> {
-        self.last_error.lock().ok().and_then(|e| e.clone())
-    }
 }
 
 /// Pick a 48 kHz f32 configuration, preferring the device default's channel count.
@@ -94,16 +85,11 @@ fn ring_capacity(input: BufferSize, output: BufferSize) -> usize {
     frames(input).max(frames(output)).max(MIN_RING_FRAMES)
 }
 
-fn error_callback(counters: &Arc<Counters>, direction: &'static str) -> impl FnMut(cpal::Error) {
-    let counters = counters.clone();
-    move |e| {
-        counters.stream_errors.fetch_add(1, Ordering::Relaxed);
-        // No printing here: the terminal may be in raw mode, where a stray line corrupts the
-        // knob view. The view shows the error and `run` prints it once the terminal is restored.
-        if let Ok(mut last) = counters.last_error.lock() {
-            *last = Some(format!("{direction} stream error: {e}"));
-        }
-    }
+fn error_callback(errors: &Arc<StreamErrors>, direction: Direction) -> impl FnMut(cpal::Error) {
+    let errors = errors.clone();
+    // No printing here: the terminal may be in raw mode, where a stray line corrupts the knob
+    // view. The view shows a fatal error and `run` prints it once the terminal is restored.
+    move |e| errors.record(direction, e.kind())
 }
 
 /// Write `frames` into interleaved `data` with `channels` channels, clamped to [-1, 1] as the
@@ -123,9 +109,9 @@ fn write_interleaved(frames: &[Frame], data: &mut [f32], channels: usize) {
 }
 
 /// Start the streams running `effect`, whose control surface `slot` holds, hand the slot and a
-/// reader of the latest stream error to `wait`
-/// (which returns when the session ends), then stop the streams and print the counters and the
-/// last stream error. With `record`, the frames handed to the device are also written to that WAV.
+/// reader of the latest fatal stream error to `wait`
+/// (which returns when the session ends), then stop the streams and print the counters and that
+/// error. With `record`, the frames handed to the device are also written to that WAV.
 pub fn run(
     clip: Option<Vec<Frame>>,
     effect: EffectKind,
@@ -150,6 +136,7 @@ pub fn run(
     let out_conf = stream_config(&out_cfg, buffer);
 
     let counters = Arc::new(Counters::default());
+    let errors = Arc::new(StreamErrors::default());
     let live = clip.is_none();
     let source = match clip {
         Some(frames) => Source::Loop(LoopSource::new(frames)),
@@ -204,7 +191,7 @@ pub fn run(
                         overruns.overruns.fetch_add(1, Ordering::Relaxed);
                     }
                 },
-                error_callback(&counters, "input"),
+                error_callback(&errors, Direction::Input),
                 None,
             )
             .map_err(|e| format!("cannot open input stream: {e}"))?;
@@ -214,7 +201,7 @@ pub fn run(
         let trims = counters.clone();
         let mut sync = RingSync::new(capacity);
         let mut reported_size = false;
-        let size_errors = counters.clone();
+        let size_errors = errors.clone();
         let mut mono = vec![0.0f32; MAX_SLICE];
         out_dev.build_output_stream(
             out_conf,
@@ -228,16 +215,9 @@ pub fn run(
                         data.fill(0.0);
                         if !reported_size && sync.cannot_prime(total) {
                             // The ring can never hold the buffer this callback wants, so it
-                            // would stay silent without any counter moving. try_lock: an audio
-                            // callback must not block; retry next callback if it is contended.
-                            if let Ok(mut last) = size_errors.last_error.try_lock() {
-                                *last = Some(format!(
-                                    "output host buffer {total} frames exceeds line-in ring \
-                                     capacity {capacity}, pass a smaller --buffer"
-                                ));
-                                size_errors.stream_errors.fetch_add(1, Ordering::Relaxed);
-                                reported_size = true;
-                            }
+                            // would stay silent without any counter moving.
+                            size_errors.oversize_buffer(total, capacity);
+                            reported_size = true;
                         }
                         return;
                     }
@@ -272,7 +252,7 @@ pub fn run(
                     underruns.underruns.fetch_add(1, Ordering::Relaxed);
                 }
             },
-            error_callback(&counters, "output"),
+            error_callback(&errors, Direction::Output),
             None,
         )
     } else {
@@ -288,7 +268,7 @@ pub fn run(
                     write_interleaved(&scratch_out[..n], out, out_channels);
                 }
             },
-            error_callback(&counters, "output"),
+            error_callback(&errors, Direction::Output),
             None,
         )
     }
@@ -306,18 +286,20 @@ pub fn run(
         if live { "line-in" } else { "looping clip" }
     );
 
-    let waited = wait(&slot, &|| counters.last_error());
+    let waited = wait(&slot, &|| errors.message());
     drop(streams);
     let recorded = recorder.map(Recorder::finish);
 
     println!(
-        "stream errors: {}, underruns: {}, overruns: {}, trims: {}",
-        counters.stream_errors.load(Ordering::Relaxed),
+        "stream errors: {}, xruns: {}, device changes: {}, underruns: {}, overruns: {}, trims: {}",
+        errors.stream_errors(),
+        errors.xruns(),
+        errors.device_changes(),
         counters.underruns.load(Ordering::Relaxed),
         counters.overruns.load(Ordering::Relaxed),
         counters.trims.load(Ordering::Relaxed),
     );
-    if let Some(error) = counters.last_error() {
+    if let Some(error) = errors.message() {
         eprintln!("asperitas-live: {error}");
     }
     if let (Some(path), Some(recorded)) = (record, recorded) {
@@ -331,7 +313,7 @@ pub fn run(
         );
     }
     waited?;
-    if counters.stream_errors.load(Ordering::Relaxed) > 0 {
+    if errors.failed() {
         return Err("stream errors were reported".to_string());
     }
     Ok(())

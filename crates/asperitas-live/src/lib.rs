@@ -6,6 +6,7 @@
 
 pub mod controls;
 pub mod engine;
+pub mod errors;
 pub mod ring;
 pub mod view;
 

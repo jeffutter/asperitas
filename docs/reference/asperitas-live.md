@@ -141,8 +141,18 @@ real-unit value (Hz for root, `n of 3` for the preset, `manual` or `tracked` for
 ctrl-c quits. When stdin or stdout is not a terminal the view is disabled: the knobs stay at their
 starting values and Enter ends the run.
 
-On exit it prints the stream error count and, for line-in, the ring underrun, overrun and trim counts. Each counts callbacks (events), not samples: an underrun is an output callback that found the ring short, an overrun an input callback that had to drop samples, a trim an output callback that dropped queued frames.
-It exits non-zero when a stream reported an error.
+## Exit counts and stream errors
+
+On exit it prints the counts of stream errors, xruns, device changes and, for line-in, ring underruns, overruns and trims. The last three count callbacks (events), not samples: an underrun is an output callback that found the ring short, an overrun an input callback that had to drop samples, a trim an output callback that dropped queued frames.
+
+An xrun (the host missed a deadline, heard as a glitch) and a device change do not fail the run.
+When the default output device changes, the output stream moves to the new device and the session
+keeps running; `cpal` reports that as a device change. The input stream stays on the device that was
+the default at start and does not follow a default-input change.
+
+Every other stream error, such as an unplugged input device or no output device left, exits
+non-zero, as does a host buffer too large for the line-in ring. The latest such error is shown in the
+knob view and printed on exit.
 
 ## Behaviour
 
