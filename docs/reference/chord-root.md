@@ -144,5 +144,6 @@ One analysis of 2048 samples is about 560 000 steps of the Goertzel recurrence (
 sample), and one of the 180 ms window about 220 000. On the host the first takes 0.59 ms and the
 decimator 0.32 us per 32-frame block
 (`cargo run --release -p asperitas-dsp --features chord --example chord_cost`). [Times on the
-board](daisy-pod.md#drone-cost-and-timing-on-the-board) were taken with fewer tunings. Run it outside
-the audio callback.
+board](daisy-pod.md#drone-cost-and-timing-on-the-board) were taken with fewer tunings. It keeps the
+windowed input on the stack, 8 KB of a frame of about 9.4 KB on the device. Run it outside the audio
+callback.

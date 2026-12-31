@@ -102,6 +102,9 @@ impl Analyses {
     pub async fn run_next(&mut self) -> Analysed {
         let job = self.0.receive().await;
         let start = Instant::now();
+        // Stack headroom: the analysis takes a frame of about 9.4 KB here, and audio interrupts
+        // nest on the same stack on top of it. Between the statics and the top of DTCM the
+        // bootloaded drone images have about 94 KB in `main` and 78 KB in `rig`, for all of it.
         let answer = job.run();
         let took = start.elapsed();
         ANSWER.signal(answer);

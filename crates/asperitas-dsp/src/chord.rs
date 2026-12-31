@@ -7,7 +7,7 @@
 //!
 //! The caller owns the window. [`Decimator`] streams 48 kHz audio down to the 6 kHz the analysis
 //! needs, so [`CHORD_WINDOW`] samples cost 8 KB rather than 64 KB. One call is about 560 000
-//! filter steps: run it outside the audio callback.
+//! filter steps and holds another 8 KB on the stack: run it outside the audio callback.
 //!
 //! # Method
 //!
@@ -163,6 +163,10 @@ impl ChordEstimate {
 /// Meant for [`CHORD_WINDOW`] samples out of a [`Decimator`], starting at or after the strum. Other
 /// lengths and rates work while the window lasts at least 0.17 s and the rate covers the highest
 /// note; anything else has no root. Non-finite samples count as silence.
+///
+/// The frame holds [`CHORD_WINDOW`] windowed samples, so a call needs about 9 KB of stack on the
+/// device whatever the length of `window`. Longer windows are windowed again on every pass and cost
+/// more time.
 pub fn chord_root(window: &[f32], rate_hz: f32) -> ChordEstimate {
     let top_hz = note_hz((LOW_NOTE + NOTES) as f32);
     // Written so that a NaN rate fails too.
@@ -187,6 +191,17 @@ pub fn chord_root(window: &[f32], rate_hz: f32) -> ChordEstimate {
         return ChordEstimate::NOTHING;
     }
 
+    // Every pass reads the same windowed samples, so a window that fits is windowed once. A longer
+    // one is windowed again on each pass.
+    let windowed = || hann(centred(), window.len());
+    let mut buffer = [0.0f32; CHORD_WINDOW];
+    let mut held = buffer.get_mut(..window.len());
+    if let Some(held) = &mut held {
+        for (slot, x) in held.iter_mut().zip(windowed()) {
+            *slot = x;
+        }
+    }
+
     let mut level = [0.0f32; NOTES];
     // The tuning each level was read at.
     let mut tuning = [0.0f32; NOTES];
@@ -200,7 +215,11 @@ pub fn chord_root(window: &[f32], rate_hz: f32) -> ChordEstimate {
             let tunings: [f32; LANES] = core::array::from_fn(|lane| {
                 TUNING_SPAN * (2.0 * (pass * LANES + lane) as f32 / last - 1.0)
             });
-            let (amplitude, at) = strongest_tone(centred(), window.len(), rate_hz, tunings.map(hz));
+            let hz = tunings.map(hz);
+            let (amplitude, at) = match &held {
+                Some(held) => strongest_tone(held.iter().copied(), window.len(), rate_hz, hz),
+                None => strongest_tone(windowed(), window.len(), rate_hz, hz),
+            };
             if amplitude > level[i] {
                 (level[i], tuning[i]) = (amplitude, tunings[at]);
             }
@@ -307,26 +326,33 @@ fn note_hz(note: f32) -> f32 {
     440.0 * exp2f((note - 69.0) / 12.0)
 }
 
-/// The largest amplitude `samples` (`len` of them) hold at any of `hz`, under a Hann window, and
-/// the index of that frequency.
-fn strongest_tone(
-    samples: impl Iterator<Item = f32>,
-    len: usize,
-    rate_hz: f32,
-    hz: [f32; LANES],
-) -> (f32, usize) {
-    // The Hann window's cosine, by rotation: one sine and cosine per call and no table.
+/// `samples` (`len` of them) under a Hann window.
+fn hann(samples: impl Iterator<Item = f32>, len: usize) -> impl Iterator<Item = f32> {
+    // The window's cosine, by rotation: one sine and cosine per call and no table.
     let step = 2.0 * PI / len as f32;
     let (step_sin, step_cos) = (sinf(step), cosf(step));
     let (mut sin, mut cos) = (0.0f32, 1.0f32);
-    let k = hz.map(|f| 2.0 * cosf(2.0 * PI * f / rate_hz));
-    let (mut s1, mut s2) = ([0.0f32; LANES], [0.0f32; LANES]);
-    for x in samples {
+    samples.map(move |x| {
         let x = x * (1.0 - cos);
         (cos, sin) = (
             cos * step_cos - sin * step_sin,
             sin * step_cos + cos * step_sin,
         );
+        x
+    })
+}
+
+/// The largest amplitude `windowed`, `len` samples out of [`hann`], holds at any of `hz`, and the
+/// index of that frequency.
+fn strongest_tone(
+    windowed: impl Iterator<Item = f32>,
+    len: usize,
+    rate_hz: f32,
+    hz: [f32; LANES],
+) -> (f32, usize) {
+    let k = hz.map(|f| 2.0 * cosf(2.0 * PI * f / rate_hz));
+    let (mut s1, mut s2) = ([0.0f32; LANES], [0.0f32; LANES]);
+    for x in windowed {
         for t in 0..LANES {
             let s = x + k[t] * s1[t] - s2[t];
             s2[t] = s1[t];
@@ -401,23 +427,32 @@ mod tests {
     /// A strum of `(note, gain)` strings: eight harmonics each, upper ones decaying faster. Each
     /// string starts `spread` radians after the one before, which sets how close tones beat.
     fn strum_with(notes: &[(usize, f32)], cents: f32, spread: f32) -> [f32; CHORD_WINDOW] {
-        core::array::from_fn(|n| {
-            let t = n as f32 / RATE;
-            let mut x = 0.0;
-            for (j, (note, gain)) in notes.iter().enumerate() {
-                let f = note_hz(*note as f32 + cents / 100.0);
-                for k in 1..=8 {
-                    let k = k as f32;
-                    if f * k < 0.45 * RATE {
-                        let phase = spread * j as f32 + 0.9 * k;
-                        x += gain * 0.1 / k
-                            * libm::expf(-t * (1.5 + 0.8 * k))
-                            * sinf(2.0 * PI * ((f * k * t) % 1.0) + phase);
-                    }
+        core::array::from_fn(|n| strum_sample(notes, cents, spread, RATE, n))
+    }
+
+    /// Sample `n` of [`strum_with`] at `rate_hz`.
+    fn strum_sample(
+        notes: &[(usize, f32)],
+        cents: f32,
+        spread: f32,
+        rate_hz: f32,
+        n: usize,
+    ) -> f32 {
+        let t = n as f32 / rate_hz;
+        let mut x = 0.0;
+        for (j, (note, gain)) in notes.iter().enumerate() {
+            let f = note_hz(*note as f32 + cents / 100.0);
+            for k in 1..=8 {
+                let k = k as f32;
+                if f * k < 0.45 * rate_hz {
+                    let phase = spread * j as f32 + 0.9 * k;
+                    x += gain * 0.1 / k
+                        * libm::expf(-t * (1.5 + 0.8 * k))
+                        * sinf(2.0 * PI * ((f * k * t) % 1.0) + phase);
                 }
             }
-            x
-        })
+        }
+        x
     }
 
     /// White noise in -1 to 1.
@@ -572,6 +607,28 @@ mod tests {
         for rate in [0.0, -RATE, 1.0, 2_000.0, 1e30, f32::INFINITY, f32::NAN] {
             assert_eq!(chord_root(&x, rate), ChordEstimate::NOTHING, "{rate}");
         }
+    }
+
+    /// Both sides of [`CHORD_WINDOW`], down to the shortest usable window.
+    #[test]
+    fn other_window_lengths_and_rates_find_the_root() {
+        let a_minor = [45, 52, 57, 60, 64].map(|n| (n, 1.0));
+        let heard = |len: usize, rate: f32| {
+            let window: Vec<f32> = (0..len)
+                .map(|n| strum_sample(&a_minor, 0.0, 1.7, rate, n))
+                .collect();
+            let got = chord_root(&window, rate);
+            assert_eq!(got.root, Some(9), "{len} at {rate}: {got:?}");
+            got
+        };
+        let shortest = ceilf(MIN_WINDOW_S * RATE) as usize;
+        for len in [shortest, 1080, 4096] {
+            heard(len, RATE);
+        }
+        let at = heard(CHORD_WINDOW, RATE).confidence;
+        let past = heard(CHORD_WINDOW + 1, RATE).confidence;
+        assert!((at - past).abs() < 0.01, "{at} {past}");
+        heard(4096, 2.0 * RATE);
     }
 
     #[test]
