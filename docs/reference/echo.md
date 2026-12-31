@@ -49,7 +49,10 @@ In `drone-echo` the drone's `gate` is the pedal for the echo too:
 
 - **Up:** playing is not recorded, so it gets no echo.
 - **Pressed:** what was just played, up to one echo length of it from before the press, comes back
-  reversed at once.
+  reversed. It starts after the smear's length, about 0.3 s at `echo_smear` 1 (at once at 0, and never
+  more than half an echo length): the smear holds part of a note back, and waiting for it brings a note
+  caught right after it was played back at its full level. A release during the wait ends it, so a
+  quick tap still brings the note back.
 - **Held:** what is played is recorded.
 - **Released:** recording stops. The feedback goes on, so the tail rings out beside the fading pad.
 
@@ -93,7 +96,7 @@ The proofs are in the module docs, the tests in `echo.rs` and `tests/property_te
 
 The caller provides it, so that the firmware can put it in SDRAM. `ECHO_BUFFER_SAMPLES` is 278528
 `f32`, a little over 1 MiB. The last 16384 hold the delays of the smear; of the rest half is the line
-and half the history a press reads from, 5.46 s each at 48 kHz. The octave up reaches back three
+and half the history a press reads from (it takes the share of the input the line does not), 5.46 s each at 48 kHz. The octave up reaches back three
 lengths, 4.8 s at the longest. A shorter buffer or a higher sample rate caps the length at about a
 third of the buffer, and with less than two crossfades of room (about 7300 samples at 48 kHz) there
 is no echo. It needs no clearing.

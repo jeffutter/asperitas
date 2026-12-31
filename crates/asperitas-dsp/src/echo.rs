@@ -42,11 +42,16 @@
 //! was just played when it goes down. Releasing it stops the recording; the feedback goes on, so the
 //! tail rings out.
 //!
-//! The input is also kept in a second line, the history, filtered and saturated as the recording is.
-//! A press starts a new grain, and the grains from then on hear the line plus the stretch of history
-//! of up to one grain length before the press, so what was just played comes back reversed at once.
-//! Nothing already recorded is heard twice. The grain that fades out at the press does not hear the
-//! new stretch, so the press does not click.
+//! What the line does not take of the input goes to a second line, the history, smeared, filtered
+//! and saturated as the recording is. The two shares add up to the input, so nothing is in both.
+//!
+//! The smear holds energy back: at the press, part of what was just played is still in the history's
+//! all-pass stages. So a press waits for the smear's length (the sum of its delays times
+//! `echo_smear`, about 0.3 s at 1, nothing at 0, and at most half a grain), and only then starts a
+//! new grain. The grains from then on hear the line plus the history from one grain length before
+//! the press to the end of the wait, so what was just played comes back reversed. Releasing the
+//! pedal ends a wait at once. The grain that fades out does not hear the new stretch, so the press
+//! does not click.
 //!
 //! An echo nobody calls `set_held` on is always held.
 //!
@@ -287,11 +292,13 @@ pub(crate) fn one_pole(corner_hz: f32, sample_rate_hz: f32) -> f32 {
     1.0 - expf(-TAU * corner_hz / sample_rate_hz)
 }
 
-/// The stretch of history a press lets in: the `length` samples before the one numbered `at`.
+/// The stretch of history a press lets in: from `length` samples before the one numbered `at`, the
+/// first of the press, up to the one numbered `until`.
 #[derive(Clone, Copy)]
 struct Catch {
     at: u64,
     length: usize,
+    until: u64,
 }
 
 /// One all-pass stage: a delay line in the caller's buffer.
@@ -388,10 +395,10 @@ pub struct Echo<B: BorrowMut<[f32]>> {
     held: bool,
     /// Samples since the pedal last let go, up to the line length. After a reset, the line length.
     since_release: usize,
-    /// The last press, for the grains that start from now on.
+    /// The last press that has had its grain, for the grains that start from now on.
     catch: Option<Catch>,
-    /// A press is waiting for its grain.
-    restart: bool,
+    /// A press still waiting for the smear before it gets its grain.
+    press: Option<Catch>,
     /// Samples recorded since the last reset.
     clock: u64,
     /// The rate the echo runs at, half the sample rate.
@@ -462,7 +469,7 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
             held: true,
             since_release: 0,
             catch: None,
-            restart: false,
+            press: None,
             clock: 0,
             sample_rate_hz: 24_000.0,
             pending: None,
@@ -527,17 +534,28 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
         self.set_send();
         if !held {
             self.since_release = 0;
-            self.restart = false;
+            // A tap shorter than the wait still brings back what was played, and nothing after it.
+            if let Some(press) = &mut self.press {
+                press.until = press.until.min(self.clock);
+            }
             return;
         }
         let just_played = self.length.min(self.since_release).min(self.written);
         if just_played > 0 && self.controls.value(ON) >= 0.5 {
-            self.catch = Some(Catch {
+            self.press = Some(Catch {
                 at: self.clock,
                 length: just_played,
+                until: self.clock + self.smear_length() as u64,
             });
-            self.restart = true;
         }
+    }
+
+    /// How long the smear holds back what goes into it: the sum of the history's delays, scaled by
+    /// the control. At most half a grain, so that the grain after the wait still reaches back to
+    /// before the press.
+    fn smear_length(&self) -> usize {
+        let delays: usize = self.stages[1].iter().map(|stage| stage.length).sum();
+        ((self.controls.value(SMEAR) * delays as f32) as usize).min(self.length / 2)
     }
 
     /// The echoes alone, without the input, for mixing with other effects on the same input.
@@ -605,15 +623,21 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
         wet.map(|v| mix * v)
     }
 
-    /// End a crossfade that is over, and start the next one when the grain has reached its length.
-    /// The length may have changed under it. A length is at least two fades, so there are never
+    /// End a crossfade that is over, and start the next one when the grain has reached its length
+    /// or a press has waited long enough. The length may have changed under it. A length is at least two fades, so there are never
     /// more than two grains.
     #[inline]
     fn follow_length(&mut self) {
         if self.grain.age >= self.fade {
             self.ending = None;
-            if self.restart || self.grain.age >= self.length - self.fade {
-                self.restart = false;
+            // A grain only hears what was written before it started, so the press's catch is
+            // handed over once all it reaches is written.
+            let pressed = self.press.filter(|press| self.clock >= press.until);
+            if pressed.is_some() {
+                self.catch = pressed;
+                self.press = None;
+            }
+            if pressed.is_some() || self.grain.age >= self.length - self.fade {
                 self.ending = Some(self.grain);
                 self.grain = self.next_grain();
             }
@@ -658,17 +682,19 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
         };
         let buffer = self.buffer.borrow();
         let line = buffer[index];
-        let Some(Catch { at, length }) = catch else {
+        let Some(Catch { at, length, until }) = catch else {
             return line;
         };
-        // How far before the press the sample is.
-        let before = (distance as u64).saturating_sub(self.clock - at) as usize;
-        if before == 0 || before > length {
+        // How far before the press the sample is; not positive from the press on.
+        let before = distance as i64 - (self.clock - at) as i64;
+        // How far inside the stretch, from its nearer end.
+        let inside = (length as i64 - before).min((until - at) as i64 + before);
+        if inside <= 0 {
             return line;
         }
-        // Ramped at both ends: into what is recorded from the press on, and out of the past.
+        // Ramped at both ends. The press needs none: line and history add up across it.
         let ramp = (self.fade / 2).max(1);
-        let gain = (before.min(length - before) as f32 / ramp as f32).min(1.0);
+        let gain = (inside as f32 / ramp as f32).min(1.0);
         (line + gain * buffer[self.line_length() + index]).clamp(-1.0, 1.0)
     }
 
@@ -708,8 +734,8 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
         let dry = self
             .softener
             .tick(mono - self.highpass, self.soften.advance());
-        let send = self.send.advance() * dry;
-        let fed = send + self.feedback.advance() * echoes;
+        let sent = self.send.advance() * dry;
+        let fed = sent + self.feedback.advance() * echoes;
         self.loop_highpass =
             sanitize(self.loop_highpass + self.highpass_alpha * (fed - self.loop_highpass));
         let fed = fed - self.loop_highpass;
@@ -717,7 +743,7 @@ impl<B: BorrowMut<[f32]>> Echo<B> {
         let [line_stages, history_stages] = &mut self.stages;
         let stages = self.buffer.borrow_mut();
         let mut x = saturate(smear(line_stages, stages, fed, amount));
-        let mut heard = saturate(smear(history_stages, stages, dry, amount));
+        let mut heard = saturate(smear(history_stages, stages, dry - sent, amount));
         for (state, history) in self.lowpass.iter_mut().zip(&mut self.history_lowpass) {
             *state = sanitize(*state + self.lowpass_alpha * (x - *state));
             x = *state;
@@ -828,7 +854,7 @@ impl<B: BorrowMut<[f32]>> Processor for Echo<B> {
         self.lay_out();
         self.since_release = self.line_length();
         self.catch = None;
-        self.restart = false;
+        self.press = None;
         self.clock = 0;
         self.update_targets();
         self.feedback.snap();
@@ -1157,5 +1183,108 @@ mod tests {
             drifting > still + 4.0 && drifting < 30.0,
             "{still} {drifting}"
         );
+    }
+
+    /// Frames from `from_s` to `to_s` seconds.
+    fn span(from_s: f32, to_s: f32) -> core::ops::Range<usize> {
+        (from_s * FS) as usize..(to_s * FS) as usize
+    }
+
+    /// A tone burst over each of `notes`, in seconds, in `len_s` of silence.
+    fn bursts(notes: &[(f32, f32)], len_s: f32) -> Vec<f32> {
+        let mut x = vec![0.0; (len_s * FS) as usize];
+        for &(from, to) in notes {
+            let part = &mut x[span(from, to)];
+            part.copy_from_slice(&sine(440.0, part.len()));
+        }
+        x
+    }
+
+    /// The left channel of the echoes of `x`, smeared all the way and with nothing but the echo
+    /// itself, with the pedal moved at each `(seconds, down)`. It starts down.
+    fn pedalled(length_ms: f32, x: &[f32], pedal: &[(f32, bool)]) -> (Echo<Vec<f32>>, Vec<f32>) {
+        let c = controls(&[
+            (LENGTH, length_ms),
+            (SMEAR, 1.0),
+            (OCTAVES, 0.0),
+            (FEEDBACK, 0.0),
+            (MIX, 1.0),
+            (WIDTH, 0.0),
+        ]);
+        let mut e = echo(&c);
+        let y = x
+            .iter()
+            .enumerate()
+            .map(|(n, &v)| {
+                if let Some(&(_, down)) = pedal.iter().find(|(s, _)| (s * FS) as usize == n) {
+                    e.set_held(down);
+                }
+                e.wet([v; 2])[0]
+            })
+            .collect();
+        (e, y)
+    }
+
+    fn energy(y: &[f32]) -> f32 {
+        y.iter().map(|v| v * v).sum()
+    }
+
+    /// How much louder, in dB, the echo of `note` is with a press at 0.4 s than with the pedal down
+    /// all along. Grains of 1 s start every 0.98 s, and up to 3 s both have played everything that
+    /// was recorded of the note once: what the smear still held after the press comes with the
+    /// next grain.
+    fn press_against_held(note: (f32, f32)) -> f32 {
+        let x = bursts(&[note], 3.0);
+        let (_, held) = pedalled(1000.0, &x, &[]);
+        let (_, pressed) = pedalled(1000.0, &x, &[(0.0, false), (0.4, true)]);
+        let heard = span(0.4, 3.0);
+        10.0 * libm::log10f(energy(&pressed[heard.clone()]) / energy(&held[heard]))
+    }
+
+    #[test]
+    fn a_note_caught_soon_after_it_was_played_comes_back_at_full_level() {
+        let db = press_against_held((0.28, 0.3));
+        assert!(db.abs() < 1.5, "{db} dB");
+    }
+
+    #[test]
+    fn a_note_across_the_press_is_heard_once() {
+        // Twice would be 3 dB up.
+        let db = press_against_held((0.35, 0.45));
+        assert!(db.abs() < 1.5, "{db} dB");
+    }
+
+    #[test]
+    fn what_is_recorded_does_not_also_go_to_the_history() {
+        let (e, _) = pedalled(1000.0, &bursts(&[(0.5, 0.6)], 1.5), &[]);
+        let line = &e.buffer[..e.line];
+        let history = &e.buffer[e.line..2 * e.line];
+        // From well after the recording has faded in.
+        let from = 4_800;
+        assert!(energy(&line[from..]) > 1.0);
+        // The send glides to within a rounding step of 1, so a trace 90 dB down remains.
+        assert!(history[from..].iter().all(|v| v.abs() < 3e-5));
+    }
+
+    #[test]
+    fn a_tap_catches_what_was_played_and_nothing_after_it() {
+        let tap = [(0.0, false), (0.4, true), (0.45, false)];
+        let (_, alone) = pedalled(1000.0, &bursts(&[(0.28, 0.3)], 2.5), &tap);
+        let (_, more) = pedalled(1000.0, &bursts(&[(0.28, 0.3), (0.6, 0.7)], 2.5), &tap);
+        assert!(energy(&alone) > 1.0, "{}", energy(&alone));
+        let apart = alone
+            .iter()
+            .zip(&more)
+            .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+        assert!(apart < 1e-4, "{apart}");
+    }
+
+    #[test]
+    fn a_short_grain_still_catches_the_note_just_before_the_press() {
+        let x = bursts(&[(0.38, 0.4)], 1.0);
+        let (_, caught) = pedalled(100.0, &x, &[(0.0, false), (0.4, true)]);
+        let (_, missed) = pedalled(100.0, &x, &[(0.0, false)]);
+        assert!(energy(&caught) > 1.0, "{}", energy(&caught));
+        assert!(energy(&missed) < 1e-6, "{}", energy(&missed));
     }
 }
