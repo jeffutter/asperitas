@@ -429,8 +429,9 @@ start, and judges the session accordingly; `--stimulus` is refused (exit 2) beca
 already decided. Without a sidecar the capture is a steady-stimulus loopback, judged as the first
 two forms above (an excerpt at the device's default bypass).
 
-A **sweep** session is judged as a knob sweep (knob 0 is the low-pass cutoff, knob 1 the gain;
-other knobs have no judgement). The knob levels are the sidecar's `from` and `to`. The capture is
+A **sweep** session is judged as a knob sweep, for the patch (`--fx-f 1`) only: knob 0 is the
+low-pass cutoff and knob 1 the gain, and other knobs have no judgement. A sweep of another effect
+is refused (exit 2). The knob levels are the sidecar's `from` and `to`. The capture is
 split into 20 equal slices of the knob travel (the rig's `SET` schedule is linear in time), each
 trimmed at both ends, and the response per slice is measured: block RMS for the gain, RMS of the
 first difference (a high-band level that follows the cutoff) for the low-pass. The report lists

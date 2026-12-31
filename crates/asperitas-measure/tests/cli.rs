@@ -161,6 +161,24 @@ fn sweep_session_on_an_unjudged_knob_is_a_usage_error() {
 }
 
 #[test]
+fn sweep_session_on_another_effect_is_a_usage_error() {
+    for fx_f in [0, 2, 3] {
+        for knob in [0, 1] {
+            let side = Sidecar {
+                fx_f,
+                ..sidecar(Mode::Sweep, knob, 0.0, 1.0)
+            };
+            let cap = with_sidecar(&format!("sweep-fx{fx_f}-knob{knob}"), SINE, &side);
+            let o = run(&["analyze", &cap]);
+            assert_eq!(o.status.code(), Some(2), "fx {fx_f} knob {knob}");
+            assert!(o.stdout.is_empty(), "no verdict");
+            let err = String::from_utf8_lossy(&o.stderr);
+            assert!(err.contains(&format!("not effect {fx_f}")), "{err}");
+        }
+    }
+}
+
+#[test]
 fn soak_session_fails_a_short_capture_and_honours_expect_fail() {
     let mut side = sidecar(Mode::Soak, 0, 0.5, 0.95);
     side.duration_s = 250.0;

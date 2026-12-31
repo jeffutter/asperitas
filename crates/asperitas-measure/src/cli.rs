@@ -13,8 +13,8 @@
 //! is accepted (exit 2):
 //!
 //! - a sweep session is judged as a knob sweep ([`crate::sweep`]): the response curve against knob
-//!   value, its direction, monotonicity and flat regions. Knob 0 is the low-pass cutoff and knob 1
-//!   the gain;
+//!   value, its direction, monotonicity and flat regions. Only the patch is judged, where knob 0 is
+//!   the low-pass cutoff and knob 1 the gain; a sweep of any other effect is a usage error;
 //! - a soak or hold session is judged as a long capture taken while a knob moves, or is held
 //!   ([`crate::soak`]): silence, discontinuity and parameter-step candidates over the whole run,
 //!   attributed to the motion window or to the time outside it. A hold has no motion window.
@@ -44,6 +44,7 @@ use std::path::Path;
 use asperitas_host::outcome::Outcome;
 use asperitas_host::session::{sidecar_path, Mode as Motion, Sidecar};
 use asperitas_host::timing::{drone_pads_zst, set_t_ms_zst};
+use asperitas_stimulus::replay_fx::FxKind;
 use asperitas_stimulus::stimulus::SineParams;
 use asperitas_wire::capture::SAMPLE_RATE_HZ;
 use clap::error::ErrorKind;
@@ -289,6 +290,12 @@ fn resolve(args: &AnalyzeArgs) -> Result<Mode, String> {
         Motion::Sweep => {
             if args.expect_fail {
                 return Err("--expect-fail needs a soak or hold session".into());
+            }
+            if FxKind::from_code(side.fx_f) != Some(FxKind::Patch) {
+                return Err(format!(
+                    "a sweep session is judged only on the patch (fx_f 1), not effect {}",
+                    side.fx_f
+                ));
             }
             let kind = match side.knob {
                 Some(0) => SweepKind::LowPass,
