@@ -62,6 +62,9 @@ pub const SDRAM_REGION_LOG2: u32 = 26;
 /// write-back. Without this the SDRAM is Device memory and every access goes out on the bus
 /// (docs/reference/daisy-seed3.md, "External SDRAM").
 ///
+/// Call it after `Sdram::init`: Normal memory may be read speculatively, so the controller must be
+/// up first.
+///
 /// Only for a region no DMA touches, in an image that calls [`enable`] as well. `rig`'s capture ring
 /// is not one: it is handed over on the understanding that it is uncached. One region per image.
 pub fn cache_sdram(mpu: &mut MPU, base: u32, size_log2: u32) {

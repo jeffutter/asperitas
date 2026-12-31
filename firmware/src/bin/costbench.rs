@@ -361,6 +361,8 @@ async fn main(_spawner: embassy_executor::Spawner) {
         let mut sdram = board.sdram.build(&mut cp.MPU, &mut cp.SCB);
         // After the SDRAM builder, which rewrites the MPU.
         asperitas_firmware::caches::enable(&mut cp.MPU, &mut cp.SCB, &mut cp.CPUID);
+        #[cfg(feature = "drone")]
+        let sdram_start = sdram.init(&mut embassy_time::Delay).cast::<f32>();
         // Nothing here gives the SDRAM to a DMA.
         #[cfg(feature = "drone")]
         asperitas_firmware::caches::cache_sdram(
@@ -385,11 +387,13 @@ async fn main(_spawner: embassy_executor::Spawner) {
         let results = measure(&controls);
         #[cfg(feature = "drone")]
         let drone = {
-            let start = sdram.init(&mut embassy_time::Delay).cast::<f32>();
             // SAFETY: SDRAM is far larger than this, it is up, nothing else in this image uses it,
             // and every bit pattern is an `f32`.
             let buffer = unsafe {
-                core::slice::from_raw_parts_mut(start, ECHO_BUFFER_SAMPLES + REVERB_BUFFER_SAMPLES)
+                core::slice::from_raw_parts_mut(
+                    sdram_start,
+                    ECHO_BUFFER_SAMPLES + REVERB_BUFFER_SAMPLES,
+                )
             };
             match measure_drone(buffer) {
                 Some(parts) => parts,
