@@ -426,6 +426,8 @@ pub struct SessionRun {
     /// `SET` commands the plan schedules, pre-arm and timed. A dump that ends before the timed
     /// schedule completes leaves `sets_sent` short of this.
     pub sets_planned: usize,
+    /// `REL` commands sent, one per overridden knob.
+    pub rels_sent: usize,
     /// The plan asked for a preset save.
     pub preset_planned: bool,
     /// Why the session stopped early, if it did.
@@ -434,8 +436,8 @@ pub struct SessionRun {
 
 impl SessionRun {
     /// Pass only when the session ran to `DUMPEND` and the device acknowledged the `FX`, every
-    /// `SET` and the `REL`, answered any planned `PSAVE`, and rejected nothing. A schedule cut short
-    /// by an early `DUMPEND` fails.
+    /// `SET` and every `REL`, answered any planned `PSAVE`, and rejected nothing. A schedule cut
+    /// short by an early `DUMPEND` fails.
     pub fn outcome(&self) -> Outcome {
         let o = &self.observed;
         let clean = self.error.is_none()
@@ -443,7 +445,7 @@ impl SessionRun {
             && o.dump_end
             && self.sets_sent == self.sets_planned
             && o.set_acks == self.sets_sent
-            && o.rel_acks >= 1
+            && o.rel_acks == self.rels_sent
             && (!self.preset_planned || o.preset_acks >= 1)
             && o.errors == 0;
         if clean {
@@ -463,12 +465,13 @@ impl SessionRun {
     pub fn summary(&self) -> String {
         let o = &self.observed;
         format!(
-            "session bytes={} fx_acked={} sets_sent={} set_acks={} rel_acks={} device_errors={} \
-             armed={} dump_end={} preset_acks={}",
+            "session bytes={} fx_acked={} sets_sent={} set_acks={} rels_sent={} rel_acks={} \
+             device_errors={} armed={} dump_end={} preset_acks={}",
             self.raw.len(),
             o.fx_acked,
             self.sets_sent,
             o.set_acks,
+            self.rels_sent,
             o.rel_acks,
             o.errors,
             o.armed,
@@ -487,6 +490,7 @@ struct Runner<P> {
     sent_anything: bool,
     released: bool,
     sets_sent: usize,
+    rels_sent: usize,
     /// `BOOT` records read when the session decided the board was fresh; one more means a reset.
     boots_at_start: usize,
 }
@@ -512,6 +516,7 @@ impl<P: Read + Write> Runner<P> {
         self.released = true;
         let mut first = Ok(());
         for &knob in knobs {
+            self.rels_sent += 1;
             let sent = self.send(Command::OverrideRelease { knob });
             if first.is_ok() {
                 first = sent;
@@ -654,6 +659,7 @@ pub fn run_session<P: Read + Write>(port: P, plan: &SessionPlan, opts: &SessionO
                 observed: Observed::default(),
                 sets_sent: 0,
                 sets_planned: 0,
+                rels_sent: 0,
                 preset_planned: plan.preset_save.is_some(),
                 error: Some(e),
             }
@@ -668,6 +674,7 @@ pub fn run_session<P: Read + Write>(port: P, plan: &SessionPlan, opts: &SessionO
         sent_anything: false,
         released: false,
         sets_sent: 0,
+        rels_sent: 0,
         boots_at_start: 0,
     };
     let sets_planned = timeline.pre.len() + timeline.timed.len();
@@ -683,6 +690,7 @@ pub fn run_session<P: Read + Write>(port: P, plan: &SessionPlan, opts: &SessionO
         observed: r.observed,
         sets_sent: r.sets_sent,
         sets_planned,
+        rels_sent: r.rels_sent,
         preset_planned: plan.preset_save.is_some(),
         error,
     }
@@ -772,6 +780,8 @@ mod tests {
         reset_on_write: Option<usize>,
         /// The nth write (0-based) fails once.
         fail_write: Option<usize>,
+        /// The device's replies to `REL` for every knob but 0 are lost.
+        ack_only_first_rel: bool,
         writes: usize,
         queue: VecDeque<Vec<u8>>,
         seq: u32,
@@ -791,6 +801,7 @@ mod tests {
                 sets: 0,
                 fail_write: None,
                 reset_on_write: None,
+                ack_only_first_rel: false,
                 writes: 0,
                 queue: VecDeque::new(),
                 seq: 0,
@@ -856,7 +867,11 @@ mod tests {
                     },
                 );
                 self.seq += 1;
-                self.queue.push_back(reply);
+                let lost = self.ack_only_first_rel
+                    && matches!(cmd, Command::OverrideRelease { knob } if knob != 0);
+                if !lost {
+                    self.queue.push_back(reply);
+                }
                 match cmd {
                     Command::ReplayFx { .. } if self.arm => {
                         let f = self.next_frame(
@@ -981,6 +996,7 @@ mod tests {
             observed: Observed::default(),
             sets_sent: 0,
             sets_planned: 0,
+            rels_sent: 0,
             preset_planned: false,
             error: Some(ControlError::Timeout),
         };
@@ -1579,7 +1595,20 @@ mod tests {
                 Command::OverrideRelease { knob: 1 }
             ]
         );
+        assert_eq!((run.rels_sent, run.observed.rel_acks), (2, 2));
         assert_eq!(run.outcome(), Outcome::Pass, "{}", run.summary());
+    }
+
+    #[test]
+    fn a_release_without_its_ack_fails_the_session() {
+        let plan = automation_plan("0 cutoff_hz=1000 gain_db=-20\n0.05 ramp gain_db=-10\n");
+        let (mut rig, _) = Rig::new();
+        rig.dump_after_sets = Some(7);
+        rig.ack_only_first_rel = true;
+        let run = run_session(rig, &plan, &opts(3000));
+        assert!(run.error.is_none(), "{:?}", run.error);
+        assert_eq!((run.rels_sent, run.observed.rel_acks), (2, 1));
+        assert_eq!(run.outcome(), Outcome::Fail, "{}", run.summary());
     }
 
     #[test]

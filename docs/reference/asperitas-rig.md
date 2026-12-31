@@ -232,11 +232,12 @@ the comparison tolerance absorbs (a host test plays the staircase through the wi
 passes). Without `--excerpt`, with `--expect-fail`, or with a script that no longer parses or matches its
 checksum, it exits 2 with no verdict.
 
-Exit codes: 0 when the device acknowledged `FX`, every `SET` and the `REL`, rejected nothing and
-the dump ended; 1 for incomplete acks or a device `CTLR ERR`; 2 for usage, device, I/O or
-timeout errors. The summary line is `session bytes=.. fx_acked=.. sets_sent=.. set_acks=..
-rel_acks=.. device_errors=.. armed=.. dump_end=..`. Verified on the host with a fake device;
-a bench run against hardware is a separate ticket.
+Exit codes: 0 when the device acknowledged `FX`, every `SET` and every `REL` (one per overridden
+knob), rejected nothing and the dump ended; 1 for incomplete acks or a device `CTLR ERR`; 2 for
+usage, device, I/O or timeout errors. The summary line is `session bytes=.. fx_acked=..
+sets_sent=.. set_acks=.. rels_sent=.. rel_acks=.. device_errors=.. armed=.. dump_end=..
+preset_acks=..`. Verified on the host with a fake device; a bench run against hardware is a
+separate ticket.
 
 ### Replay effect (`CTL FX`)
 
