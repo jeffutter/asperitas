@@ -7,7 +7,8 @@
 //! `log-defmt` image keeps its RTT block where the probe reads it, so both get the instruction
 //! cache only.
 //!
-//! The other DMA user, rig's excerpt replay, invalidates its own buffer after each read.
+//! The other DMA user, rig's excerpt replay, cleans its staging after zeroing it at boot and
+//! invalidates its own buffer after each read.
 
 use cortex_m::peripheral::{CPUID, MPU, SCB};
 

@@ -360,7 +360,7 @@ async fn main(
     // `stim-excerpt` builds it from the slot instead: the header read, the pass start and both halves'
     // first fill happen here, before `prepare_interface`, so the audio start is not delayed by flash.
     #[cfg(feature = "stim-excerpt")]
-    excerpt_play::zero_staging();
+    excerpt_play::zero_staging(&mut cp.SCB);
     #[cfg(feature = "stim-excerpt")]
     let player = match excerpt_play::load(&mut cp.SCB).await {
         Ok(player) => player,

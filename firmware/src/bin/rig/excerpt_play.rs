@@ -30,17 +30,20 @@
 //! MDMA, the master `Flash::read_async` uses, reaches the TCMs only through its separate AHBS
 //! port, DMA1/DMA2 cannot reach DTCM at all, and nothing here confirmed from RM0433 that an MDMA refill into
 //! DTCM lands. `scripts/firmware-variants.sh` (the `replay` action) checks the symbol's address in the bootloaded image.
-//! The argument for either cache state, which `fill_half` carries out:
+//! The D-cache is on for a bootloaded image built without `log-defmt` and off otherwise (see
+//! `caches`); RIGCFG reports the live bit. The argument for either state:
 //!
-//! * D-cache off (nothing in this stack enables it today; RIGCFG reports the live bit): MDMA's writes
-//!   are the only writes, loads go to memory, no maintenance is needed and none is done.
-//! * D-cache on (the buffer is in AXI SRAM): MDMA writes memory behind the cache. The CPU never writes a
-//!   staging byte (the callback only reads; `take_block` takes `&self` and the halves are written only
-//!   through a `FillClaim`), so no line over a half is ever dirty and nothing can be written back over
-//!   the DMA's data. The only hazard is a stale clean line from the half's previous contents, so after
-//!   each read completes `fill_half` invalidates the half's cache lines before publishing it. The
-//!   range is rounded up to a whole line; halves are 32-byte aligned and a multiple of 32 long
-//!   (compile-time asserts in `replay`), so the rounding stays inside the half.
+//! * D-cache off: CPU and MDMA accesses both go to memory, and no maintenance is needed.
+//!   `zero_staging`'s maintenance and `fill_half`'s invalidate have no effect that matters.
+//! * D-cache on: MDMA writes memory behind the cache. The CPU writes staging bytes once, in
+//!   `zero_staging`, which cleans and invalidates the whole of `REPLAY` before any MDMA read, so no
+//!   dirty line is left to be evicted over the DMA's data. After that the CPU only reads the halves
+//!   (`take_block` takes `&self`, and the halves are written only through a `FillClaim`). The
+//!   accounting atomics beside them are written and do dirty lines, but no such line covers a half:
+//!   halves are 32-byte aligned and a multiple of 32 long (compile-time asserts in `replay`). The
+//!   remaining hazard is a stale clean line from the half's previous contents, so after each read
+//!   completes `fill_half` invalidates the half's cache lines before publishing it. The range is
+//!   rounded up to a whole line, which for the same reason stays inside the half.
 //!
 //! ### The interrupt budget the callback keeps
 //!
@@ -133,14 +136,21 @@ const _: () = assert!(
 #[link_section = ".replay_bss"]
 static REPLAY: ReplayCore = ReplayCore::new();
 
-/// Zero the staging. Called once from `main`, before [`load`] and before any other task exists.
-pub fn zero_staging() {
+/// Zero the staging and leave no dirty cache line over it, because MDMA writes the halves next and
+/// an eviction after that would put zeros back over the excerpt.
+///
+/// Called once from `main`, before [`load`] and before any other task exists.
+pub fn zero_staging(scb: &mut SCB) {
     // SAFETY: called once at boot, single-threaded, before the SAI interrupt or any refill can
     // touch the core. `addr_of!` takes the address without making a reference. The core is
     // plain integers and atomics for which all-zero bytes are valid.
     unsafe {
         core::ptr::write_bytes(core::ptr::addr_of!(REPLAY).cast_mut(), 0, 1);
     }
+    scb.clean_invalidate_dcache_by_address(
+        core::ptr::addr_of!(REPLAY) as usize,
+        core::mem::size_of::<ReplayCore>(),
+    );
 }
 
 /// Whether the pass has been started and has not yet completed.
@@ -166,8 +176,9 @@ fn invalidate_after_dma(scb: &mut SCB, buf: &mut [u8]) {
     debug_assert!(addr.is_multiple_of(32), "DMA buffer is not line aligned");
     // SAFETY: `buf` starts on a line and every caller passes a buffer inside a 32-byte-aligned
     // region whose length is a multiple of 32 (`Line`, and a staging half), so rounding the
-    // length up stays inside that region and invalidates no neighbour's lines. Nothing in it is
-    // dirty: the CPU never writes these bytes.
+    // length up stays inside that region and invalidates no neighbour's lines. Whatever the cache
+    // holds for it is meant to be discarded: `zero_staging` cleaned the staging, and the header
+    // `Line`'s initial zeros are not wanted once the read has landed.
     unsafe { scb.invalidate_dcache_by_address(addr, buf.len().next_multiple_of(32)) };
 }
 
