@@ -32,7 +32,9 @@
 //!
 //! 1. It never overlaps one. `CAPTURE_ACTIVE` spans arm to `DUMPEND`; an `EXCSTART` inside it is
 //!    refused with `EXCFAIL ... why=busy`, and an install already open when it begins is abandoned the
-//!    same way at its next record, so at most the one flash operation in flight runs into the window.
+//!    same way at its next record. The verify readback, the one long flash span between records,
+//!    rechecks the gate after each sector and abandons before the header write. So at most the one
+//!    flash operation in flight (a sector read, an erase, or an erase+program) runs into the window.
 //! 2. It runs on the thread executor only. The SAI1 callback never names `FLASH`, the installer or
 //!    anything below; its world is the ring and the atomics above.
 //! 3. Its interrupts sit below the audio executor. `hal::init` gives MDMA `Priority::P0` (embassy-stm32
@@ -112,6 +114,9 @@ async fn rewrite_sector(
 
 /// Read `bytes` from `address` in sector-sized chunks and return their CRC-16 and how many bytes
 /// were read. `scratch` is the chunk buffer; the range must lie inside `slot`.
+///
+/// `None` if [`flash_gated`] turns true: the gate is rechecked after every chunk, the last one
+/// included, so a `Some` means it was open when the final read returned.
 #[cfg(feature = "log-usb")]
 async fn readback_crc(
     flash: &mut RigFlash,
@@ -119,7 +124,7 @@ async fn readback_crc(
     address: u32,
     bytes: u32,
     scratch: &mut [u8; SECTOR_BYTES],
-) -> (u16, u32) {
+) -> Option<(u16, u32)> {
     use asperitas_wire::excerpt::{slot_base, SLOT_SPAN};
     use asperitas_wire::frame::{crc16_ccitt_update, CRC16_INITIAL};
     assert!(
@@ -131,10 +136,13 @@ async fn readback_crc(
     while read < bytes {
         let n = (bytes - read).min(SECTOR_BYTES as u32) as usize;
         flash.read_async(address + read, &mut scratch[..n]).await;
+        if flash_gated() {
+            return None;
+        }
         crc = crc16_ccitt_update(crc, &scratch[..n]);
         read += n as u32;
     }
-    (crc, read)
+    Some((crc, read))
 }
 
 /// The flash handle behind a held `FLASH` guard.
@@ -156,6 +164,13 @@ fn emit_exc_fail(failure: &asperitas_wire::excerpt::Failure) {
     let mut body = [0u8; asperitas_wire::frame::MAX_BODY];
     let n = asperitas_wire::excerpt::exc_fail_body(failure, &mut body);
     emit_console(&body[..n]);
+}
+
+/// Abandon the install because the flash is [`flash_gated`], and report it.
+#[cfg(feature = "log-usb")]
+fn refuse_busy(installer: &mut asperitas_wire::excerpt::Installer) {
+    info!("rig: excerpt install refused: a capture is armed or dumping, or a replay pass is open");
+    emit_exc_fail(&installer.abort(asperitas_wire::excerpt::Why::Busy));
 }
 
 /// Answer one `CTL` record through the shared dispatcher (`VER`, `RSN`, `RST`, `SET`, `REL`; see
@@ -238,8 +253,7 @@ async fn preset_reply(slot: u8, save: bool) -> asperitas_wire::control::Reply {
 #[cfg(feature = "log-usb")]
 pub(crate) async fn run_install(inbound: asperitas_logging::usb::InboundReceiver) {
     use asperitas_wire::excerpt::{
-        exc_ok_body, parse_record, Action, ExcRecord, Installer, RecordError, Verdict, Why,
-        HEADER_LEN,
+        exc_ok_body, parse_record, Action, ExcRecord, Installer, RecordError, Verdict, HEADER_LEN,
     };
 
     let mut installer = Installer::new();
@@ -263,12 +277,8 @@ pub(crate) async fn run_install(inbound: asperitas_logging::usb::InboundReceiver
         // them, and the timeline sets `CAPTURE_ACTIVE` on this same thread executor, so the two
         // cannot interleave inside that span.
         let starting = matches!(parsed, Ok(ExcRecord::Start { .. }));
-        // A replay pass counts too: until the callback has handed over the last sample, the refill
-        // task is reading the very slot an install would be erasing.
-        let busy = CAPTURE_ACTIVE.load(Ordering::Acquire) || replay_pass_open();
-        if busy && (starting || installer.is_open()) {
-            info!("rig: excerpt install refused: a capture is armed or dumping, or a replay pass is open");
-            emit_exc_fail(&installer.abort(Why::Busy));
+        if flash_gated() && (starting || installer.is_open()) {
+            refuse_busy(&mut installer);
             continue;
         }
 
@@ -303,7 +313,16 @@ pub(crate) async fn run_install(inbound: asperitas_logging::usb::InboundReceiver
             } => {
                 let mut guard = FLASH.lock().await;
                 let flash = flash_of(&mut guard);
-                let (crc, len) = readback_crc(flash, slot, address, bytes, &mut scratch).await;
+                let Some((crc, len)) =
+                    readback_crc(flash, slot, address, bytes, &mut scratch).await
+                else {
+                    drop(guard);
+                    // Before any `verdict`, so the `EXCFAIL` still carries the install's CRCs. The
+                    // header stays erased, so the slot reads as blank.
+                    refuse_busy(&mut installer);
+                    continue;
+                };
+                // No await between the readback's last gate check and the start of the header write.
                 match installer.verdict(crc, len) {
                     Verdict::Ok {
                         slot,
@@ -333,6 +352,14 @@ pub(crate) async fn run_install(inbound: asperitas_logging::usb::InboundReceiver
             Action::Accepted | Action::Ignored => {}
         }
     }
+}
+
+/// Whether install flash traffic must stop: a capture is armed or dumping, or a replay pass is open.
+/// A replay pass counts because, until the callback has handed over the last sample, the refill task
+/// is reading the very slot an install would be erasing.
+#[cfg(feature = "log-usb")]
+fn flash_gated() -> bool {
+    CAPTURE_ACTIVE.load(Ordering::Acquire) || replay_pass_open()
 }
 
 /// Whether a replay pass is running, for the install and preset gates. Always false without

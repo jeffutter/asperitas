@@ -633,6 +633,24 @@ fn abort_with_nothing_open_declares_nothing() {
 }
 
 #[test]
+fn abort_during_verify_reports_the_declared_crc_and_voids_the_verdict() {
+    let pcm = ramp(100);
+    let crc = crc16_ccitt(&pcm);
+    let mut installer = ready_to_verify(&pcm);
+    assert_eq!(
+        installer.abort(Why::Busy),
+        Failure {
+            got: crc,
+            want: crc,
+            why: Why::Busy,
+        }
+    );
+    assert!(!installer.is_open());
+    // Even a clean readback can no longer earn the header.
+    assert!(matches!(installer.verdict(crc, 200), Verdict::Fail(_)));
+}
+
+#[test]
 fn records_after_excend_fail_the_unverified_install() {
     let pcm = ramp(64);
     let mut installer = ready_to_verify(&pcm);

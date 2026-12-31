@@ -30,7 +30,8 @@
 //! here so nobody adds a re-arm path that nothing can trigger.
 //!
 //! `CAPTURE_ACTIVE` spans arm to `DUMPEND`. An excerpt install is refused for that whole span, and one
-//! already open when it begins is abandoned at its next record: see the `install` module.
+//! already open when it begins is abandoned at its next record or verify-readback sector: see the
+//! `install` module.
 
 use crate::dump::dump_ring;
 use crate::geometry::{
