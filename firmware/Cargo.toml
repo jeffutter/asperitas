@@ -45,6 +45,7 @@ drone = [
     "asperitas-dsp/echo",
     "asperitas-pod/pedal-drone",
     "asperitas-stimulus/pedal-drone",
+    "asperitas-ui?/pedal-drone",
 ]
 # `rig` only, to measure what `main`'s drone build costs: the pedal drone stage runs the echo and
 # reverb behind it, on a cached part of SDRAM. Its captures do not compare with an offline render of
@@ -52,8 +53,8 @@ drone = [
 rig-echo = ["drone"]
 # The OLED driver and display task (docs/reference/display.md). Additive and never in `default`, so an
 # image with the display can be measured against the same image without it. The screens show the
-# resonator's controls, so `main` starts the display only when `resonator` is on too. In `rig` it is a
-# display load: a changed frame every 50 ms, to measure the audio callback against.
+# controls of the resonator or the drone, so `main` starts the display only when one of those is on too.
+# In `rig` it is a display load: a changed frame every 50 ms, to measure the audio callback against.
 display = ["dep:asperitas-ui", "dep:display-interface", "dep:embedded-hal-bus", "dep:ssd1306"]
 # Stimulus generators for `rig`, mutually exclusive by a `const` assert in `src/bin/rig/generator.rs`.
 #
@@ -157,7 +158,7 @@ embassy-stm32 = { version = "0.6.0", features = ["stm32h750ib", "memory-x", "ext
 asperitas-logging = { path = "../crates/asperitas-logging", default-features = false }
 asperitas-wire = { path = "../crates/asperitas-wire" }
 asperitas-replay = { path = "../crates/asperitas-replay" }
-asperitas-ui = { path = "../crates/asperitas-ui", optional = true }
+asperitas-ui = { path = "../crates/asperitas-ui", optional = true, default-features = false }
 # Major 1, matching daisy-embassy / embassy-stm32. Was "0.3", and the wire format is versioned per
 # major while probe-rs decodes the ELF against it, so 1.x is a correctness requirement here rather
 # than tidiness - but this line does NOT leave one major in the graph. Cargo.lock still resolves

@@ -1,6 +1,6 @@
 //! The Pod's OLED: a 128x64 SSD1309 on SPI1, and the task that draws `asperitas-ui` on it.
 //!
-//! The control side signals a [`UiSnapshot`] through [`SNAPSHOT`]. [`display_task`] hands each one to
+//! The control side signals a [`Snapshot`] through [`SNAPSHOT`]. [`display_task`] hands each one to
 //! [`Ui`] and draws and sends a frame only when that gives a new `View`. The task belongs in thread
 //! mode, below audio and the controls, and must start after audio: a panel reset busy-waits for about
 //! 11 ms.
@@ -29,7 +29,7 @@
 //! would hang thread mode (console, host control, LED blink), though not audio or the controls.
 
 use asperitas_logging::error;
-use asperitas_ui::{Power, Ui, UiSnapshot};
+use asperitas_ui::{Power, Ui};
 use core::sync::atomic::{AtomicU32, Ordering};
 use cortex_m::peripheral::DWT;
 use daisy_embassy::hal::gpio::{Level, Output, Speed};
@@ -46,9 +46,15 @@ use embedded_hal_bus::spi::ExclusiveDevice;
 use ssd1306::prelude::*;
 use ssd1306::Ssd1306;
 
+/// What the screens are drawn from: the state of the effect this image runs.
+#[cfg(feature = "drone")]
+pub type Snapshot = asperitas_ui::DroneSnapshot;
+#[cfg(not(feature = "drone"))]
+pub type Snapshot = asperitas_ui::UiSnapshot;
+
 /// What to show next; the latest one wins. The sender may preempt thread mode, hence the critical
 /// section.
-pub static SNAPSHOT: Signal<CriticalSectionRawMutex, UiSnapshot> = Signal::new();
+pub static SNAPSHOT: Signal<CriticalSectionRawMutex, Snapshot> = Signal::new();
 
 const BIT_RATE: Hertz = Hertz(6_000_000);
 

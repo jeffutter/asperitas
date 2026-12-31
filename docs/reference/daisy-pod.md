@@ -258,12 +258,13 @@ The LED colours and thresholds are host-tested as tables and have not been looke
 
 ### Display
 
-Adding the `display` feature to the resonator build drives a 2.42 inch SSD1309 128x64 OLED
-(`firmware/src/display.rs`). Both features are needed: without `resonator`, `main` ignores the
+Adding the `display` feature to the resonator or [drone](#drone-mapping-as-built) build drives a 2.42 inch SSD1309 128x64 OLED
+(`firmware/src/display.rs`). Without `resonator` or `drone`, `main` ignores the
 display.
 
 `cd firmware && make build BINARY=main FEATURES="seed3 resonator display" LAYOUT=bootloaded`
-(191,855 bytes against 491,520; 163,620 without the display).
+(191,855 bytes against 491,520; 163,620 without the display). For the drone,
+`FEATURES="seed3 drone display"` (220,206 bytes; 185,411 without the display).
 
 The wiring below has driven a panel from `main`. The firmware cannot tell whether one is connected, because
 the panel never answers.
@@ -510,7 +511,8 @@ The pedal works the same whatever is held. With the echo off, the reverb still s
 knob has moved more than 2 % of its travel, and then jumps to the knob's position. That goes for `cutoff_hz` and
 `level_db` too when the knobs come back to them. At power-on those two follow the knobs at once.
 
-The envelope settings are lost at power-off, and no LED shows which pair the knobs work.
+The [display](display.md#pedal-drone) shows what the knobs and the encoder work at the moment, and marks
+a knob that has not taken its control over yet. No LED shows either. All settings are lost at power-off.
 
 `detune_cents` and `saw` stay at their defaults. The host can override every control (`CTL SET`), with
 these ids (the echo's mix, length, feedback and the rest follow from id 10 in the order of
@@ -520,7 +522,7 @@ these ids (the echo's mix, length, feedback and the rest follow from id 10 in th
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | Control | `level_db` | `cutoff_hz` | `resonance` | `gate` | `attack_ms` | `release_ms` | `detune_cents` | `saw` | `decay_ms` | `sustain` | `echo_on` | `echo_mix` | `echo_length_ms` |
 
-There are no presets, and `display` is ignored.
+There are no presets.
 
 ### Echo cost on the board
 
@@ -533,7 +535,25 @@ figures [below](#drone-cost-and-timing-on-the-board) are from before the echo.
 | `rig`, `seed3 stim-excerpt rig-echo`, three clips with the pedal scripted | 530 to 556 us of 667 | root analysis 10 to 23 ms (180 ms window), 25 to 55 ms (341 ms window) |
 | `main`, `seed3 drone`, pedal held by the host, loopback cable in | 81 % of the block (540 us) | lowest idle 20 % |
 
-`main` logs those two figures every 10 s as a `Load:` line.
+`main` logs those two figures every 10 s as a `Load:` line, with the longest root analysis since the line
+before.
+
+**With the display, the worst block stays under 600 us and thread mode keeps at least 17 %.** Measured the
+same day, with no overrun and `audio_exit=0`; captures in
+[`captures/ASP-199/`](../../captures/ASP-199/README.md):
+
+| Image | Worst audio block | Thread mode |
+|---|---|---|
+| `rig` as above plus `display`, a frame every 50 ms | 545 to 570 us | root analysis 10 to 25 ms (180 ms window), 25 to 61 ms (341 ms window) |
+| the same, fast run, a frame every 5 ms | 571 us | 11 to 25 ms, 61 ms |
+| `main`, `seed3 drone display`, pedal held by the host, screen still | 82 % of the block (547 us) | lowest idle 20 %, root analysis up to 30 ms |
+| the same, screen drawn 20 times a second | 81 % | lowest idle 17 %, root analysis up to 41 ms |
+
+The `rig` image is 14 to 19 us slower in its worst block than the same clips without `display`. Drawing ten times
+as often adds only 1 us, so most of that is probably code laid out differently, not the drawing.
+
+A frame of the drone's home screen takes 0.47 ms to draw and 1.39 ms to send undisturbed, and at most 3.2
+and 6.7 ms in these runs with audio preempting it.
 
 ### Drone LEDs
 

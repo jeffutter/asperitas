@@ -1,12 +1,15 @@
 //! Every screen of the display, each reached by driving the real control surface through `Ui`.
 //! Shared by the golden test and the contact sheet example, so both show the same set.
 
-use asperitas_dsp::ResonatorControls;
+use asperitas_dsp::{
+    CapturedRoot, DroneEchoControls, PedalState, ResonatorControls, RootSource, DRONE_ECHO_PARAMS,
+};
+use asperitas_pod::drone_surface::DroneSurface;
 use asperitas_pod::encoder::ControlEvent;
 use asperitas_pod::load::Load;
 use asperitas_pod::preset_gesture::PresetOutcome;
 use asperitas_pod::resonator_surface::ResonatorSurface;
-use asperitas_ui::{draw, Meters, Ui, UiSnapshot, View, HEIGHT, WIDTH};
+use asperitas_ui::{draw, DroneMeters, DroneSnapshot, Meters, Ui, UiSnapshot, View, HEIGHT, WIDTH};
 use embedded_graphics::{pixelcolor::BinaryColor, prelude::Size};
 use embedded_graphics_simulator::SimulatorDisplay;
 
@@ -130,6 +133,101 @@ impl Bench {
     }
 }
 
+/// The Pod as the pedal drone maps it, likewise.
+pub struct DroneBench {
+    pub surface: DroneSurface,
+    pub knobs: [f32; 2],
+    pub meters: DroneMeters,
+    /// Host overrides, by name and in real units.
+    pub overrides: Vec<(&'static str, f32)>,
+    pub ui: Ui<DroneSnapshot>,
+    pub now_ms: u64,
+    pub view: View,
+}
+
+impl DroneBench {
+    /// Booted with a note just played, and the first snapshot taken.
+    pub fn new() -> Self {
+        let mut bench = Self {
+            surface: DroneSurface::default(),
+            knobs: [0.46, 0.8],
+            meters: DroneMeters {
+                pedal: PedalState::Up,
+                recent_hz: Some(146.0),
+                input_peak: 0.1,
+                load: Some(LOAD),
+            },
+            overrides: Vec::new(),
+            ui: Ui::default(),
+            now_ms: 0,
+            view: View::Slot(0),
+        };
+        assert!(bench.snapshot(), "the first snapshot always draws");
+        bench
+    }
+
+    /// Apply `events` with a poll of the knobs after each, as the device does.
+    pub fn events(&mut self, events: &[ControlEvent]) {
+        for &event in events {
+            self.surface.apply_event(event);
+            self.surface.positions(self.knobs);
+        }
+    }
+
+    /// Take a snapshot now. Whether the screen has to be drawn again.
+    pub fn snapshot(&mut self) -> bool {
+        let mut controls = DroneEchoControls {
+            positions: self.surface.positions(self.knobs),
+        };
+        for (name, value) in &self.overrides {
+            let index = DRONE_ECHO_PARAMS
+                .iter()
+                .position(|spec| spec.name == *name)
+                .unwrap();
+            controls.positions[index] = DRONE_ECHO_PARAMS[index].to_normalised(*value);
+        }
+        let snapshot = DroneSnapshot::new(&self.surface, &controls, self.knobs, self.meters);
+        match self.ui.update(&snapshot, self.now_ms) {
+            Some(view) => {
+                self.view = view.clone();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Run `ms` milliseconds (a multiple of 50), with a snapshot at the end of each 50. Whether any
+    /// of them drew.
+    pub fn run(&mut self, ms: u64) -> bool {
+        let mut drew = false;
+        for _ in 0..ms / 50 {
+            for _ in 0..50 {
+                self.surface.tick();
+            }
+            self.now_ms += 50;
+            drew |= self.snapshot();
+        }
+        drew
+    }
+
+    fn after(change: impl FnOnce(&mut Self)) -> View {
+        let mut bench = Self::new();
+        change(&mut bench);
+        bench.run(50);
+        bench.view
+    }
+}
+
+/// A pad on `hz`.
+pub fn sounding(hz: f32) -> PedalState {
+    PedalState::Sounding(CapturedRoot {
+        hz,
+        source: RootSource::Chord,
+        confidence: 0.5,
+        event: 1,
+    })
+}
+
 /// `view` as pixels.
 pub fn render(view: &View) -> SimulatorDisplay<BinaryColor> {
     let mut display = SimulatorDisplay::new(Size::new(WIDTH, HEIGHT));
@@ -249,6 +347,104 @@ fn failed() -> View {
     Bench::result(PresetOutcome::Failed)
 }
 
+fn drone_home() -> View {
+    DroneBench::new().view
+}
+
+fn drone_nothing_recent() -> View {
+    DroneBench::after(|bench| bench.meters.recent_hz = None)
+}
+
+fn drone_waiting() -> View {
+    DroneBench::after(|bench| bench.meters.pedal = PedalState::Waiting { event: 1 })
+}
+
+fn drone_sounding() -> View {
+    DroneBench::after(|bench| bench.meters.pedal = sounding(98.4))
+}
+
+fn drone_no_root() -> View {
+    DroneBench::after(|bench| {
+        bench.meters.recent_hz = None;
+        bench.meters.pedal = PedalState::Silent;
+    })
+}
+
+fn drone_button2() -> View {
+    DroneBench::after(|bench| bench.events(&[ControlEvent::Button2Press]))
+}
+
+fn drone_click() -> View {
+    DroneBench::after(|bench| bench.events(&[ControlEvent::ClickPress]))
+}
+
+fn drone_button2_click() -> View {
+    DroneBench::after(|bench| {
+        bench.events(&[ControlEvent::Button2Press, ControlEvent::ClickPress]);
+    })
+}
+
+/// Back from another layer, one knob has moved and taken its control over and the other has not.
+fn drone_one_knob_waiting() -> View {
+    let mut bench = DroneBench::new();
+    bench.events(&[ControlEvent::Button2Press]);
+    bench.run(50);
+    bench.knobs = [0.9, 0.3];
+    bench.run(50);
+    bench.events(&[ControlEvent::Button2Release]);
+    bench.run(50);
+    bench.knobs[1] = 0.35;
+    bench.run(1100);
+    bench.view
+}
+
+fn drone_echo_off() -> View {
+    let mut bench = DroneBench::new();
+    bench.events(&TAP);
+    bench.run(1100);
+    bench.view
+}
+
+/// Every text on the screen at its longest.
+fn drone_full() -> View {
+    let mut bench = DroneBench::new();
+    bench.events(&[ControlEvent::Button2Press, ControlEvent::ClickPress]);
+    bench.overrides = vec![
+        ("echo_mix", 1.0),
+        ("echo_length_ms", 1600.0),
+        ("echo_feedback", 0.95),
+    ];
+    // C#3 less 48 cents.
+    bench.meters.pedal = sounding(134.8);
+    bench.meters.load = Some(Load {
+        last_pct: Some(100),
+        worst_pct: Some(104),
+        idle_pct: Some(100),
+        lowest_idle_pct: Some(100),
+        audio_stopped: false,
+    });
+    bench.run(1100);
+    bench.view
+}
+
+fn drone_value_cutoff() -> View {
+    DroneBench::after(|bench| bench.knobs[0] = 0.62)
+}
+
+fn drone_value_resonance() -> View {
+    DroneBench::after(|bench| bench.events(&[ControlEvent::EncoderDelta(3)]))
+}
+
+fn drone_value_length() -> View {
+    DroneBench::after(|bench| {
+        bench.events(&[ControlEvent::Button2Press, ControlEvent::EncoderDelta(-4)]);
+    })
+}
+
+fn drone_value_echo() -> View {
+    DroneBench::after(|bench| bench.events(&TAP))
+}
+
 /// Name (also the golden's file stem) and view of one screen.
 pub type Screen = (&'static str, fn() -> View);
 
@@ -275,4 +471,19 @@ pub const SCREENS: &[Screen] = screens![
     recalled,
     saved,
     failed,
+    drone_home,
+    drone_nothing_recent,
+    drone_waiting,
+    drone_sounding,
+    drone_no_root,
+    drone_button2,
+    drone_click,
+    drone_button2_click,
+    drone_one_knob_waiting,
+    drone_echo_off,
+    drone_full,
+    drone_value_cutoff,
+    drone_value_resonance,
+    drone_value_length,
+    drone_value_echo,
 ];

@@ -1,21 +1,25 @@
 # Display screens
 
 What the Pod's 128x64 monochrome OLED shows, and the rules for when. The code is the `no_std` crate
-`crates/asperitas-ui`. `main` drives the panel when built with the `resonator` and `display` features
-(`firmware/src/display.rs`); it has run on a panel, though the
-screens have not been checked one by one against the pictures below. The wiring and the build command are
+`crates/asperitas-ui`. `main` drives the panel when built with `display` and either `resonator` or `drone`
+(`firmware/src/display.rs`). The resonator's screens have run on a panel, though they
+have not been checked one by one against the pictures below. The drone's have not been seen on a panel. The wiring and the build command are
 in [daisy-pod.md](daisy-pod.md#display), and the driver choice is in
 [the OLED design](../plans/2026-12-25-oled-display-design.md).
+
+The sections [Home](#home) and [Overlays](#overlays) are the resonator's; the drone's screens are under
+[Pedal drone](#pedal-drone).
 
 The pictures on this page are the goldens the tests compare against, so they are what the code draws.
 
 ## How it fits together
 
-`ResonatorSurface` and the audio meters go into a `UiSnapshot`. `Ui::update(&snapshot, now_ms)` returns
+`ResonatorSurface` and the audio meters go into a `UiSnapshot`, or `DroneSurface` and its meters into a
+`DroneSnapshot`. `Ui::update(&snapshot, now_ms)` returns
 the `View` to draw, or `None` when the screen already shows it. `draw(&view, &mut target)` puts it on any
 `embedded-graphics` target of `BinaryColor`.
 
-- Every value on screen comes from the controls passed to `UiSnapshot::new`, which must have the host
+- Every value on screen comes from the controls passed to the snapshot's `new`, which must have the host
   overrides merged in. The surface itself does not see overrides.
 - A `View` holds only whole pixels, whole digits and text. A change too small to see gives an equal
   `View`, and no redraw.
@@ -111,6 +115,56 @@ Rules for the value overlay:
 - The first snapshot after boot opens nothing.
 
 All 13 controls have an overlay, including the ones only the host can move.
+
+## Pedal drone
+
+The screens of the [drone build](daisy-pod.md#drone-mapping-as-built).
+
+| Pedal up | Pad sounding |
+|---|---|
+| <img src="../../crates/asperitas-ui/goldens/drone_home.png" width="384" alt="Drone home screen, pedal up"> | <img src="../../crates/asperitas-ui/goldens/drone_sounding.png" width="384" alt="Drone home screen, SOUNDING"> |
+| **Waiting for the root** | **Nothing recent to take a root from** |
+| <img src="../../crates/asperitas-ui/goldens/drone_waiting.png" width="384" alt="Drone home screen, WAITING"> | <img src="../../crates/asperitas-ui/goldens/drone_no_root.png" width="384" alt="Drone home screen, NO ROOT"> |
+| **Button 2 held** | **Encoder pressed** |
+| <img src="../../crates/asperitas-ui/goldens/drone_button2.png" width="384" alt="Attack and release"> | <img src="../../crates/asperitas-ui/goldens/drone_click.png" width="384" alt="Decay and sustain"> |
+| **Both held** | **Knob 1 has not taken over** |
+| <img src="../../crates/asperitas-ui/goldens/drone_button2_click.png" width="384" alt="Echo mix and feedback"> | <img src="../../crates/asperitas-ui/goldens/drone_one_knob_waiting.png" width="384" alt="A tick on the cutoff bar"> |
+| **Echo off** | **Longest texts** |
+| <img src="../../crates/asperitas-ui/goldens/drone_echo_off.png" width="384" alt="ECHO OFF"> | <img src="../../crates/asperitas-ui/goldens/drone_full.png" width="384" alt="Drone home screen with its longest texts"> |
+
+- **Note and cents**: while the pad sounds, its root. With the pedal up, the root a press would take now.
+  `--` when there is none: nothing recent, or a press still waiting.
+- **Pedal**, top right: `PEDAL UP`, and dark on light while it is down: `WAITING` (the root is not known
+  yet), `SOUNDING`, or `NO ROOT` (nothing recent to take one from).
+- **Load**: as on the [resonator's home screen](#home).
+- **`ECHO ON` or `ECHO OFF`**, its length, `MIX` and `FEEDBACK`: the settings, on every layer.
+- **What the controls work now**, the lower three lines. They change as soon as button 2 or the encoder is held
+  or let go, and a badge names what is held: `B2`, `CLICK` or `B2+CLICK`.
+  - `ENC`: what a turn of the encoder moves, `RESO` (resonance) with its value, or `LENGTH` (of the echo).
+  - The control of knob 1, then of knob 2, with its bar and value. **A tick through the bar means the knob has
+    not taken the control over yet**, and marks where the knob is. Move the knob by 2 % and it does.
+
+A change of a control opens its value over the home screen for 1 s:
+
+| Knob | Encoder |
+|---|---|
+| <img src="../../crates/asperitas-ui/goldens/drone_value_cutoff.png" width="384" alt="Cutoff value"> | <img src="../../crates/asperitas-ui/goldens/drone_value_resonance.png" width="384" alt="Resonance value"> |
+| **Encoder with button 2** | **Button 2 tap** |
+| <img src="../../crates/asperitas-ui/goldens/drone_value_length.png" width="384" alt="Echo length value"> | <img src="../../crates/asperitas-ui/goldens/drone_value_echo.png" width="384" alt="Echo off"> |
+
+- It opens for a control that moved more than 1 % of its range from where it was last shown. When
+  several change at once, the first in the order of `DRONE_ECHO_PARAMS` shows.
+- The pedal opens none. Pressing or releasing it, button 2 or the encoder closes an open one, so the home
+  screen shows what that did.
+- Controls that only the host can move have a value screen too.
+
+There is no input level meter: LED 2 shows the level, and a meter would redraw the screen 20 times a second
+in a build with little processor time to spare. A screen nobody touches is redrawn only when a load figure
+or the root changes. The [dimming times](#dimming) are the same; a pedal that is down, and holding button 2 or
+the encoder, count as activity as well.
+
+The echo's line shows its settings also in an image that leaves the echo out (see
+[the drone build](daisy-pod.md#drone-mapping-as-built)).
 
 ## Commands
 

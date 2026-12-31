@@ -571,8 +571,8 @@ until the pass completes. Needs the bootloaded layout (`make flash LAYOUT=bootlo
 
 ### Display load
 
-Adding `display` to a bootloaded build makes `rig` run the Pod's display task on a home screen that changes
-every period, to measure what the display costs the audio callback. No panel is needed. Once a second it logs
+Adding `display` to a bootloaded build makes `rig` run the Pod's display task on a home screen (the drone's in
+a build with `drone` or `rig-echo`) that changes every period, to measure what the display costs the audio callback. No panel is needed. Once a second it logs
 
 ```
 rig: display frames=20 draw_us mean=314 max=324 flush_us mean=1389 max=1396

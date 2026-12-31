@@ -3,6 +3,12 @@ name = "asperitas-ui"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+default = ["pedal-drone"]
+# The screens of the pedal drone. On by default so that a plain `cargo test` covers them; the firmware
+# turns it on only for the builds that run the drone.
+pedal-drone = ["asperitas-pod/pedal-drone"]
+
 [dependencies]
 asperitas-dsp = { path = "../asperitas-dsp" }
 asperitas-pod = { path = "../asperitas-pod" }

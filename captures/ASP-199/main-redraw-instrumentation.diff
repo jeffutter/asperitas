@@ -1,0 +1,21 @@
+diff --git a/firmware/src/drone.rs b/firmware/src/drone.rs
+index 59f56bf..099dcba 100644
+--- a/firmware/src/drone.rs
++++ b/firmware/src/drone.rs
+@@ -309,6 +309,7 @@ pub async fn drone_control_task(
+                 audio::AUDIO_EXIT.load(Ordering::Relaxed) != 0,
+             );
+             if refreshes.is_multiple_of(LOAD_LOG_REFRESHES) {
++                info!("Frames {}", crate::display::take_frame_times().frames);
+                 info!(
+                     "Load: worst block {} %, lowest idle {} %, longest root analysis {} ms, audio {}",
+                     load.worst_pct.unwrap_or(0),
+@@ -332,7 +333,7 @@ pub async fn drone_control_task(
+                     pedal: status.state,
+                     recent_hz: status.recent.map(|root| root.hz),
+                     input_peak: peak,
+-                    load: Some(load),
++                    load: Some(asperitas_pod::load::Load { last_pct: Some(100 + (refreshes % 10) as u16), ..load }),
+                 },
+             ));
+             let shown = led2_colour(

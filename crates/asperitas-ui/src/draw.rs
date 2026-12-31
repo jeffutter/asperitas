@@ -32,6 +32,13 @@ pub(crate) const METER_FILL: u32 = WIDTH - HOME_METER_X as u32;
 /// Inside width of the value overlay's bar.
 pub(crate) const WIDE_FILL: u32 = WIDTH - 2;
 
+/// Left edge of the bars on the drone's home screen, whose width leaves room for the value.
+#[cfg(feature = "pedal-drone")]
+const DRONE_BAR_X: i32 = 42;
+/// Inside width of a bar on the drone's home screen.
+#[cfg(feature = "pedal-drone")]
+pub(crate) const DRONE_BAR_FILL: u32 = 44;
+
 /// Lit pixels of a meter segment, and the segment's pitch.
 const SEGMENT: (u32, u32) = (3, 4);
 
@@ -104,6 +111,10 @@ pub fn meter<D: DrawTarget<Color = BinaryColor>>(
     Ok(())
 }
 
+fn badge_width(text: &str) -> u32 {
+    text.len() as u32 * FONT_5X8.character_size.width + 3
+}
+
 /// Small dark text on a lit box whose top left corner is `at`. Nine pixels high.
 pub fn badge<D: DrawTarget<Color = BinaryColor>>(
     target: &mut D,
@@ -111,8 +122,7 @@ pub fn badge<D: DrawTarget<Color = BinaryColor>>(
     text: &str,
 ) -> Result<(), D::Error> {
     let font = &FONT_5X8;
-    let width = text.len() as u32 * font.character_size.width + 3;
-    fill(target, at.x, at.y, width, 9)?;
+    fill(target, at.x, at.y, badge_width(text), 9)?;
     Text::with_baseline(
         text,
         at + Point::new(2, 1),
@@ -154,6 +164,8 @@ pub fn draw<D: DrawTarget<Color = BinaryColor>>(
     target.clear(BinaryColor::Off)?;
     match view {
         View::Home(home) => draw_home(home, target),
+        #[cfg(feature = "pedal-drone")]
+        View::Drone(home) => draw_drone(home, target),
         View::Value(value) => draw_value(value, target),
         View::Slot(slot) => {
             let mut title = String::<8>::new();
@@ -226,6 +238,72 @@ fn draw_home<D: DrawTarget<Color = BinaryColor>>(
         meter(target, area, level)?;
     }
     Ok(())
+}
+
+#[cfg(feature = "pedal-drone")]
+fn draw_drone<D: DrawTarget<Color = BinaryColor>>(
+    home: &crate::DroneHome,
+    target: &mut D,
+) -> Result<(), D::Error> {
+    use crate::Pedal;
+
+    let left = |target: &mut D, line: &str, y: i32| {
+        text(target, line, Point::new(0, y), &FONT_5X8, Alignment::Left)
+    };
+    let right = |target: &mut D, line: &str, y: i32| {
+        let at = Point::new(TEXT_RIGHT, y);
+        text(target, line, at, &FONT_5X8, Alignment::Right)
+    };
+
+    note(target, Point::zero(), home.note)?;
+    // Dark on light while the pedal is down.
+    match home.pedal {
+        Pedal::Up => right(target, "PEDAL UP", 1)?,
+        Pedal::Waiting => right_badge(target, 0, "WAITING")?,
+        Pedal::Sounding => right_badge(target, 0, "SOUNDING")?,
+        Pedal::NoRoot => right_badge(target, 0, "NO ROOT")?,
+    }
+    if let Some(load) = home.load {
+        right(target, &load_text(load), 10)?;
+    }
+
+    let echo = &home.echo;
+    let mut line = String::<13>::new();
+    left(target, if echo.on { "ECHO ON" } else { "ECHO OFF" }, 20)?;
+    let _ = write!(line, "{} ms", echo.length_ms);
+    right(target, &line, 20)?;
+    line.clear();
+    let _ = write!(line, "MIX {}%", echo.mix_pct);
+    left(target, &line, 28)?;
+    line.clear();
+    let _ = write!(line, "FEEDBACK {}%", echo.feedback_pct);
+    right(target, &line, 28)?;
+
+    if let Some(held) = home.held {
+        badge(target, Point::new(0, 36), held)?;
+    }
+    right(target, &home.encoder, 37)?;
+    for (knob, y) in home.knobs.iter().zip([46, 55]) {
+        left(target, knob.label, y)?;
+        let area = Rectangle::new(Point::new(DRONE_BAR_X, y), Size::new(DRONE_BAR_FILL + 2, 7));
+        bar(target, area, knob.bar)?;
+        right(target, &knob.text, y)?;
+    }
+    Ok(())
+}
+
+/// A [`badge`] against the right edge of the screen.
+#[cfg(feature = "pedal-drone")]
+fn right_badge<D: DrawTarget<Color = BinaryColor>>(
+    target: &mut D,
+    y: i32,
+    text: &str,
+) -> Result<(), D::Error> {
+    badge(
+        target,
+        Point::new(RIGHT - badge_width(text) as i32, y),
+        text,
+    )
 }
 
 /// Callback load as last/worst, then idle time as now/lowest, such as `C58/73 I31/12`: at most 17

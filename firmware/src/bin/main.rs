@@ -15,7 +15,7 @@ use asperitas_firmware::audio::{decode_block, encode_block, AudioProcessor};
 #[cfg(feature = "resonator")]
 use asperitas_firmware::controls::LED_TICKS;
 use asperitas_firmware::controls::{ControlState, POLL_INTERVAL_MS};
-#[cfg(all(feature = "display", feature = "resonator"))]
+#[cfg(all(feature = "display", any(feature = "resonator", feature = "drone")))]
 use asperitas_firmware::display;
 #[cfg(feature = "drone")]
 use asperitas_firmware::drone;
@@ -413,7 +413,7 @@ async fn app(spawner: embassy_executor::Spawner) {
     // The flash's DMA channel, taken before the macro, which moves what it uses out of `p`.
     #[cfg(feature = "resonator")]
     let flash_dma = p.MDMA_CH0;
-    #[cfg(all(feature = "display", feature = "resonator"))]
+    #[cfg(all(feature = "display", any(feature = "resonator", feature = "drone")))]
     let display_spi = p.SPI1;
     let board: DaisyBoard<'_> = new_daisy_board!(p);
 
@@ -628,7 +628,7 @@ async fn app(spawner: embassy_executor::Spawner) {
     }
 
     // Last, because its panel reset blocks thread mode for longer than the SAI ring holds.
-    #[cfg(all(feature = "display", feature = "resonator"))]
+    #[cfg(all(feature = "display", any(feature = "resonator", feature = "drone")))]
     spawner.spawn(
         display::display_task(display::Wiring {
             spi: display_spi,

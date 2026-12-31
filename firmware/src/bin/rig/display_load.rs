@@ -1,7 +1,7 @@
 //! A steady load from the display task, to measure what the display costs the audio callback.
 //!
 //! Compiled with the `display` feature: rig then runs the same `display_task` as `main`, fed from here
-//! with a home screen that changes every period, so every period draws and sends a full frame. No panel
+//! with a home screen (the drone's when `drone` is on, the resonator's otherwise) that changes every period, so every period draws and sends a full frame. No panel
 //! is needed, because the link only transmits. The console gets one line a second:
 //!
 //! ```text
@@ -23,13 +23,16 @@
 //! - 60000 ms draws nothing during a session. It is the reference for the other two, because its code is
 //!   laid out the same, while a build without `display` is laid out differently.
 
+#[cfg(not(feature = "drone"))]
 use asperitas_dsp::ResonatorControls;
 use asperitas_firmware::audio::TimeBase;
 use asperitas_firmware::display;
-use asperitas_logging::{error, info};
+#[cfg(not(feature = "drone"))]
+use asperitas_logging::error;
+use asperitas_logging::info;
 use asperitas_pod::load::Load;
+#[cfg(not(feature = "drone"))]
 use asperitas_pod::resonator_surface::ResonatorSurface;
-use asperitas_ui::{Meters, UiSnapshot};
 use embassy_time::{Duration, Ticker};
 
 const PERIOD_MS: u32 = match option_env!("ASP_RIG_DISPLAY_PERIOD_MS") {
@@ -50,6 +53,7 @@ const TICKS_PER_REPORT: u32 = if PERIOD_MS < 1000 {
 /// Signal a changed snapshot every [`PERIOD`] and report the frame times. Never returns.
 #[embassy_executor::task]
 pub(crate) async fn display_load_task(time_base: TimeBase) {
+    #[cfg(not(feature = "drone"))]
     let controls = match ResonatorControls::from_values(&[("root_source", 2.0)]) {
         Ok(controls) => controls,
         Err(_) => {
@@ -57,7 +61,18 @@ pub(crate) async fn display_load_task(time_base: TimeBase) {
             return;
         }
     };
+    #[cfg(not(feature = "drone"))]
     let surface = ResonatorSurface::default();
+    #[cfg(feature = "drone")]
+    let surface = {
+        use asperitas_pod::{drone_surface::DroneSurface, encoder::ControlEvent};
+        // The layer with the most on the screen, its knobs still waiting.
+        let mut surface = DroneSurface::default();
+        surface.apply_event(ControlEvent::Button2Press);
+        surface.apply_event(ControlEvent::ClickPress);
+        surface.positions([0.5, 0.5]);
+        surface
+    };
     let us = |cycles: u32| cycles / time_base.cycles_per_us;
 
     let mut ticker = Ticker::every(PERIOD);
@@ -68,24 +83,40 @@ pub(crate) async fn display_load_task(time_base: TimeBase) {
         // so the cents always change; the meters sweep empty to full.
         let cents = (tick * 7 % 2400) as f32;
         let sweep = (tick % 64) as f32 / 63.0;
-        display::SNAPSHOT.signal(UiSnapshot::new(
+        let root_hz = 110.0 * libm::exp2f(cents / 1200.0);
+        // Changes every tick, so the load line is priced at its longest.
+        let load = Some(Load {
+            last_pct: Some(100 + (tick % 10) as u16),
+            worst_pct: Some(100),
+            idle_pct: Some(100),
+            lowest_idle_pct: Some(100),
+            audio_stopped: false,
+        });
+        #[cfg(not(feature = "drone"))]
+        let snapshot = asperitas_ui::UiSnapshot::new(
             &surface,
             &controls,
             [0.5, 0.5],
-            Meters {
-                effective_root_hz: 110.0 * libm::exp2f(cents / 1200.0),
+            asperitas_ui::Meters {
+                effective_root_hz: root_hz,
                 input_peak: sweep,
                 follower_level: sweep,
-                // Changes every tick, so the load line is priced at its longest.
-                load: Some(Load {
-                    last_pct: Some(100 + (tick % 10) as u16),
-                    worst_pct: Some(100),
-                    idle_pct: Some(100),
-                    lowest_idle_pct: Some(100),
-                    audio_stopped: false,
-                }),
+                load,
             },
-        ));
+        );
+        #[cfg(feature = "drone")]
+        let snapshot = asperitas_ui::DroneSnapshot::new(
+            &surface,
+            &asperitas_dsp::DroneEchoControls::default(),
+            [0.5, 0.5],
+            asperitas_ui::DroneMeters {
+                pedal: asperitas_dsp::PedalState::Up,
+                recent_hz: Some(root_hz),
+                input_peak: sweep,
+                load,
+            },
+        );
+        display::SNAPSHOT.signal(snapshot);
         tick = tick.wrapping_add(1);
 
         if tick.is_multiple_of(TICKS_PER_REPORT) {

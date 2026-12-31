@@ -41,13 +41,13 @@ const LABELS: [&str; RESONATOR_KNOB_COUNT] = [
 /// How long a value overlay stays after the last change, in milliseconds.
 pub const OVERLAY_MS: u64 = 1000;
 /// How far a knob's control moves before its overlay opens. ADC noise stays below this.
-const KNOB_THRESHOLD: f32 = 0.01;
+pub(crate) const KNOB_THRESHOLD: f32 = 0.01;
 /// How long without activity before the screen dims, in milliseconds.
 pub const DIM_AFTER_MS: u64 = 30_000;
 /// How long without activity before the screen goes off, in milliseconds.
 pub const OFF_AFTER_MS: u64 = 60_000;
 /// The input peak from which audio counts as activity, linear: -50 dBFS.
-const ACTIVE_PEAK: f32 = 0.003_162;
+pub(crate) const ACTIVE_PEAK: f32 = 0.003_162;
 /// The offset's range either way, in cents.
 const OFFSET_LIMIT_CENTS: f32 = 4800.0;
 /// The input meter's empty end, in dBFS.
@@ -146,6 +146,9 @@ pub struct Value {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum View {
     Home(Home),
+    /// The pedal drone's home screen.
+    #[cfg(feature = "pedal-drone")]
+    Drone(crate::DroneHome),
     /// A control changed.
     Value(Value),
     /// A storage slot, counted from 1, is being chosen.
@@ -154,11 +157,28 @@ pub enum View {
     Result(PresetOutcome),
 }
 
-/// The open value overlay.
+/// The value overlay of the control that changed last.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Overlay(Option<Open>);
+
 #[derive(Clone, Copy, Debug)]
-struct Overlay {
+struct Open {
     index: usize,
     ends_ms: u64,
+}
+
+impl Overlay {
+    /// The control to show at `now_ms`, when `changed` is the one that just changed, if any.
+    pub(crate) fn update(&mut self, changed: Option<usize>, now_ms: u64) -> Option<usize> {
+        if let Some(index) = changed {
+            self.0 = Some(Open {
+                index,
+                ends_ms: now_ms + OVERLAY_MS,
+            });
+        }
+        self.0 = self.0.filter(|open| now_ms < open.ends_ms);
+        self.0.map(|open| open.index)
+    }
 }
 
 /// How the panel should be lit.
@@ -170,42 +190,59 @@ pub enum Power {
     Off,
 }
 
-/// What a player's hands leave behind in a snapshot, as of the last activity.
-#[derive(Clone, Copy, Debug)]
-struct Touched {
-    at_ms: u64,
-    values: [f32; RESONATOR_KNOB_COUNT],
-    knobs: [f32; 2],
-    fine: bool,
-    slot: u8,
-    audio_stopped: bool,
+/// A snapshot the display can be drawn from.
+pub trait Source {
+    /// What its screens remember between snapshots.
+    type State: Default;
+
+    /// Whether something happened since the last activity that keeps the screen lit. The first call
+    /// only sets what later ones compare with.
+    fn active(&self, state: &mut Self::State) -> bool;
+
+    /// The screen at `now_ms`.
+    fn view(&self, state: &mut Self::State, now_ms: u64) -> View;
 }
 
-/// The display's own state: which overlay is up, what was last shown and when it was last needed.
-#[derive(Clone, Debug, Default)]
-pub struct Ui {
-    /// Per control, the value a change is measured from. `None` before the first snapshot.
-    reference: Option<[f32; RESONATOR_KNOB_COUNT]>,
-    overlay: Option<Overlay>,
+/// The display's own state: what was last shown, when it was last needed, and what the screens of
+/// `S` remember.
+pub struct Ui<S: Source = UiSnapshot> {
+    screens: S::State,
     shown: Option<View>,
-    touched: Option<Touched>,
+    /// `None` before the first snapshot.
+    active_at_ms: Option<u64>,
     power: Power,
 }
 
-impl Ui {
+impl<S: Source> Default for Ui<S> {
+    fn default() -> Self {
+        Self {
+            screens: S::State::default(),
+            shown: None,
+            active_at_ms: None,
+            power: Power::default(),
+        }
+    }
+}
+
+impl<S: Source> Ui<S> {
     /// Take the state at `now_ms` (any clock that does not go back) and give the view to draw, or
     /// `None` when the screen already shows it or [`power`](Self::power) is [`Power::Off`]. The
     /// first view after the screen was off is always given.
     ///
-    /// Activity is audio on the input, a control that moves, a preset gesture, or the audio path
-    /// ending. Without any the screen dims after [`DIM_AFTER_MS`] and goes off after
-    /// [`OFF_AFTER_MS`].
-    ///
-    /// A preset result covers the slot selection, which covers a value overlay, which covers the
-    /// home screen.
-    pub fn update(&mut self, snapshot: &UiSnapshot, now_ms: u64) -> Option<&View> {
-        self.power = self.power_at(snapshot, now_ms);
-        let view = self.view(snapshot, now_ms);
+    /// Without activity, which is up to the [`Source`], the screen dims after [`DIM_AFTER_MS`] and
+    /// goes off after [`OFF_AFTER_MS`].
+    pub fn update(&mut self, snapshot: &S, now_ms: u64) -> Option<&View> {
+        let active = snapshot.active(&mut self.screens);
+        let active_at = self.active_at_ms.get_or_insert(now_ms);
+        if active {
+            *active_at = now_ms;
+        }
+        self.power = match now_ms.saturating_sub(*active_at) {
+            idle if idle >= OFF_AFTER_MS => Power::Off,
+            idle if idle >= DIM_AFTER_MS => Power::Dim,
+            _ => Power::On,
+        };
+        let view = snapshot.view(&mut self.screens, now_ms);
         if self.power == Power::Off {
             self.shown = None;
             return None;
@@ -220,23 +257,49 @@ impl Ui {
     pub fn power(&self) -> Power {
         self.power
     }
+}
 
-    fn power_at(&mut self, snapshot: &UiSnapshot, now_ms: u64) -> Power {
-        let audio_stopped = snapshot.meters.load.is_some_and(|load| load.audio_stopped);
+/// What a player's hands leave behind in a snapshot, as of the last activity.
+#[derive(Clone, Copy, Debug)]
+struct Touched {
+    values: [f32; RESONATOR_KNOB_COUNT],
+    knobs: [f32; 2],
+    fine: bool,
+    slot: u8,
+    audio_stopped: bool,
+}
+
+/// What the resonator's screens remember.
+#[derive(Clone, Debug, Default)]
+pub struct ResonatorState {
+    /// Per control, the value a change is measured from. `None` before the first snapshot.
+    reference: Option<[f32; RESONATOR_KNOB_COUNT]>,
+    overlay: Overlay,
+    touched: Option<Touched>,
+}
+
+/// Activity is audio on the input, a control that moves, a preset gesture, or the audio path
+/// ending.
+///
+/// A preset result covers the slot selection, which covers a value overlay, which covers the home
+/// screen.
+impl Source for UiSnapshot {
+    type State = ResonatorState;
+
+    fn active(&self, state: &mut ResonatorState) -> bool {
         let now = Touched {
-            at_ms: now_ms,
-            values: snapshot.values,
-            knobs: snapshot.knobs,
-            fine: snapshot.fine,
-            slot: snapshot.slot,
-            audio_stopped,
+            values: self.values,
+            knobs: self.knobs,
+            fine: self.fine,
+            slot: self.slot,
+            audio_stopped: self.meters.load.is_some_and(|load| load.audio_stopped),
         };
-        let touched = self.touched.get_or_insert(now);
+        let touched = state.touched.get_or_insert(now);
         // The knobs are compared too, because a held value does not follow its knob.
-        let active = snapshot.meters.input_peak >= ACTIVE_PEAK
-            || snapshot.preset.is_some()
+        let active = self.meters.input_peak >= ACTIVE_PEAK
+            || self.preset.is_some()
             || (0..RESONATOR_KNOB_COUNT)
-                .any(|index| moved(index, snapshot.values[index], touched.values[index]))
+                .any(|index| moved(index, self.values[index], touched.values[index]))
             || (0..2).any(|knob| (now.knobs[knob] - touched.knobs[knob]).abs() > KNOB_THRESHOLD)
             || now.fine != touched.fine
             || now.slot != touched.slot
@@ -244,26 +307,22 @@ impl Ui {
         if active {
             *touched = now;
         }
-        match now_ms.saturating_sub(touched.at_ms) {
-            idle if idle >= OFF_AFTER_MS => Power::Off,
-            idle if idle >= DIM_AFTER_MS => Power::Dim,
-            _ => Power::On,
-        }
+        active
     }
 
-    fn view(&mut self, snapshot: &UiSnapshot, now_ms: u64) -> View {
-        let values = &snapshot.values;
-        if let Some(display) = snapshot.preset {
+    fn view(&self, state: &mut ResonatorState, now_ms: u64) -> View {
+        let values = &self.values;
+        if let Some(display) = self.preset {
             // A recall moves many controls at once. The result says so; no value overlay follows.
-            self.reference = Some(*values);
-            self.overlay = None;
+            state.reference = Some(*values);
+            state.overlay = Overlay::default();
             return match display {
-                PresetDisplay::Selecting => View::Slot(snapshot.slot + 1),
+                PresetDisplay::Selecting => View::Slot(self.slot + 1),
                 PresetDisplay::Result(outcome) => View::Result(outcome),
             };
         }
 
-        let reference = self.reference.get_or_insert(*values);
+        let reference = state.reference.get_or_insert(*values);
         let mut changed = None;
         for index in 0..RESONATOR_KNOB_COUNT {
             // Measured from the reference and not the last snapshot, so a slow turn counts too.
@@ -273,16 +332,9 @@ impl Ui {
                 changed = changed.or(Some(index));
             }
         }
-        if let Some(index) = changed {
-            self.overlay = Some(Overlay {
-                index,
-                ends_ms: now_ms + OVERLAY_MS,
-            });
-        }
-        self.overlay = self.overlay.filter(|overlay| now_ms < overlay.ends_ms);
-        match self.overlay {
-            Some(overlay) => View::Value(value(values, overlay.index)),
-            None => View::Home(home(snapshot)),
+        match state.overlay.update(changed, now_ms) {
+            Some(index) => View::Value(value(values, index)),
+            None => View::Home(home(self)),
         }
     }
 }
@@ -296,7 +348,7 @@ fn moved(index: usize, value: f32, reference: f32) -> bool {
 }
 
 /// `fraction` of `pixels`, to the nearest pixel. NaN is 0.
-fn scale(fraction: f32, pixels: u32) -> u32 {
+pub(crate) fn scale(fraction: f32, pixels: u32) -> u32 {
     // The cast sends NaN to 0.
     roundf(fraction.clamp(0.0, 1.0) * pixels as f32) as u32
 }

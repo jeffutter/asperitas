@@ -10,9 +10,9 @@
 //! see [`crate::root_analysis`].
 //!
 //! The callback also publishes a [`Status`] per block, from which [`drone_control_task`] drives the
-//! LEDs and logs each press. The mapping itself is `asperitas_pod::drone_surface`.
+//! LEDs and the display and logs each press. The mapping itself is `asperitas_pod::drone_surface`.
 
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use asperitas_dsp::processor::{Frame, Processor};
 #[cfg(not(feature = "log-defmt"))]
@@ -196,12 +196,17 @@ impl AudioProcessor for DroneChain {
     }
 }
 
+/// The longest root analysis since the load figures were last logged, in milliseconds. Wall time, with
+/// everything that preempted it.
+static LONGEST_ANALYSIS_MS: AtomicU32 = AtomicU32::new(0);
+
 /// Runs the root analyses. The only place that does, and it belongs in thread mode: audio and the
-/// controls preempt it there, and only the console and the LED blink wait for it.
+/// controls preempt it there, and only the console, the display and the LED blink wait for it.
 #[embassy_executor::task]
 pub async fn analysis_task(mut analyses: Analyses) {
     loop {
-        analyses.run_next().await;
+        let done = analyses.run_next().await;
+        LONGEST_ANALYSIS_MS.fetch_max(done.took.as_millis() as u32, Ordering::Relaxed);
     }
 }
 
@@ -234,7 +239,8 @@ fn log_press(status: &Status) {
 }
 
 /// Control task: polls the encoder and buttons at ~1 kHz, takes the knobs from `main`'s knob task,
-/// publishes the control positions for the audio callback, logs each press and drives both LEDs.
+/// publishes the control positions for the audio callback, logs each press and drives both LEDs. With the
+/// display it also signals what the screen shows, at the LED refresh rate.
 ///
 /// `ControlSurface::poll` needs the 1 kHz cadence so it sees at most one quadrature transition per
 /// call, so this runs on `main`'s control executor, above thread mode. The ticker is reset after a
@@ -271,7 +277,8 @@ pub async fn drone_control_task(
     loop {
         controls.poll(|event| surface.apply_event(event));
         surface.tick();
-        let positions = surface.positions(knob_state.read());
+        let knobs = knob_state.read();
+        let positions = surface.positions(knobs);
         POSITIONS.write(positions);
         let on = DroneEchoControls { positions }.echo().is_on();
         if on != echo_on {
@@ -303,9 +310,10 @@ pub async fn drone_control_task(
             );
             if refreshes.is_multiple_of(LOAD_LOG_REFRESHES) {
                 info!(
-                    "Load: worst block {} %, lowest idle {} %, audio {}",
+                    "Load: worst block {} %, lowest idle {} %, longest root analysis {} ms, audio {}",
                     load.worst_pct.unwrap_or(0),
                     load.lowest_idle_pct.unwrap_or(0),
+                    LONGEST_ANALYSIS_MS.swap(0, Ordering::Relaxed),
                     if load.audio_stopped {
                         "stopped"
                     } else {
@@ -313,6 +321,20 @@ pub async fn drone_control_task(
                     }
                 );
             }
+            #[cfg(feature = "display")]
+            crate::display::SNAPSHOT.signal(asperitas_ui::DroneSnapshot::new(
+                &surface,
+                &DroneEchoControls {
+                    positions: host_control::merge(positions),
+                },
+                knobs,
+                asperitas_ui::DroneMeters {
+                    pedal: status.state,
+                    recent_hz: status.recent.map(|root| root.hz),
+                    input_peak: peak,
+                    load: Some(load),
+                },
+            ));
             let shown = led2_colour(
                 status.state,
                 peak,

@@ -30,29 +30,66 @@ use crate::resonator_surface::{
     led2_shown, led_level, led_root_colour, Pickup, Rgb, BLUE, CYAN, GREEN, RED, RGB_OFF,
     TRACKED_GAP_PERIOD,
 };
-use asperitas_dsp::{DroneEchoControls, PedalState, DRONE_ECHO_KNOB_COUNT, PEDAL_DRONE_KNOB_COUNT};
+use asperitas_dsp::{DroneEchoControls, PedalState, DRONE_ECHO_KNOB_COUNT};
 
-/// Position indices in [`asperitas_dsp::PEDAL_DRONE_PARAMS`].
-const LEVEL: usize = 0;
-const CUTOFF: usize = 1;
-const RESONANCE: usize = 2;
-const GATE: usize = 3;
-const ATTACK: usize = 4;
-const RELEASE: usize = 5;
-const DECAY: usize = 8;
-const SUSTAIN: usize = 9;
-/// The echo's controls follow the drone's, as in [`asperitas_dsp::DRONE_ECHO_PARAMS`].
-const ECHO_ON: usize = PEDAL_DRONE_KNOB_COUNT;
-const ECHO_MIX: usize = PEDAL_DRONE_KNOB_COUNT + 1;
-const ECHO_LENGTH: usize = PEDAL_DRONE_KNOB_COUNT + 2;
-const ECHO_FEEDBACK: usize = PEDAL_DRONE_KNOB_COUNT + 3;
+/// Position of each control the Pod works, in [`asperitas_dsp::DRONE_ECHO_PARAMS`].
+pub mod control {
+    use asperitas_dsp::PEDAL_DRONE_KNOB_COUNT;
 
-/// The controls of the two knobs, in knob order.
-type Page = [usize; 2];
-const TONE: Page = [CUTOFF, LEVEL];
-const ATTACK_RELEASE: Page = [ATTACK, RELEASE];
-const DECAY_SUSTAIN: Page = [DECAY, SUSTAIN];
-const ECHO: Page = [ECHO_MIX, ECHO_FEEDBACK];
+    pub const LEVEL: usize = 0;
+    pub const CUTOFF: usize = 1;
+    pub const RESONANCE: usize = 2;
+    pub const GATE: usize = 3;
+    pub const ATTACK: usize = 4;
+    pub const RELEASE: usize = 5;
+    pub const DECAY: usize = 8;
+    pub const SUSTAIN: usize = 9;
+    // The echo's controls follow the drone's.
+    pub const ECHO_ON: usize = PEDAL_DRONE_KNOB_COUNT;
+    pub const ECHO_MIX: usize = PEDAL_DRONE_KNOB_COUNT + 1;
+    pub const ECHO_LENGTH: usize = PEDAL_DRONE_KNOB_COUNT + 2;
+    pub const ECHO_FEEDBACK: usize = PEDAL_DRONE_KNOB_COUNT + 3;
+}
+use control::*;
+
+/// What is held, which selects what the knobs and the encoder work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layer {
+    #[default]
+    Plain,
+    Button2,
+    Click,
+    Button2AndClick,
+}
+
+impl Layer {
+    fn new(button2: bool, click: bool) -> Self {
+        match (button2, click) {
+            (false, false) => Self::Plain,
+            (true, false) => Self::Button2,
+            (false, true) => Self::Click,
+            (true, true) => Self::Button2AndClick,
+        }
+    }
+
+    /// The [`control`] each knob works, in knob order.
+    pub fn knobs(self) -> [usize; 2] {
+        match self {
+            Self::Plain => [CUTOFF, LEVEL],
+            Self::Button2 => [ATTACK, RELEASE],
+            Self::Click => [DECAY, SUSTAIN],
+            Self::Button2AndClick => [ECHO_MIX, ECHO_FEEDBACK],
+        }
+    }
+
+    /// The [`control`] an encoder turn moves.
+    pub fn encoder(self) -> usize {
+        match self {
+            Self::Plain | Self::Click => RESONANCE,
+            Self::Button2 | Self::Button2AndClick => ECHO_LENGTH,
+        }
+    }
+}
 
 /// How far one encoder detent moves the resonance, as a fraction of its range.
 pub const RESONANCE_STEP: f32 = 0.05;
@@ -78,8 +115,8 @@ pub struct DroneSurface {
     /// Ticks for which LED 2 still shows the echo switching.
     echo_shown: u32,
     click: bool,
-    /// The page the knobs worked at the last [`Self::positions`].
-    page: Page,
+    /// The layer the knobs worked at the last [`Self::positions`].
+    knob_layer: Layer,
     pickup: [Pickup; 2],
 }
 
@@ -91,7 +128,7 @@ impl Default for DroneSurface {
             button2: None,
             echo_shown: 0,
             click: false,
-            page: TONE,
+            knob_layer: Layer::Plain,
             pickup: [Pickup::default(); 2],
         }
     }
@@ -104,13 +141,15 @@ impl DroneSurface {
             ControlEvent::Button1Press => self.positions[GATE] = 1.0,
             ControlEvent::Button1Release => self.positions[GATE] = 0.0,
             ControlEvent::EncoderDelta(detents) => {
-                let (control, step) = match &mut self.button2 {
-                    Some(hold) => {
-                        hold.used = true;
-                        (ECHO_LENGTH, LENGTH_STEP)
-                    }
-                    None => (RESONANCE, RESONANCE_STEP),
+                let control = self.layer().encoder();
+                let step = if control == ECHO_LENGTH {
+                    LENGTH_STEP
+                } else {
+                    RESONANCE_STEP
                 };
+                if let Some(hold) = &mut self.button2 {
+                    hold.used = true;
+                }
                 let moved = self.positions[control] + step * f32::from(detents);
                 self.positions[control] = moved.clamp(0.0, 1.0);
             }
@@ -147,6 +186,16 @@ impl DroneSurface {
         self.echo_shown = self.echo_shown.saturating_sub(1);
     }
 
+    /// What is held now.
+    pub fn layer(&self) -> Layer {
+        Layer::new(self.button2.is_some(), self.click)
+    }
+
+    /// Per knob, whether its control still waits for it to move, as of the last [`Self::positions`].
+    pub fn held_knobs(&self) -> [bool; 2] {
+        self.pickup.map(|pickup| pickup.is_holding())
+    }
+
     fn echo_on(&self) -> bool {
         self.positions[ECHO_ON] >= 0.5
     }
@@ -160,17 +209,14 @@ impl DroneSurface {
     /// [`asperitas_dsp::DRONE_ECHO_PARAMS`]. A reading that sets a control is passed on as given:
     /// clamping and NaN handling belong to [`DroneEchoControls`].
     pub fn positions(&mut self, knobs: [f32; 2]) -> [f32; DRONE_ECHO_KNOB_COUNT] {
-        let page = match (self.button2.is_some(), self.click) {
-            (true, true) => ECHO,
-            (true, false) => ATTACK_RELEASE,
-            (false, true) => DECAY_SUSTAIN,
-            (false, false) => TONE,
-        };
-        if page != self.page {
-            self.page = page;
-            self.pickup = core::array::from_fn(|k| Pickup::hold(self.positions[page[k]], knobs[k]));
+        let layer = self.layer();
+        let controls = layer.knobs();
+        if layer != self.knob_layer {
+            self.knob_layer = layer;
+            self.pickup =
+                core::array::from_fn(|k| Pickup::hold(self.positions[controls[k]], knobs[k]));
         }
-        for (k, control) in page.into_iter().enumerate() {
+        for (k, control) in controls.into_iter().enumerate() {
             let value = self.pickup[k].follow(knobs[k]);
             // A knob that moved a control has used the hold.
             if value != self.positions[control] {
@@ -455,6 +501,52 @@ mod tests {
     fn ticks(surface: &mut DroneSurface, count: u32) {
         for _ in 0..count {
             surface.tick();
+        }
+    }
+
+    #[test]
+    fn the_layer_names_what_the_inputs_work_and_which_knobs_still_wait() {
+        let name = |control: usize| asperitas_dsp::DRONE_ECHO_PARAMS[control].name;
+        for (events, layer, knobs, encoder) in [
+            (
+                &[][..],
+                Layer::Plain,
+                ["cutoff_hz", "level_db"],
+                "resonance",
+            ),
+            (
+                &[ControlEvent::Button2Press],
+                Layer::Button2,
+                ["attack_ms", "release_ms"],
+                "echo_length_ms",
+            ),
+            (
+                &[ControlEvent::ClickPress],
+                Layer::Click,
+                ["decay_ms", "sustain"],
+                "resonance",
+            ),
+            (
+                &[ControlEvent::Button2Press, ControlEvent::ClickPress],
+                Layer::Button2AndClick,
+                ["echo_mix", "echo_feedback"],
+                "echo_length_ms",
+            ),
+        ] {
+            let mut s = DroneSurface::default();
+            s.positions(KNOBS);
+            assert_eq!(s.held_knobs(), [false; 2]);
+            for &e in events {
+                s.apply_event(e);
+            }
+            assert_eq!(s.layer(), layer);
+            assert_eq!(layer.knobs().map(name), knobs);
+            assert_eq!(name(layer.encoder()), encoder);
+            s.positions(KNOBS);
+            assert_eq!(s.held_knobs(), [layer != Layer::Plain; 2]);
+            // One knob moves far enough to take over.
+            s.positions([KNOBS[0], KNOBS[1] - 0.03]);
+            assert_eq!(s.held_knobs(), [layer != Layer::Plain, false]);
         }
     }
 
