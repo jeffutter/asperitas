@@ -2,6 +2,8 @@
 //! LEDs show. Pure logic, as [`crate::resonator_surface`] is for the resonator.
 //!
 //! - button 1 is the pedal: down while it is held;
+//! - so is the MIDI sustain pedal ([`crate::midi_pedal`]). The pedal is down while either is, except
+//!   that letting go of button 1 lifts both, so a MIDI release that never arrives can be cleared;
 //! - an encoder turn moves the resonance by [`RESONANCE_STEP`] per detent, and while button 2 is
 //!   held the echo length, by [`LENGTH_STEP`];
 //! - a tap of button 2 (released within [`TAP_LIMIT_TICKS`],
@@ -112,6 +114,9 @@ pub struct DroneSurface {
     /// Every control as last set, whichever page the knobs work.
     positions: [f32; DRONE_ECHO_KNOB_COUNT],
     button2: Option<Hold>,
+    /// Which of button 1 and the MIDI pedal hold the pedal down.
+    button1: bool,
+    midi: bool,
     /// Ticks for which LED 2 still shows the echo switching.
     echo_shown: u32,
     click: bool,
@@ -126,6 +131,8 @@ impl Default for DroneSurface {
         Self {
             positions: DroneEchoControls::default().positions,
             button2: None,
+            button1: false,
+            midi: false,
             echo_shown: 0,
             click: false,
             knob_layer: Layer::Plain,
@@ -138,8 +145,15 @@ impl DroneSurface {
     /// Apply one decoded control event.
     pub fn apply_event(&mut self, event: ControlEvent) {
         match event {
-            ControlEvent::Button1Press => self.positions[GATE] = 1.0,
-            ControlEvent::Button1Release => self.positions[GATE] = 0.0,
+            ControlEvent::Button1Press => {
+                self.button1 = true;
+                self.set_gate();
+            }
+            ControlEvent::Button1Release => {
+                self.button1 = false;
+                self.midi = false;
+                self.set_gate();
+            }
             ControlEvent::EncoderDelta(detents) => {
                 let control = self.layer().encoder();
                 let step = if control == ECHO_LENGTH {
@@ -176,6 +190,16 @@ impl DroneSurface {
                 }
             }
         }
+    }
+
+    /// The MIDI pedal went down or up.
+    pub fn set_midi_pedal(&mut self, down: bool) {
+        self.midi = down;
+        self.set_gate();
+    }
+
+    fn set_gate(&mut self) {
+        self.positions[GATE] = if self.button1 || self.midi { 1.0 } else { 0.0 };
     }
 
     /// Count one poll of the controls, which come every millisecond.
@@ -301,6 +325,28 @@ mod tests {
         assert_eq!(position(&s, "gate"), 1.0);
         s.apply_event(ControlEvent::EncoderDelta(1));
         assert_eq!(position(&s, "gate"), 1.0);
+        s.apply_event(ControlEvent::Button1Release);
+        assert_eq!(position(&s, "gate"), 0.0);
+    }
+
+    #[test]
+    fn the_midi_pedal_and_button_one_both_hold_the_pedal() {
+        let mut s = DroneSurface::default();
+        s.set_midi_pedal(true);
+        assert_eq!(position(&s, "gate"), 1.0);
+        s.set_midi_pedal(false);
+        assert_eq!(position(&s, "gate"), 0.0);
+        s.apply_event(ControlEvent::Button1Press);
+        s.set_midi_pedal(true);
+        s.set_midi_pedal(false);
+        assert_eq!(position(&s, "gate"), 1.0);
+    }
+
+    #[test]
+    fn letting_go_of_button_one_lifts_a_stuck_midi_pedal() {
+        let mut s = surface_after(&[]);
+        s.set_midi_pedal(true);
+        s.apply_event(ControlEvent::Button1Press);
         s.apply_event(ControlEvent::Button1Release);
         assert_eq!(position(&s, "gate"), 0.0);
     }

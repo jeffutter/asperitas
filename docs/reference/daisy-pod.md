@@ -493,6 +493,7 @@ board: button 1, the knobs and their pages, and the sound of the pad.
 | Input | Control |
 |---|---|
 | Button 1, held | The pedal (`gate`) |
+| MIDI sustain pedal (CC64), any channel | The pedal (`gate`), as button 1 |
 | Knob 1 | `cutoff_hz` |
 | Knob 2 | `level_db` |
 | Knob 1 while button 2 is held | `attack_ms` |
@@ -504,6 +505,14 @@ board: button 1, the knobs and their pages, and the sound of the pad.
 | Button 2 tap (released within 300 ms, nothing else done) | Echo off and on; LED 2 shows red or green for 0.6 s |
 | Knob 1 while button 2 and the encoder are both pressed | `echo_mix` |
 | Knob 2 while button 2 and the encoder are both pressed | `echo_feedback` |
+
+**MIDI.** A CC64 value of 64 or more on the Pod's MIDI input puts the pedal down, a lower one lifts
+it (`asperitas_pod::midi_pedal`). All sound off, all notes off, reset all controllers and a system
+reset lift it too; notes are ignored. The pedal is down while button 1 or MIDI holds it, and letting
+go of button 1 lifts both, which clears a MIDI release that never arrived (a pulled cable). The input
+is USART1 receive on D14 at 31,250 baud, on the pin libDaisy's `daisy_pod` uses. It is a 3.5 mm TRS
+jack that expects a Type A cable or adapter (from Electro-Smith forum replies, not tried here). Not
+tried on a board with a MIDI source.
 
 The pedal works the same whatever is held. With the echo off, the reverb still sounds on the pad.
 

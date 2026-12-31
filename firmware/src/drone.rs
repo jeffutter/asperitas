@@ -26,8 +26,10 @@ use asperitas_pod::drone_surface::{led1, led2 as led2_colour, DroneSurface};
 use asperitas_pod::encoder::ControlSurface;
 use asperitas_pod::led::Led2;
 use asperitas_pod::load::LoadMeter;
+use asperitas_pod::midi_pedal::MidiPedal;
 use asperitas_pod::resonator_surface::Rgb;
 use asperitas_pod::ticker_guard::should_reset;
+use daisy_embassy::hal::usart::RingBufferedUartRx;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Ticker};
@@ -196,6 +198,29 @@ impl AudioProcessor for DroneChain {
     }
 }
 
+/// The last the MIDI pedal did, until the control task takes it.
+static MIDI_PEDAL: Signal<CriticalSectionRawMutex, bool> = Signal::new();
+
+/// Reads the Pod's MIDI input for the sustain pedal (`asperitas_pod::midi_pedal`).
+#[embassy_executor::task]
+pub async fn midi_task(mut rx: RingBufferedUartRx<'static>) {
+    let mut pedal = MidiPedal::default();
+    let mut bytes = [0; 16];
+    loop {
+        match rx.read(&mut bytes).await {
+            Ok(read) => {
+                for &byte in &bytes[..read] {
+                    if let Some(down) = pedal.receive(byte) {
+                        MIDI_PEDAL.signal(down);
+                    }
+                }
+            }
+            // The next read starts the reception again.
+            Err(_) => pedal.lost(),
+        }
+    }
+}
+
 /// The longest root analysis since the load figures were last logged, in milliseconds. Wall time, with
 /// everything that preempted it.
 static LONGEST_ANALYSIS_MS: AtomicU32 = AtomicU32::new(0);
@@ -273,9 +298,17 @@ pub async fn drone_control_task(
     // Here rather than in thread mode, so the alarm keeps up when that starves.
     let mut meter = LoadMeter::default();
     let mut echo_on = true;
+    let mut midi_down = false;
 
     loop {
         controls.poll(|event| surface.apply_event(event));
+        if let Some(down) = MIDI_PEDAL.try_take() {
+            if down != midi_down {
+                midi_down = down;
+                info!("MIDI pedal {}", if down { "down" } else { "up" });
+            }
+            surface.set_midi_pedal(down);
+        }
         surface.tick();
         let knobs = knob_state.read();
         let positions = surface.positions(knobs);

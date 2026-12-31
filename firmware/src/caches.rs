@@ -2,7 +2,7 @@
 //! instruction fetch and constant load from AXI SRAM waits on the bus.
 //!
 //! The data cache is turned on only for an image linked for the bootloader (running from AXI SRAM).
-//! There the SAI DMA buffers (`.sram1_bss`) are alone in D2 SRAM, which an MPU region makes
+//! There the SAI and MIDI DMA buffers (`.sram1_bss`) are alone in D2 SRAM, which an MPU region makes
 //! non-cacheable. An internal-flash image keeps them in AXI SRAM beside ordinary data, and a
 //! `log-defmt` image keeps its RTT block where the probe reads it, so both get the instruction
 //! cache only.

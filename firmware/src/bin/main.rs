@@ -3,6 +3,9 @@
 
 include!(concat!(env!("OUT_DIR"), "/asp_pro.inc")); // cfg provenance note, see build.rs
 
+#[cfg(feature = "drone")]
+use core::mem::MaybeUninit;
+
 #[cfg(all(feature = "resonator", feature = "drone"))]
 compile_error!("`resonator` and `drone` each choose the effect `main` runs: enable one of them");
 
@@ -48,13 +51,17 @@ use asperitas_pod::resonator_surface::{
 };
 use asperitas_pod::ticker_guard::should_reset;
 #[cfg(any(feature = "resonator", feature = "drone"))]
+use daisy_embassy::hal::dma;
+#[cfg(any(feature = "resonator", feature = "drone"))]
 use daisy_embassy::hal::interrupt;
 #[cfg(any(feature = "resonator", feature = "drone"))]
 use daisy_embassy::hal::interrupt::InterruptExt;
 use daisy_embassy::hal::interrupt::Priority;
-use daisy_embassy::hal::{bind_interrupts, peripherals, usb};
 #[cfg(feature = "resonator")]
-use daisy_embassy::hal::{dma, qspi};
+use daisy_embassy::hal::qspi;
+#[cfg(feature = "drone")]
+use daisy_embassy::hal::usart;
+use daisy_embassy::hal::{bind_interrupts, peripherals, usb};
 use daisy_embassy::{hal, new_daisy_board, DaisyBoard};
 use embassy_executor::raw::Executor;
 #[cfg(any(feature = "resonator", feature = "drone"))]
@@ -66,6 +73,20 @@ use asperitas_firmware as _;
 bind_interrupts!(pub struct UsbIrqs {
     OTG_FS => usb::InterruptHandler<peripherals::USB_OTG_FS>;
 });
+
+// The vectors of the drone's MIDI input.
+#[cfg(feature = "drone")]
+bind_interrupts!(pub struct MidiIrqs {
+    USART1 => usart::InterruptHandler<peripherals::USART1>;
+    DMA2_STREAM1 => dma::InterruptHandler<peripherals::DMA2_CH1>;
+});
+
+/// Where the DMA puts the MIDI bytes until the task reads them: about 80 ms of a full line. In D2
+/// SRAM with the SAI buffers, which the data cache leaves alone (see `caches`). Nothing zeroes that
+/// section at boot.
+#[cfg(feature = "drone")]
+#[link_section = ".sram1_bss"]
+static mut MIDI_DMA: MaybeUninit<[u8; 256]> = MaybeUninit::uninit();
 
 // The QSPI flash's two vectors, for the presets.
 #[cfg(feature = "resonator")]
@@ -415,6 +436,8 @@ async fn app(spawner: embassy_executor::Spawner) {
     let flash_dma = p.MDMA_CH0;
     #[cfg(all(feature = "display", any(feature = "resonator", feature = "drone")))]
     let display_spi = p.SPI1;
+    #[cfg(feature = "drone")]
+    let midi_uart = p.USART1;
     let board: DaisyBoard<'_> = new_daisy_board!(p);
 
     // Discard USB peripherals — `asperitas_logging::init` steals them directly via Peri::steal().
@@ -625,6 +648,27 @@ async fn app(spawner: embassy_executor::Spawner) {
                 .expect("failed to spawn control task"),
         );
         spawner.spawn(drone::analysis_task(analyses).expect("failed to spawn analysis task"));
+
+        // The Pod's MIDI input is USART1's receive pin, D14. Its transmit pin is the encoder's
+        // click, so this is receive only.
+        let mut config = usart::Config::default();
+        config.baudrate = 31_250;
+        // An idle line is high; hold it there on a board with nothing driving the pin.
+        config.rx_pull = hal::gpio::Pull::Up;
+        // SAFETY: nothing else takes this stream.
+        let stream = unsafe { peripherals::DMA2_CH1::steal() };
+        interrupt::USART1.set_priority(Priority::P7);
+        interrupt::DMA2_STREAM1.set_priority(Priority::P7);
+        match usart::UartRx::new(midi_uart, board.pins.d14, stream, MidiIrqs, config) {
+            Ok(rx) => {
+                // SAFETY: this task runs once, so this is the only reference to the buffer.
+                let buffer = &raw mut MIDI_DMA;
+                let buffer = unsafe { &mut *buffer };
+                let rx = rx.into_ring_buffered(buffer.write([0; 256]));
+                executor.spawn(drone::midi_task(rx).expect("failed to spawn MIDI task"));
+            }
+            Err(_) => info!("MIDI input not started"),
+        }
     }
 
     // Last, because its panel reset blocks thread mode for longer than the SAI ring holds.

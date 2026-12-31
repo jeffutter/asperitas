@@ -47,3 +47,7 @@ pub mod resonator_surface;
 // The Pod's mapping onto the pedal drone, likewise.
 #[cfg(any(test, feature = "pedal-drone"))]
 pub mod drone_surface;
+
+// The pedal as MIDI plays it.
+#[cfg(any(test, feature = "pedal-drone"))]
+pub mod midi_pedal;
