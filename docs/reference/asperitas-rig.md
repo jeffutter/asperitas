@@ -50,6 +50,8 @@ capture (it is the number in the `discarded_bytes=N` reason).
 
 Sequence gaps (`seq_gaps`) and restarts (`restarts`, a gap at a `BOOT` record) are
 reported but do not fail on their own. Read them when the ticket cares about continuity.
+The control subcommands are stricter: `override` fails on a reset after its first acknowledged
+`SET`, and `session` aborts on a reset mid-session (see [Control](#control)).
 
 ## Artifact format
 
@@ -138,13 +140,16 @@ program and the readback. Evidence: `captures/ASP-164.1/`.
 a finished sweep, after the capture dies mid-run, and after a failed write. The capture
 listens `0.5 s` past `--duration` so the `REL` ack is in the artifact. The run passes only
 if the normal capture verdict passes, every `SET` and the `REL` were acknowledged
-(`CTLR OK SET|REL`) and no `CTLR ERR` appeared. The override summary line
+(`CTLR OK SET|REL`), no `CTLR ERR` appeared and no `BOOT` record followed the first
+`CTLR OK SET`: a reboot drops the override, even when every ack arrived. The override summary line
 (`override knob=.. sets_sent=.. set_acks=.. rel_acks=.. device_errors=..`) follows the
-artifact summary on stdout.
+artifact summary on stdout, and a reset adds
+`override lost: device reset (BOOT) after the first SET`. The artifact's own `verdict=` line
+still reports only the capture.
 
 Exit codes for the control subcommands: 0 success, 1 the device rejected a command
-(`CTLR ERR`, for example `bad-knob`) or the override acks were incomplete, 2 usage, device,
-I/O or timeout.
+(`CTLR ERR`, for example `bad-knob`), the override acks were incomplete or the device reset
+during an `override`, 2 usage, device, I/O or timeout.
 
 Verified on the host with a fake transport, and on hardware 2026-10-15 (ASP-33.1): `query` and `restart` against `podtest` on a Seed3 re-enumerated with no BOOT/RESET and reported `reset_reason=software` (`captures/ASP-33.1/restart.txt.zst`). A 240 s `capture` had `bad_frames=0` but `device_dropped=4041` in one gap (see `captures/ASP-33.1/podtest-240s.txt.zst`).
 

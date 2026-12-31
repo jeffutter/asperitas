@@ -437,6 +437,7 @@ pub struct OverridePlan {
 /// the `SET`s on schedule, then `REL` whatever happened - a finished sweep, a capture that
 /// died, or a failed write. Acks are read back from the capture: every `SET` and the `REL`
 /// must be acknowledged and no `CTLR ERR` may appear, on top of the normal capture verdict.
+/// A `BOOT` after the first acknowledged `SET` fails the run: the reboot dropped the override.
 pub fn run_override<R, W>(
     reader: R,
     mut writer: W,
@@ -509,7 +510,11 @@ where
     let capture_outcome = report(&cap, policy, out, stdout)?;
 
     let (mut set_acks, mut rel_acks, mut errors) = (0usize, 0usize, 0usize);
+    let mut reset = false;
     for r in &cap.records {
+        // Stream order is device order, so a `BOOT` ahead of the first ack is from before the
+        // boot that applied the override.
+        reset |= set_acks > 0 && is_boot(r.body.as_bytes());
         match parse_reply(r.body.as_bytes()) {
             Ok(Reply::Ok(Verb::Set)) => set_acks += 1,
             Ok(Reply::Ok(Verb::Release)) => rel_acks += 1,
@@ -523,6 +528,12 @@ where
         plan.knob,
         sets.len()
     )?;
+    if reset {
+        writeln!(
+            stdout,
+            "override lost: device reset (BOOT) after the first SET"
+        )?;
+    }
     if let Some(e) = write_err {
         return Err(ControlError::Io(e));
     }
@@ -533,7 +544,7 @@ where
             "override acks incomplete or device rejected a command"
         )?;
     }
-    Ok(if acked && capture_outcome == Outcome::Pass {
+    Ok(if acked && !reset && capture_outcome == Outcome::Pass {
         Outcome::Pass
     } else {
         Outcome::Fail
@@ -904,6 +915,50 @@ mod tests {
             *written_commands(&w).last().unwrap(),
             Command::OverrideRelease { knob: 2 }
         );
+    }
+
+    /// Hold one knob while the port replays `bodies`; return the verdict, stdout and commands.
+    fn hold_over(bodies: &[&[u8]]) -> (Outcome, String, Vec<Command>) {
+        let w = Arc::new(Mutex::new(Vec::new()));
+        let a: Vec<u8> = (0..)
+            .zip(bodies)
+            .flat_map(|(seq, body)| frame_body(seq, body))
+            .collect();
+        let d = tempfile::tempdir().unwrap();
+        let mut out = Vec::new();
+        let o = run_override(
+            a.as_slice().chain(Idle),
+            Tee(w.clone()),
+            &OverridePlan {
+                from: 0.5,
+                to: 0.5,
+                ..plan()
+            },
+            &Policy::default(),
+            &d.path().join("cap.txt"),
+            &mut out,
+        )
+        .unwrap();
+        (o, String::from_utf8(out).unwrap(), written_commands(&w))
+    }
+
+    const STATUS: &[u8] =
+        b"STATUS proto=1 sent=5 dropped_full=0 bytes_dropped=0 trunc=0 ep_err=0 seq_next=9 pipe_free=100";
+
+    #[test]
+    fn reboot_after_a_set_ack_fails_the_run() {
+        let (o, out, cmds) =
+            hold_over(&[STATUS, b"CTLR OK SET", b"BOOT proto=1 fw=x", b"CTLR OK REL"]);
+        assert_eq!(o, Outcome::Fail, "{out}");
+        assert!(out.contains("device reset (BOOT)"), "{out}");
+        assert_eq!(*cmds.last().unwrap(), Command::OverrideRelease { knob: 2 });
+    }
+
+    #[test]
+    fn boot_before_the_first_set_ack_passes() {
+        let (o, out, _) =
+            hold_over(&[b"BOOT proto=1 fw=x", STATUS, b"CTLR OK SET", b"CTLR OK REL"]);
+        assert_eq!(o, Outcome::Pass, "{out}");
     }
 
     #[test]
