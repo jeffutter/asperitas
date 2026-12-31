@@ -83,7 +83,8 @@
 use core::borrow::BorrowMut;
 use core::f32::consts::TAU;
 
-use libm::{expf, sqrtf};
+use crate::math::sqrtf;
+use libm::expf;
 
 use crate::param::{ParamSpec, Taper};
 use crate::processor::{Frame, Processor};

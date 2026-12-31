@@ -54,11 +54,12 @@
 
 use crate::asperitas::BLOCK_FRAMES;
 use crate::excitation::{Excitation, ExcitationParams};
+use crate::math::sqrtf;
 use crate::param::{ParamSpec, Taper};
 use crate::processor::{Frame, Processor};
 use crate::resonator::{ResonatorVoice, ResonatorVoiceParams};
 use crate::smooth::{sanitize, Smoother};
-use libm::{powf, sincosf, sqrtf};
+use libm::{powf, sincosf};
 
 /// Number of voices in the bank.
 pub const VOICE_COUNT: usize = 8;

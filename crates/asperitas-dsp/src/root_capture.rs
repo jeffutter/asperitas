@@ -49,10 +49,11 @@
 use crate::chord::{
     chord_root, ChordEstimate, ChordQuality, Decimator, CHORD_DECIMATION, CHORD_WINDOW,
 };
+use crate::math::sqrtf;
 use crate::pitch::{PitchParams, PitchTracker, PITCH_PARAMS};
 use crate::smooth::sanitize;
 use core::f32::consts::PI;
-use libm::{exp2f, expf as exp, log2f, powf, roundf, sqrtf};
+use libm::{exp2f, expf as exp, log2f, powf, roundf};
 
 /// Samples between onset decisions.
 const HOP: usize = 128;

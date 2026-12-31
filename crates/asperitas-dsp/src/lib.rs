@@ -15,6 +15,7 @@ pub mod envelope;
 pub mod excitation;
 pub mod filter;
 pub mod gain;
+mod math;
 pub mod modulated_resonator;
 pub mod param;
 pub mod pcm;

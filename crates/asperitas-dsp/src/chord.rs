@@ -38,10 +38,11 @@
 //! Measured accuracy, limits and the origin of the constants are in
 //! `docs/reference/chord-root.md`.
 
+use crate::math::sqrtf;
 use crate::pitch::Biquad;
 use crate::smooth::sanitize;
 use core::f32::consts::PI;
-use libm::{ceilf, cosf, exp2f, sinf, sqrtf};
+use libm::{ceilf, cosf, exp2f, sinf};
 
 /// Input samples per sample out of [`Decimator`].
 pub const CHORD_DECIMATION: usize = 8;

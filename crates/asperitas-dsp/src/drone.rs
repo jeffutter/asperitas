@@ -32,12 +32,13 @@
 //!   press during a release rises to full level from where the release was, and the root glides.
 
 use crate::excitation::soft_limit;
+use crate::math::sqrtf;
 use crate::param::{ParamSpec, Taper};
 use crate::processor::{Frame, Processor};
 use crate::random_walk::{RandomWalk, RandomWalkParams};
 use crate::smooth::{clean, sanitize, Smoother};
 use core::f32::consts::{LN_2, PI, SQRT_2};
-use libm::{ceilf, expf as exp, logf as ln, powf, sqrtf, tanf};
+use libm::{ceilf, expf as exp, logf as ln, powf, tanf};
 
 /// Number of controls in [`DRONE_PARAMS`].
 pub const DRONE_KNOB_COUNT: usize = 11;
