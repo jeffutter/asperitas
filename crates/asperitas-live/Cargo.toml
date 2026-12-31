@@ -19,6 +19,7 @@ crossterm = "0.29"
 hound = "3.5"
 ringbuf = "0.5.3"
 signal-hook = "0.3"
+unicode-width = "0.2"
 
 [dev-dependencies]
 asperitas-stimulus = { path = "../asperitas-stimulus", features = ["std"] }

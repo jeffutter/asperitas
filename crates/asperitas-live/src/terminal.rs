@@ -84,6 +84,14 @@ fn install_panic_hook() {
     }));
 }
 
+/// The terminal's width in columns, or 80 where it cannot be told.
+fn width() -> usize {
+    match terminal::size() {
+        Ok((columns, _)) if columns > 0 => columns.into(),
+        _ => 80,
+    }
+}
+
 fn draw(out: &mut impl Write, lines: &[String], redraw: bool) -> io::Result<()> {
     if redraw {
         queue!(out, MoveUp(lines.len() as u16))?;
@@ -175,7 +183,7 @@ pub fn wait<C: ViewSurface>(
     let mut shown = error();
     draw(
         &mut out,
-        &render_view(&controls, source, shown.as_deref(), pedal),
+        &render_view(&controls, source, shown.as_deref(), pedal, width()),
         false,
     )
     .map_err(|e| e.to_string())?;
@@ -185,8 +193,8 @@ pub fn wait<C: ViewSurface>(
         }
         let mut redraw = false;
         if event::poll(POLL).map_err(|e| e.to_string())? {
-            if let Event::Key(key) = event::read().map_err(|e| e.to_string())? {
-                match handle_key(&controls, key, &mut pedal, Instant::now()) {
+            match event::read().map_err(|e| e.to_string())? {
+                Event::Key(key) => match handle_key(&controls, key, &mut pedal, Instant::now()) {
                     Action::Quit => return Ok(()),
                     Action::None => {}
                     Action::Set(next) => {
@@ -194,7 +202,9 @@ pub fn wait<C: ViewSurface>(
                         controls = next;
                         redraw = true;
                     }
-                }
+                },
+                Event::Resize(..) => redraw = true,
+                _ => {}
             }
         }
         let latest = error();
@@ -205,7 +215,7 @@ pub fn wait<C: ViewSurface>(
         if redraw {
             draw(
                 &mut out,
-                &render_view(&controls, source, shown.as_deref(), pedal),
+                &render_view(&controls, source, shown.as_deref(), pedal, width()),
                 true,
             )
             .map_err(|e| e.to_string())?;

@@ -11,6 +11,7 @@ use asperitas_dsp::pedal_drone::PedalDroneControls;
 use asperitas_dsp::resonator_controls::ResonatorControls;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::time::{Duration, Instant};
+use unicode_width::UnicodeWidthStr;
 
 /// Knob step per key press. 0.05 makes 20 presses from end to end, coarse enough to sweep a
 /// knob quickly and fine enough to hear each step.
@@ -179,6 +180,33 @@ pub enum Action<C> {
     None,
 }
 
+/// The key that types `symbol` with shift held, on a US layout. A terminal sends only the shifted
+/// symbol and no base key, and no terminal protocol reliably reports one, so the layout has to be
+/// assumed. Letters need no entry: their shifted form is the uppercase letter.
+fn unshifted(symbol: char) -> Option<char> {
+    Some(match symbol {
+        '!' => '1',
+        '@' => '2',
+        '#' => '3',
+        '$' => '4',
+        '%' => '5',
+        '^' => '6',
+        '&' => '7',
+        '*' => '8',
+        '(' => '9',
+        ')' => '0',
+        '_' => '-',
+        '+' => '=',
+        '{' => '[',
+        '}' => ']',
+        ':' => ';',
+        '"' => '\'',
+        '<' => ',',
+        '>' => '.',
+        _ => return None,
+    })
+}
+
 /// Translate one key event at `now` into an [`Action`] given the current knob positions. A
 /// continuous knob moves by [`COARSE_STEP`] (or [`FINE_STEP`] when shifted) and clamps to `[0, 1]`;
 /// a discrete knob moves one setting per press whatever the step, and one with a single key switches
@@ -213,9 +241,12 @@ pub fn handle_key<C: ViewSurface>(
     if c == 'c' && key.modifiers.contains(KeyModifiers::CONTROL) {
         return Action::Quit;
     }
-    // Terminals report a shifted letter as the uppercase char, with or without the SHIFT flag.
-    let fine = key.modifiers.contains(KeyModifiers::SHIFT) || c.is_ascii_uppercase();
-    let c = c.to_ascii_lowercase();
+    // Terminals report a shifted key as the uppercase letter or the shifted symbol, with or without
+    // the SHIFT flag; some report the base char with the flag.
+    let base = unshifted(c);
+    let fine =
+        key.modifiers.contains(KeyModifiers::SHIFT) || c.is_ascii_uppercase() || base.is_some();
+    let c = base.unwrap_or_else(|| c.to_ascii_lowercase());
     let step = if fine { FINE_STEP } else { COARSE_STEP };
     for (knob, &(_, up, down)) in C::KEYS.iter().enumerate() {
         if up == down && c == up {
@@ -277,44 +308,76 @@ pub fn readout_line<C: ViewSurface>(controls: &C, knob: usize) -> String {
     format!("{label:<9} [{up}/{down}]  {bar}  {position:.2}  ({real})")
 }
 
-/// Widest status line, in characters, so it never wraps and breaks the redraw's line count.
-const STATUS_WIDTH: usize = 78;
+/// Marks where a line was cut.
+const ELLIPSIS: &str = "...";
 
-/// The status line: `error` flattened onto one line and cut to [`STATUS_WIDTH`], or empty.
-fn status_line(error: Option<&str>) -> String {
-    let Some(error) = error else {
-        return String::new();
+/// Which end of a text [`cut`] keeps.
+#[derive(Clone, Copy, PartialEq)]
+enum Keep {
+    Start,
+    End,
+}
+
+/// `text` in at most `width` terminal columns: whole if it fits, else its `keep` end with an
+/// [`ELLIPSIS`] in place of the rest.
+fn cut(text: &str, width: usize, keep: Keep) -> String {
+    if text.width() <= width {
+        return text.to_string();
+    }
+    let Some(room) = width.checked_sub(ELLIPSIS.len()) else {
+        return ELLIPSIS[..width].to_string();
     };
-    let flat: String = error
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let line = format!(" {}", flat.trim());
-    if line.chars().count() > STATUS_WIDTH {
-        let cut: String = line.chars().take(STATUS_WIDTH - 3).collect();
-        format!("{cut}...")
+    let boundaries = text.char_indices().map(|(i, _)| i);
+    if keep == Keep::Start {
+        let end = boundaries.take_while(|&i| text[..i].width() <= room).last();
+        format!("{}{ELLIPSIS}", &text[..end.unwrap_or(0)])
     } else {
-        line
+        let start = boundaries
+            .rev()
+            .take_while(|&i| text[i..].width() <= room)
+            .last();
+        format!("{ELLIPSIS}{}", &text[start.unwrap_or(text.len())..])
     }
 }
 
-/// The whole view as lines, with no line terminators. The last line is the latest stream error,
-/// blank when there is none, so the line count is constant.
+/// `text` with its control characters, line breaks among them, turned into spaces.
+fn flatten(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+/// The title line. A loop's path loses its front first, so that the file name stays in view.
+fn header(source: &str, width: usize) -> String {
+    let source = flatten(source);
+    let (kind, name) = source.split_at(if source.starts_with("loop ") { 5 } else { 0 });
+    let prefix = format!(" asperitas-live  src: {kind}");
+    let name = cut(name, width.saturating_sub(prefix.width()), Keep::End);
+    format!("{prefix}{name}")
+}
+
+/// The whole view as lines, with no line terminators, none wider than `width` terminal columns: a
+/// wrapped line would break the redraw's line count. The last line is the latest stream error, blank
+/// when there is none, so the line count is constant.
 pub fn render_view<C: ViewSurface>(
     controls: &C,
     source: &str,
     error: Option<&str>,
     pedal: PedalKey,
+    width: usize,
 ) -> Vec<String> {
-    let mut lines = vec![format!(" asperitas-live  src: {source}"), String::new()];
+    let mut lines = vec![header(source, width), String::new()];
     lines.extend((0..C::KEYS.len()).map(|k| format!(" {}", readout_line(controls, k))));
     lines.push(String::new());
     if C::PEDAL.is_some() {
         lines.push(pedal.help().to_string());
     }
     lines.push(" shift = fine step   esc = quit".to_string());
-    lines.push(status_line(error));
+    lines.push(error.map_or_else(String::new, |e| format!(" {}", flatten(e).trim())));
     lines
+        .iter()
+        .map(|line| cut(line, width, Keep::Start))
+        .collect()
 }
 
 #[cfg(test)]
@@ -329,7 +392,7 @@ mod tests {
     }
 
     fn render_view<C: ViewSurface>(c: &C, source: &str, error: Option<&str>) -> Vec<String> {
-        super::render_view(c, source, error, PedalKey::Hold)
+        super::render_view(c, source, error, PedalKey::Hold, 80)
     }
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
@@ -598,10 +661,92 @@ mod tests {
     #[test]
     fn long_multiline_error_stays_on_one_short_line() {
         let long = format!("first\nsecond\r\n{}", "x".repeat(500));
-        let line = status_line(Some(&long));
+        let lines = render_view(&Controls::default(), "line-in", Some(&long));
+        let line = lines.last().unwrap();
         assert!(!line.contains(['\n', '\r']));
-        assert!(line.chars().count() <= STATUS_WIDTH, "{line}");
+        assert!(line.width() <= 80, "{line}");
         assert!(line.starts_with(" first second"));
+        assert!(line.ends_with(ELLIPSIS));
+    }
+
+    #[test]
+    fn a_long_loop_path_is_cut_to_the_width_and_keeps_the_file_name() {
+        let c = DroneEchoControls::default();
+        let short = render_view(&c, "loop a.wav", None);
+        for directory in ["takes/", "\u{97f3}\u{697d}/"] {
+            let source = format!("loop /{}my\ntake.wav", directory.repeat(40));
+            for width in [40, 80] {
+                let lines = super::render_view(&c, &source, None, PedalKey::Hold, width);
+                assert_eq!(lines.len(), short.len());
+                for line in &lines {
+                    assert!(line.width() <= width, "{width}: {line}");
+                }
+                let title = &lines[0];
+                assert!(
+                    title.starts_with(" asperitas-live  src: loop ..."),
+                    "{title}"
+                );
+                assert!(title.ends_with(" take.wav"), "{title}");
+                // A wide character that does not fit can leave one column free.
+                assert!(title.width() >= width - 1, "{title}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_tiny_width_cuts_every_line() {
+        let c = PedalDroneControls::default();
+        for width in 0..=30 {
+            let source = "loop /a/long/path.wav";
+            let lines = super::render_view(&c, source, Some("gone"), PedalKey::Hold, width);
+            assert!(lines.iter().all(|l| l.width() <= width), "{lines:?}");
+        }
+    }
+
+    /// What a US layout types for `c` with shift held.
+    fn shifted(c: char) -> char {
+        if c.is_ascii_lowercase() {
+            return c.to_ascii_uppercase();
+        }
+        let (plain, held) = ("1234567890-=[];',.", "!@#$%^&*()_+{}:\"<>");
+        let pair = plain.chars().zip(held.chars()).find(|&(p, _)| p == c);
+        pair.unwrap_or_else(|| panic!("no shifted form of {c}")).1
+    }
+
+    /// Check that shift on each key of each continuous knob of `mid` takes the fine step.
+    fn assert_every_key_has_a_fine_step<C>(mid: &C)
+    where
+        C: ViewSurface + PartialEq + std::fmt::Debug,
+    {
+        for (i, &(label, up, down)) in C::KEYS.iter().enumerate() {
+            if up == down || C::PEDAL == Some(i) || C::is_discrete(i) {
+                continue;
+            }
+            for (c, sign) in [(up, 1.0), (down, -1.0)] {
+                let mut want = mid.clone();
+                want.positions_mut()[i] += sign * FINE_STEP;
+                for event in [
+                    press(shifted(c)),
+                    key(KeyCode::Char(shifted(c)), KeyModifiers::SHIFT),
+                    key(KeyCode::Char(c), KeyModifiers::SHIFT),
+                ] {
+                    let got = handle_key(mid, event);
+                    assert_eq!(got, Action::Set(want.clone()), "{label}: {event:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shift_takes_the_fine_step_on_every_key_of_every_surface() {
+        assert_every_key_has_a_fine_step(&at(0.5, 0.5));
+        assert_every_key_has_a_fine_step(&rall(0.5));
+        assert_every_key_has_a_fine_step(&PedalDroneControls {
+            positions: [0.5; PEDAL_DRONE_KNOB_COUNT],
+        });
+        assert_every_key_has_a_fine_step(&DroneEchoControls {
+            positions: [0.5; asperitas_dsp::DRONE_ECHO_KNOB_COUNT],
+        });
     }
 
     fn space(kind: KeyEventKind) -> KeyEvent {
@@ -695,7 +840,7 @@ mod tests {
         };
         assert!(readout_line(&held, 3).ends_with("[space]  DOWN"));
         let toggle = PedalKey::Toggle { last: None };
-        assert!(super::render_view(&c, "x", None, toggle)
+        assert!(super::render_view(&c, "x", None, toggle, 80)
             .iter()
             .any(|l| l.contains("press again")));
         assert!(render_view(&c, "x", None)
@@ -741,7 +886,8 @@ mod tests {
             panic!("1 did nothing");
         };
         assert_eq!(readout_line(&off, ECHO), "echo      [1]  off");
-        assert_eq!(handle_key(&off, press('1')), Action::Set(on));
+        assert_eq!(handle_key(&off, press('1')), Action::Set(on.clone()));
+        assert_eq!(handle_key(&off, press('!')), Action::Set(on));
         let held =
             KeyEvent::new_with_kind(KeyCode::Char('1'), KeyModifiers::NONE, KeyEventKind::Repeat);
         assert_eq!(handle_key(&off, held), Action::None);

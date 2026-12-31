@@ -141,6 +141,10 @@ the session keeps running, and the status line and the exit report say that the 
 
 On a terminal the knobs are live. For `asperitas`, `q`/`a` raise/lower cutoff and `w`/`s` raise/lower
 gain, in steps of 0.05 of knob travel. Holding shift (or typing the uppercase letter) takes a fine step of 0.005.
+Shift works the same on the punctuation and digit keys, assuming a US layout: a terminal sends only
+the shifted symbol (`<` for shift-comma, `!` for shift-1), not the key that typed it. On another
+layout shift takes the fine step on letters, but a punctuation or digit key can do nothing or work
+another knob, if its symbol is in the US shifted set.
 For `resonator` the keys are `q`/`a` root, `w`/`s` structure, `e`/`d` damping, `r`/`f` spread, with
 the same coarse and fine steps, `t`/`g` the excitation preset, `y`/`h` follower depth, `u`/`j` walk
 depth, `i`/`k` follower attack, `o`/`l` follower release, `p`/`m` walk rate, `z`/`x` the root source
@@ -150,6 +154,9 @@ controls have no values between settings). Each line shows the normalised positi
 real-unit value (Hz for root, `n of 3` for the preset, `manual` or `tracked` for the source). `esc` or
 ctrl-c quits. When stdin or stdout is not a terminal the view is disabled: the knobs stay at their
 starting values and Enter ends the run.
+
+A line wider than the terminal is cut with `...`, because a wrapped line would break the redraw. A
+long loop path loses its front, so the file name stays in view.
 
 ## Exit counts and stream errors
 
