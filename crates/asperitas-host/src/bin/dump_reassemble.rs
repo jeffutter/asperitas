@@ -29,19 +29,21 @@
 //! - **The exit code is a verdict.** `0` means the capture holds the whole dump and proved it. `1`
 //!   means some block was incomplete, conflicted, short, or checksum-wrong, a frame failed its own
 //!   CRC, or a whole-capture rule of
-//!   [`Completeness`](asperitas_host::completeness::Completeness) broke. `2` means the input could not be read at all, which is not a clean capture — it is an
-//!   unexamined one. A rig that gates on this tool needs a code that means *no*, so reporting-only
+//!   [`Completeness`](asperitas_host::completeness::Completeness) broke. `2` means the run itself
+//!   failed: the input could not be read, which leaves the capture unexamined, or the `--out` file
+//!   could not be written or flushed (a closed pipe included), which leaves the PCM incomplete. `2`
+//!   outranks `1`. A rig that gates on this tool needs a code that means *no*, so reporting-only
 //!   semantics would make every scripted measurement vacuously green.
 //!
 //! What is shared with `console_decode`'s conventions: the chunked read/push/drain handshake (here
-//! `asperitas_host::stream::pump`), tolerance of a closed output file, and the accounting law — every byte offered is either inside a validated
+//! `asperitas_host::stream::pump`), decoding to the end past a closed output file, and the accounting law — every byte offered is either inside a validated
 //! record, charged to `discarded_bytes`, or still buffered. That law is printed rather than merely
 //! obeyed, because the counters mean nothing unless the bytes they describe are all present somewhere
 //! in the report.
 
 use std::env;
 use std::fs::File;
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::process::exit;
 
 use asperitas_host::assemble::{Abandoned, Action, BlockAssembler, Failure, Finish, Tally};
@@ -82,30 +84,33 @@ fn main() {
     };
 
     // PCM goes to a file or nowhere; stdout stays empty by design (see the module documentation).
-    let mut pcm_file: Option<BufWriter<File>> = options.out_path.as_ref().map(|path| {
-        BufWriter::new(
-            File::create(path)
-                .unwrap_or_else(|e| fail_with(2, &format!("cannot write {path}: {e}"))),
-        )
+    // Unbuffered, so the byte count the sink keeps is what the file accepted. Whole blocks arrive at
+    // once, so there is nothing for a buffer to gather.
+    let mut pcm_file: Option<File> = options.out_path.as_ref().map(|path| {
+        File::create(path).unwrap_or_else(|e| fail_with(2, &format!("cannot write {path}: {e}")))
     });
 
-    let mut sink =
-        WriteOrDiscard::to_file(pcm_file.as_mut().map(|writer| writer as &mut dyn Write));
+    let mut sink = WriteOrDiscard::to_file(pcm_file.as_mut().map(|file| file as &mut dyn Write));
     let summary = consume(input.as_mut(), &mut sink);
-    sink.finish();
+    let output = sink.finish();
 
-    report(&summary, options.out_path.as_deref());
+    report(&summary, options.out_path.as_deref(), &output);
+    exit(exit_code(&summary, output.error.is_some()));
+}
 
-    // Unreadable input outranks anything the capture itself did: a half-read capture proves nothing,
-    // and exit 2 says "look again" rather than "it failed". Otherwise any block that could not prove
-    // itself, or arithmetic that does not balance, is a verdict of 1.
-    if summary.unread {
-        exit(2);
+/// The verdict `main` exits with.
+///
+/// A run that failed outranks anything the capture itself did: a half-read capture proves nothing and
+/// half-written PCM is not the capture, so 2 says "look again" rather than "it failed". Otherwise any
+/// block that could not prove itself, or arithmetic that does not balance, is a verdict of 1.
+fn exit_code(summary: &Summary, output_failed: bool) -> i32 {
+    if summary.unread || output_failed {
+        2
+    } else if summary.verdict_is_dirty() || !summary.law_holds() {
+        1
+    } else {
+        0
     }
-    if summary.verdict_is_dirty() || !summary.law_holds() {
-        exit(1);
-    }
-    exit(0);
 }
 
 /// Where the bytes come from and where the samples go.
@@ -208,7 +213,7 @@ impl Summary {
     }
 }
 
-/// PCM destination that tolerates being absent, and a closed file.
+/// PCM destination that tolerates being absent, and a failing file.
 ///
 /// A failed write stops the samples but not the counting: the run decodes to the end so the summary
 /// describes the whole capture rather than wherever the disk gave up. Halting both together would
@@ -218,7 +223,16 @@ struct WriteOrDiscard<'a> {
     /// Kept apart from `file` instead of being its fallback: a capture with no `--out` is asking what
     /// arrived, not asking to hold hundreds of megabytes of samples until the machine swaps.
     memory: Option<&'a mut Vec<u8>>,
-    broken: bool,
+    output: Output,
+}
+
+/// What happened to the `--out` file.
+#[derive(Default)]
+struct Output {
+    /// Bytes the file accepted.
+    written: u64,
+    /// The first write or flush failure. Set means the PCM is incomplete or cannot be trusted.
+    error: Option<io::Error>,
 }
 
 impl<'a> WriteOrDiscard<'a> {
@@ -227,7 +241,7 @@ impl<'a> WriteOrDiscard<'a> {
         Self {
             file,
             memory: None,
-            broken: false,
+            output: Output::default(),
         }
     }
 
@@ -236,21 +250,24 @@ impl<'a> WriteOrDiscard<'a> {
         Self {
             file: None,
             memory: Some(memory),
-            broken: false,
+            output: Output::default(),
         }
     }
 
-    fn write(&mut self, bytes: &[u8]) {
+    fn write(&mut self, mut bytes: &[u8]) {
         match (self.file.as_mut(), self.memory.as_mut()) {
             (Some(file), _) => {
-                if self.broken {
-                    return;
-                }
-                if let Err(e) = file.write_all(bytes) {
-                    if e.kind() != io::ErrorKind::BrokenPipe {
-                        eprintln!("dump_reassemble: PCM write failed: {e}");
+                // Not `write_all`: on failure it does not say how much got through.
+                while !bytes.is_empty() && self.output.error.is_none() {
+                    match file.write(bytes) {
+                        Ok(0) => self.output.error = Some(io::ErrorKind::WriteZero.into()),
+                        Ok(n) => {
+                            self.output.written += n as u64;
+                            bytes = &bytes[n..];
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                        Err(e) => self.output.error = Some(e),
                     }
-                    self.broken = true;
                 }
             }
             (None, Some(memory)) => memory.extend_from_slice(bytes),
@@ -258,10 +275,12 @@ impl<'a> WriteOrDiscard<'a> {
         }
     }
 
-    fn finish(&mut self) {
-        if let Some(file) = self.file.as_mut() {
-            let _ = file.flush();
+    /// Flush and hand back what happened. An earlier write error wins over a flush error.
+    fn finish(mut self) -> Output {
+        if let Some(Err(e)) = self.file.as_mut().map(|file| file.flush()) {
+            self.output.error.get_or_insert(e);
         }
+        self.output
     }
 }
 
@@ -372,8 +391,7 @@ fn note(body: &[u8]) {
 }
 
 /// Print the manifest: what was assembled, what was refused, and the arithmetic behind both.
-fn report(summary: &Summary, out_path: Option<&str>) {
-    let destination = out_path.unwrap_or("nowhere, because no --out was given");
+fn report(summary: &Summary, out_path: Option<&str>, output: &Output) {
     eprintln!(
         "dump_reassemble: blocks complete={} failed={} abandoned={}",
         summary.tally.blocks_completed, summary.tally.blocks_failed, summary.tally.blocks_abandoned
@@ -441,10 +459,22 @@ fn report(summary: &Summary, out_path: Option<&str>) {
         "dump_reassemble: useful bytes per wire byte: measured {measured:.4}, at most {theoretical:.4} \
          ({CHUNK_RAW} raw in a {FULL_AUDIO_FRAME_LEN}-byte frame; padding and shorter final chunks lower it)"
     );
-    eprintln!(
-        "dump_reassemble: pcm bytes written to {destination}: {}",
-        summary.tally.pcm_bytes
-    );
+    match out_path {
+        Some(path) => eprintln!(
+            "dump_reassemble: pcm bytes written to {path}: {}",
+            output.written
+        ),
+        None => eprintln!(
+            "dump_reassemble: pcm bytes assembled: {}, not written (no --out)",
+            summary.tally.pcm_bytes
+        ),
+    }
+    if let Some(error) = &output.error {
+        eprintln!(
+            "dump_reassemble: PCM write failed after {} of {} bytes: {error}",
+            output.written, summary.tally.pcm_bytes
+        );
+    }
     eprintln!(
         "dump_reassemble: note: a block is complete only when every chunk it promised arrived and the \
          block checksum matches the assembled bytes. A CRC verifies integrity, never absence; only \
@@ -482,8 +512,9 @@ fn fail_with(code: i32, message: &str) -> ! {
 ///
 /// Exit codes are asserted through [`Summary::verdict_is_dirty`] rather than by piping a generated
 /// capture through this binary: the synthetic streams live here, so an external test would mean
-/// committing either a throwaway generator or a fixture blob to cover the three straight-line `if`s
-/// in [`main`], whose predicate is exactly the one these checks assert.
+/// committing either a throwaway generator or a fixture blob to cover the straight-line rule in
+/// [`exit_code`], whose capture predicate is exactly the one these checks assert. The output-failure
+/// half of that rule needs a failing file, which the unit tests below supply.
 mod selftest {
     use super::*;
     use asperitas_wire::capture::RING_BLOCKS;
@@ -1359,6 +1390,102 @@ mod selftest {
             Ok(())
         } else {
             Err(format!("expected: {what}"))
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// Takes `room` bytes, at most `per_call` at a time, then fails.
+        struct Failing {
+            taken: Vec<u8>,
+            room: usize,
+            per_call: usize,
+            flush_fails: bool,
+        }
+
+        impl Failing {
+            fn new(room: usize) -> Self {
+                Self {
+                    taken: Vec::new(),
+                    room,
+                    per_call: usize::MAX,
+                    flush_fails: false,
+                }
+            }
+        }
+
+        impl Write for Failing {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                let n = bytes
+                    .len()
+                    .min(self.per_call)
+                    .min(self.room - self.taken.len());
+                if n == 0 {
+                    return Err(io::ErrorKind::StorageFull.into());
+                }
+                self.taken.extend_from_slice(&bytes[..n]);
+                Ok(n)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                if self.flush_fails {
+                    Err(io::ErrorKind::Other.into())
+                } else {
+                    Ok(())
+                }
+            }
+        }
+
+        fn run_clean(file: &mut Failing) -> (Summary, Output) {
+            let stream = clean_stream();
+            let mut input: &[u8] = &stream;
+            let mut sink = WriteOrDiscard::to_file(Some(file));
+            let summary = consume(&mut input, &mut sink);
+            (summary, sink.finish())
+        }
+
+        #[test]
+        fn a_write_error_counts_what_got_through_and_exits_2() {
+            // Short writes, then a failure inside the second block.
+            let room = BLOCK_BYTES + 100;
+            let mut file = Failing::new(room);
+            file.per_call = 64;
+            let (summary, output) = run_clean(&mut file);
+
+            assert_eq!(output.written, room as u64);
+            assert_eq!(file.taken, clean_pcm()[..room]);
+            assert_eq!(
+                output.error.as_ref().map(io::Error::kind),
+                Some(io::ErrorKind::StorageFull)
+            );
+            assert_eq!(summary.tally.blocks_completed, BLOCKS);
+            assert_eq!(exit_code(&summary, output.error.is_some()), 2);
+        }
+
+        #[test]
+        fn a_flush_error_exits_2() {
+            let mut file = Failing::new(usize::MAX);
+            file.flush_fails = true;
+            let (summary, output) = run_clean(&mut file);
+
+            assert_eq!(
+                output.error.as_ref().map(io::Error::kind),
+                Some(io::ErrorKind::Other)
+            );
+            assert_eq!(exit_code(&summary, output.error.is_some()), 2);
+        }
+
+        #[test]
+        fn a_healthy_file_takes_every_byte_and_exits_0() {
+            let mut file = Failing::new(usize::MAX);
+            let (summary, output) = run_clean(&mut file);
+
+            assert!(output.error.is_none());
+            assert_eq!(output.written, summary.tally.pcm_bytes);
+            assert_eq!(file.taken, clean_pcm());
+            assert_eq!(exit_code(&summary, output.error.is_some()), 0);
         }
     }
 }
