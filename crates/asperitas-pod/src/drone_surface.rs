@@ -291,6 +291,7 @@ pub fn led2(state: PedalState, peak: f32, load_low: bool, refresh: u32, echo: Op
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::midi_pedal::MidiPedal;
     use crate::resonator_surface::{GREEN, LOAD_ALARM, MAGENTA, RED};
     use asperitas_dsp::{CapturedRoot, RootSource, PEDAL_DRONE_PARAMS};
 
@@ -340,6 +341,40 @@ mod tests {
         s.set_midi_pedal(true);
         s.set_midi_pedal(false);
         assert_eq!(position(&s, "gate"), 1.0);
+    }
+
+    /// Send a press of the sustain pedal through `midi` to `surface`.
+    fn press_midi(midi: &mut MidiPedal, surface: &mut DroneSurface) {
+        for byte in [0xB0, 64, 127] {
+            if let Some(down) = midi.receive(byte) {
+                surface.set_midi_pedal(down);
+            }
+        }
+    }
+
+    #[test]
+    fn lost_midi_bytes_lift_the_midi_hold_and_a_new_press_restores_it() {
+        let mut midi = MidiPedal::default();
+        let mut s = DroneSurface::default();
+        press_midi(&mut midi, &mut s);
+        assert_eq!(position(&s, "gate"), 1.0);
+        s.set_midi_pedal(midi.lost());
+        assert_eq!(position(&s, "gate"), 0.0);
+        press_midi(&mut midi, &mut s);
+        assert_eq!(position(&s, "gate"), 1.0);
+    }
+
+    #[test]
+    fn lost_midi_bytes_leave_button_one_holding_the_pedal() {
+        let mut midi = MidiPedal::default();
+        let mut s = surface_after(&[ControlEvent::Button1Press]);
+        s.set_midi_pedal(midi.lost());
+        assert_eq!(position(&s, "gate"), 1.0);
+        press_midi(&mut midi, &mut s);
+        s.set_midi_pedal(midi.lost());
+        assert_eq!(position(&s, "gate"), 1.0);
+        s.apply_event(ControlEvent::Button1Release);
+        assert_eq!(position(&s, "gate"), 0.0);
     }
 
     #[test]

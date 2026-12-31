@@ -216,7 +216,7 @@ pub async fn midi_task(mut rx: RingBufferedUartRx<'static>) {
                 }
             }
             // The next read starts the reception again.
-            Err(_) => pedal.lost(),
+            Err(_) => MIDI_PEDAL.signal(pedal.lost()),
         }
     }
 }

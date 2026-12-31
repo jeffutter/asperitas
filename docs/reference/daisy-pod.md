@@ -510,8 +510,10 @@ board: button 1, the knobs and their pages, and the sound of the pad.
 **MIDI.** A CC64 value of 64 or more on the Pod's MIDI input puts the pedal down, one below 56
 lifts it, and values from 56 to 63 change nothing (`asperitas_pod::midi_pedal`). All sound off, all
 notes off, reset all controllers and a system reset lift it too; notes are ignored. The pedal is down
-while button 1 or MIDI holds it, and letting go of button 1 lifts both, which clears a MIDI release
-that never arrived (a pulled cable). The input
+while button 1 or MIDI holds it. A receive error (framing, noise or overrun) lifts the MIDI hold,
+because a release may be among the lost bytes. Button 1's hold stays, and pressing the MIDI pedal
+again restores the hold; a sender using running status is heard again only from its next status byte.
+Letting go of button 1 lifts both, which clears a MIDI release that goes missing with no error. The input
 is USART1 receive on D14 at 31,250 baud, on the pin libDaisy's `daisy_pod` uses. It is a 3.5 mm TRS
 jack that expects a Type A cable or adapter (from Electro-Smith forum replies, not tried here). Not
 tried on a board with a MIDI source.

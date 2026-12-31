@@ -1,8 +1,8 @@
 //! The pedal as MIDI plays it: the sustain pedal (control change 64) on any channel, down at 64 and
 //! above, up below 56. A value between leaves it as it was, so a half-damper pedal resting near the
 //! threshold does not chatter. The channel mode messages that silence an instrument (all sound off,
-//! reset all controllers, all notes off) and a system reset lift it. Everything else, notes included,
-//! is ignored.
+//! reset all controllers, all notes off) and a system reset lift it, as does the loss of received bytes.
+//! Everything else, notes included, is ignored.
 
 use midi_convert::midi_types::MidiMessage;
 use midi_convert::parse::MidiParser;
@@ -43,9 +43,12 @@ impl MidiPedal {
     }
 
     /// Bytes were lost: drop the part of a message read so far, so the next data bytes cannot complete
-    /// it.
-    pub fn lost(&mut self) {
+    /// it. Returns where that puts the pedal, which is always up (`false`): a release may be among
+    /// the lost bytes, and pressing again restores a pedal lifted too early.
+    #[must_use]
+    pub fn lost(&mut self) -> bool {
         self.parser = MidiParser::new();
+        false
     }
 }
 
@@ -103,7 +106,16 @@ mod tests {
         let mut p = MidiPedal::default();
         assert_eq!(p.receive(0xB0), None);
         assert_eq!(p.receive(64), None);
-        p.lost();
+        assert!(!p.lost());
         assert_eq!(p.receive(127), None);
+    }
+
+    #[test]
+    fn lost_bytes_lift_a_pedal_with_no_message_in_progress() {
+        let mut p = MidiPedal::default();
+        assert_eq!(p.receive(0xB0), None);
+        assert_eq!(p.receive(64), None);
+        assert_eq!(p.receive(127), Some(true));
+        assert!(!p.lost());
     }
 }
