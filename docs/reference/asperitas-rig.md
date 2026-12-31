@@ -586,8 +586,10 @@ the callback never touches flash. After one full pass `rig` sends one
 only the samples handed to the DAC encoder, and `want` is the CRC stored at install: equal CRCs with
 `clean=1` say the QSPI-to-encoder path delivered the excerpt intact, and say nothing about the codec or
 the cable. A slot that is blank or holds no valid header makes `rig` send
-`EXCPLAYFAIL proto=1 slot=<n> why=<empty|invalid>`, show red and start no audio. An excerpt install is refused
-until the pass completes. Needs the bootloaded layout (`make flash LAYOUT=bootloaded`); The committed excerpt captures under `captures/ASP-38.9/` are the evidence.
+`EXCPLAYFAIL proto=1 slot=<n> why=<empty|invalid>`, show red and start no audio. In that halted state the
+console still answers `CTL` verbs, `RST` included (`CTL FX` and `SET` answer but are inaudible), and accepts
+an excerpt install. The slot is read only at boot, so after `EXCOK` restart the board
+(`asperitas-rig restart`) to play it. While a pass is running, an excerpt install is refused. Needs the bootloaded layout (`make flash LAYOUT=bootloaded`); The committed excerpt captures under `captures/ASP-38.9/` are the evidence.
 
 ### Display load
 
@@ -628,7 +630,7 @@ from flash and sends `EXCOK name=... bytes=... crc16=...` or `EXCFAIL got=... wa
 that record is the only verdict, so capture the console while you install (next section). Installing
 erases the slot's sectors, and erase dominates the time: the datasheet bound is about 22.5 s for a
 288 kB clip and the one reading is 5.82 s (derived upper bound versus one measurement, 2026-10-15). An
-install is refused until the replay pass of a `stim-excerpt` build has completed. Layout and the
+install is refused while the replay pass of a `stim-excerpt` build is running. Layout and the
 `EXC*` grammar: the `asperitas_wire::excerpt` module docs (see [protocol.md](./protocol.md)); costs:
 `daisy-seed3.md`, *Instrument excerpts in QSPI*.
 

@@ -481,8 +481,8 @@ async fn main(
     // analysis with its report. None of them has a
     // deadline.
     //
-    // The inbound reader is switched on here and only here, before `run()` is first polled: rig is
-    // the one binary with a consumer for it, and every other binary keeps EP OUT unread.
+    // The inbound reader is switched on before `run()` is first polled, here and in the halted state
+    // (`excerpt_play::halt_unplayable`), each with the installer as its consumer.
     #[cfg(feature = "log-usb")]
     let install_fut = install::run_install(asperitas_logging::usb::enable_inbound());
     // No console, no inbound path, nothing to install from, so this never wakes.

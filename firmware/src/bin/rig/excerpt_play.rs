@@ -11,8 +11,9 @@
 //! `load` runs in `main` between the flash build and `prepare_interface`: it reads and validates the
 //! slot header, starts the pass, and fills BOTH halves before any audio exists. The callback therefore
 //! finds a `Ready` half on its first block and the SAI start timing is unchanged. An empty or invalid slot
-//! does not play silence: `halt_unplayable` sends `EXCPLAYFAIL`, turns the LED red and serves the console
-//! forever with no audio.
+//! does not play silence: `halt_unplayable` sends `EXCPLAYFAIL`, turns the LED red and starts no audio.
+//! It keeps the console and the `install` loop running forever, so `CTL` verbs are answered and a
+//! good excerpt can be installed. The slot is read only at boot, so playing it takes a restart.
 //!
 //! ### When the pass runs
 //!
@@ -153,13 +154,11 @@ pub fn zero_staging(scb: &mut SCB) {
     );
 }
 
-/// Whether the pass has been started and has not yet completed.
-///
-/// `load` starts the pass before anything else can ask, so "no report yet" means "open". Only the
-/// install gate asks, and that exists only with the console.
+/// Whether the pass has been started and has not yet completed: false if the slot was unplayable,
+/// so that no pass was started. Only the install gate asks, and that exists only with the console.
 #[cfg(feature = "log-usb")]
 pub fn pass_open() -> bool {
-    REPLAY.finish().is_none()
+    REPLAY.is_running()
 }
 
 /// One cache line, aligned like one, for the header read's destination.
@@ -348,11 +347,13 @@ impl Stimulus for ExcerptPlayer {
     }
 }
 
-/// Refuse to play: say why, show red, and keep serving the console so the record can leave.
+/// Refuse to play: say why, show red, and keep serving the console in both directions.
 ///
-/// `boot_halt` spins and so would strand the record in the pipe; this keeps the drain and the LED
-/// tasks running and starts no audio, which is the point - a slot with nothing playable is a
-/// configuration mistake to surface, not a reason to play silence and look healthy.
+/// `boot_halt` spins and so would strand the record in the pipe; this keeps the drain, the LED and
+/// the inbound consumer running and starts no audio, which is the point - a slot with nothing
+/// playable is a configuration mistake to surface, not a reason to play silence and look healthy.
+/// The inbound consumer is the same `run_install` as on a normal boot, so the host can restart the
+/// board or install the excerpt it lacks.
 #[cfg(feature = "stim-excerpt")]
 pub async fn halt_unplayable(why: console::PlayRefusal, console: asperitas_logging::Console) -> ! {
     error!(
@@ -364,7 +365,18 @@ pub async fn halt_unplayable(why: console::PlayRefusal, console: asperitas_loggi
     let n = console::exc_play_refused_body(SLOT, why, &mut body);
     emit_console(&body[..n]);
     asperitas_logging::led::set_global_state(asperitas_logging::led::LedState::Panicked);
-    embassy_futures::select::select(console.run(), asperitas_logging::led::blink_task()).await;
+
+    // Before `console.run()` is first polled, as `enable_inbound` requires.
+    #[cfg(feature = "log-usb")]
+    let install_fut = crate::install::run_install(asperitas_logging::usb::enable_inbound());
+    #[cfg(not(feature = "log-usb"))]
+    let install_fut = core::future::pending::<()>();
+    embassy_futures::select::select3(
+        console.run(),
+        asperitas_logging::led::blink_task(),
+        install_fut,
+    )
+    .await;
     #[allow(clippy::empty_loop)]
     loop {}
 }

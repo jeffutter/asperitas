@@ -185,6 +185,25 @@ fn zero_length_pass_completes_at_once_with_the_empty_crc() {
 }
 
 #[test]
+fn a_pass_is_running_only_between_its_start_and_its_last_block() {
+    let core = Box::new(ReplayCore::new());
+    assert!(!core.is_running(), "no pass was ever started");
+
+    let src = source(BLOCK_BYTES + 2);
+    core.start(src.len() as u32).unwrap();
+    assert!(core.is_running());
+    refill(&core, &src);
+    let mut played = Played::default();
+    callback(&core, &src, &mut played);
+    assert!(core.is_running(), "one sample is still to be handed out");
+    callback(&core, &src, &mut played);
+    assert!(!core.is_running());
+
+    core.start(0).unwrap();
+    assert!(!core.is_running(), "an empty pass is complete at once");
+}
+
+#[test]
 fn completed_pass_hands_out_silence_without_counting_underruns() {
     let src = source(BLOCK_BYTES + 2);
     let core = Box::new(ReplayCore::new());

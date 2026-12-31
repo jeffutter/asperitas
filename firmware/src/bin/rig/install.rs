@@ -263,8 +263,8 @@ pub(crate) async fn run_install(inbound: asperitas_logging::usb::InboundReceiver
         // them, and the timeline sets `CAPTURE_ACTIVE` on this same thread executor, so the two
         // cannot interleave inside that span.
         let starting = matches!(parsed, Ok(ExcRecord::Start { .. }));
-        // A replay pass counts too: from boot until the callback has handed over the last sample, the
-        // refill task is reading the very slot an install would be erasing.
+        // A replay pass counts too: until the callback has handed over the last sample, the refill
+        // task is reading the very slot an install would be erasing.
         let busy = CAPTURE_ACTIVE.load(Ordering::Acquire) || replay_pass_open();
         if busy && (starting || installer.is_open()) {
             info!("rig: excerpt install refused: a capture is armed or dumping, or a replay pass is open");
@@ -335,7 +335,8 @@ pub(crate) async fn run_install(inbound: asperitas_logging::usb::InboundReceiver
     }
 }
 
-/// Whether a replay pass is open, for the install gate. Always false without `stim-excerpt`.
+/// Whether a replay pass is running, for the install and preset gates. Always false without
+/// `stim-excerpt`.
 #[cfg(feature = "log-usb")]
 fn replay_pass_open() -> bool {
     #[cfg(feature = "stim-excerpt")]

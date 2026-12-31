@@ -508,6 +508,13 @@ impl ReplayCore {
         Block::Played
     }
 
+    /// Whether a pass has been started and has not yet handed out its last source sample. False on
+    /// a core that never started one.
+    #[must_use]
+    pub fn is_running(&self) -> bool {
+        self.phase.load(Ordering::Acquire) == PHASE_RUNNING
+    }
+
     /// Underruns so far this pass, readable at any time.
     #[must_use]
     pub fn underruns(&self) -> u32 {
