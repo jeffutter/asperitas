@@ -740,8 +740,9 @@ Bring-up only — don't leave it enabled.
 
 ### Checking the panic path
 
-A panic reports through both channels, and `src/bin/panictest.rs` panics on purpose so
-you can confirm it:
+A panic or a HardFault mutes the audio output (SAI1) and lights the LED red. A panic also
+reports through both channels; a HardFault prints nothing. `src/bin/panictest.rs` panics on purpose
+so you can confirm the panic path:
 
 ```bash
 make flash-all BINARY=panictest

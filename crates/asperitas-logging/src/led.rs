@@ -163,7 +163,8 @@ fn with_led<R>(f: impl FnOnce(&mut BootLed) -> R) -> Option<R> {
         }
         // Safety: non-null and pointing at BOOT_LED_STORAGE, which lives for 'static. Single
         // core with interrupts masked, so nothing else can reach the LED until the closure
-        // returns, and its borrow cannot outlive this call.
+        // returns, and its borrow cannot outlive this call. A HardFault ignores the mask, but a
+        // handler that drives the LED never returns, so the borrow it cuts into is not used again.
         Some(f(unsafe { &mut *led_ptr }))
     })
 }

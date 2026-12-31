@@ -160,6 +160,22 @@ fn fail(reason: AudioExit, start_failed: bool) {
     );
 }
 
+/// Mute SAI1's output, for a fatal path that never returns.
+///
+/// Halting a core does not stop the audio: the circular TX DMA keeps replaying the last blocks
+/// written, a loud buzz until reset. Mute makes the transmitter send zero samples whatever the DMA
+/// holds, and leaves the codec's clocks running. It takes no handle, lock or wait, so it is safe in
+/// a panic and in a HardFault, and it holds although the audio executor can still preempt a
+/// thread-mode panic, because no callback touches the bit.
+///
+/// Both SAI1 blocks are muted so that this need not know which one transmits; a receiver ignores
+/// the bit. In a binary that never started the SAI the writes have no effect.
+pub fn silence() {
+    for block in 0..2 {
+        hal::pac::SAI1.ch(block).cr2().modify(|w| w.set_mute(true));
+    }
+}
+
 /// Start the interface and run `processor` on every block from the SAI1 interrupt executor.
 ///
 /// Returns once the audio task is spawned. If the interface fails to start, the reason is

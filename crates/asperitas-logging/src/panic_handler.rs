@@ -79,13 +79,10 @@ pub fn handle_panic(info: &PanicInfo) -> ! {
     // 3. Halt.
     //
     // No `bkpt()` here. BKPT only halts when a debugger is attached; with none
-    // present it escalates to a HardFault, whose default handler is its own
-    // infinite loop. That would discard the red LED and whatever the transports
-    // just wrote, the two things this handler exists to deliver, and leave a board
-    // that looks simply dead. A probe can now be attached (`make probe-*`), and
-    // halting the core still buys nothing: both emits above are synchronous and
-    // have already returned, so no diagnostic is in flight for a halted core to
-    // protect. The spin is what preserves them either way.
+    // present it escalates to a HardFault, which turns a reported panic into a
+    // fault. A probe can be attached (`make probe-*`), and halting the core still
+    // buys nothing: both emits above are synchronous and have already returned,
+    // so no diagnostic is in flight for a halted core to protect.
     loop {
         cortex_m::asm::nop();
     }
