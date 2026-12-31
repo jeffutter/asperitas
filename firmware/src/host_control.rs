@@ -38,10 +38,12 @@
 //!   power-on also sets BOR and PIN, and a software reset also sets PIN. A bootloader that cleared
 //!   the register before our code ran reads `unknown`.
 //! - **Restart.** `RST` replies `OK RST`, waits 20 ms on the record task's own timer for the
-//!   console drain to ship it, then `SCB::sys_reset()`. It depends on neither the audio path nor
-//!   channel space (only on the executor running), masks nothing, and leaves BOOT0 and NRST alone,
-//!   so the BOOT/RESET/DFU sequence works exactly as before. A reset lands in the application, not
-//!   the ROM bootloader.
+//!   console drain to ship it, then `SCB::sys_reset()`. If a flash erase or program is in progress
+//!   (`flash::busy`, a preset save), the reset follows its end: the ack is sent at once, the reset
+//!   later. It depends on neither the audio path nor channel space (only on the executor running and
+//!   any flash write returning), masks interrupts only to check the flash and reset, and leaves
+//!   BOOT0 and NRST alone, so the BOOT/RESET/DFU sequence works exactly as before. A reset lands in
+//!   the application, not the ROM bootloader.
 //! - **Panic path.** The panic handler takes no lock and touches no inbound state, so inbound
 //!   traffic cannot block it. After a panic the executor is dead, so `RST` is not serviced; recover
 //!   with the RESET button.
@@ -130,7 +132,8 @@ mod console {
     ///
     /// `replay_fx(fx, value)` is the binary-specific hook: `main` and `podtest` have no effect
     /// stage and answer `unknown-verb`; the rig selects its replay effect. `RST` acks, waits for the
-    /// console drain, and resets the core, so this future does not return for it.
+    /// console drain and any flash erase or program, and resets the core, so this future does not
+    /// return for it.
     pub async fn handle_control(rec: &InboundRecord, replay_fx: impl FnOnce(u8, u16) -> Reply) {
         let mut restart = false;
         let mut reply = None;
@@ -147,7 +150,16 @@ mod console {
         if restart {
             send_reply(Reply::Ok(Verb::Restart));
             embassy_time::Timer::after_millis(RESTART_FLUSH_MS).await;
-            cortex_m::peripheral::SCB::sys_reset();
+            loop {
+                // One critical section, so a save on a higher-priority executor cannot start
+                // between the check and the reset.
+                cortex_m::interrupt::free(|_| {
+                    if !crate::flash::busy() {
+                        cortex_m::peripheral::SCB::sys_reset();
+                    }
+                });
+                embassy_time::Timer::after_millis(1).await;
+            }
         }
         if let Some(r) = reply.or(rejected) {
             send_reply(r);
