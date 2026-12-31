@@ -21,8 +21,12 @@ Board selection is by Cargo feature:
 | `patch_sm` | Patch SM | PCM3060 |
 | `seed3` | Seed3 | TAC5242 |
 
-`firmware/Cargo.toml` tracks `branch = "master"`; `firmware/Cargo.lock` currently resolves
-`0.2.3`.
+The firmware builds a vendored copy, `vendor/daisy-embassy` (`0.2.3` at `ca9bcc9`), selected by the
+`[patch]` section of `firmware/Cargo.toml`. It differs from upstream in one behaviour: the flash
+driver's `write_async` / `erase_async` return `FlashTimeout` where upstream panics, so a slow chip
+during a preset save does not take down `main`. Upstream master (`537f521`) still panics. See
+[`vendor/daisy-embassy/VENDORED.md`](../../vendor/daisy-embassy/VENDORED.md) and the
+[upstream write-up](../upstream/daisy-embassy-flash-timeout.md).
 
 The audio API is a callback over a block:
 
@@ -40,8 +44,7 @@ Useful examples in the repo: `blinky.rs`, `passthrough.rs`, `triangle_wave_tx.rs
 **PR [#80](https://github.com/daisy-embassy/daisy-embassy/pull/80) — "Add Daisy
 Seed3 TAC5242 support" — merged `2026-08-01T14:20:54Z`.**
 
-The `seed3` feature is now on master. Pull from `branch = "master"`; no commit SHA pin
-needed.
+The `seed3` feature is now on master, so the vendored revision needs no unmerged work.
 
 Issue [#79](https://github.com/daisy-embassy/daisy-embassy/issues/79) tracks broader
 Seed3 support. The author's own hardware verification — **on a Seed3 in a Daisy Pod**,

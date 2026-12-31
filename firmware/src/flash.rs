@@ -6,6 +6,7 @@
 //! name the inner `Flash`, and the only constructor is `build`, which goes through `build_async`. See
 //! rig's `install` module for why it wants the async calls only.
 
+pub use daisy_embassy::flash::FlashTimeout;
 use daisy_embassy::flash::{Flash, FlashBuilder};
 use daisy_embassy::hal::qspi::{Instance, InterruptHandler, QuadDma};
 use daisy_embassy::hal::{self, dma, mode::Async, peripherals::QUADSPI, Peri};
@@ -32,11 +33,11 @@ impl AsyncFlash {
     }
 
     /// Erases every sector `data` touches, then programs it.
-    pub async fn write_async(&mut self, address: u32, data: &[u8]) {
+    pub async fn write_async(&mut self, address: u32, data: &[u8]) -> Result<(), FlashTimeout> {
         self.0.write_async(address, data).await
     }
 
-    pub async fn erase_async(&mut self, address: u32, length: u32) {
+    pub async fn erase_async(&mut self, address: u32, length: u32) -> Result<(), FlashTimeout> {
         self.0.erase_async(address, length).await
     }
 }

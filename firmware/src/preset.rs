@@ -24,6 +24,8 @@ pub enum SaveError {
     Slot,
     /// The record did not read back as written. The previous preset is untouched.
     Verify,
+    /// The chip did not finish an erase or program in time. The previous preset is untouched.
+    Timeout,
 }
 
 /// Read both copies of `slot` and choose between them.
@@ -70,7 +72,10 @@ pub async fn save(
     );
     let mut bytes = [0u8; RECORD_MAX];
     let len = record.encode(&mut bytes);
-    flash.write_async(address, &bytes[..len]).await;
+    flash
+        .write_async(address, &bytes[..len])
+        .await
+        .map_err(|_| SaveError::Timeout)?;
     let mut back = [0u8; RECORD_MAX];
     flash.read_async(address, &mut back[..len]).await;
     if back[..len] == bytes[..len] {

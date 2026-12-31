@@ -143,6 +143,11 @@ debug = 2
 lto = "fat"
 codegen-units = 1
 
+# Vendored for one change: the async flash calls return a status-poll timeout where upstream panics.
+# See ../vendor/daisy-embassy/VENDORED.md.
+[patch."https://github.com/daisy-embassy/daisy-embassy"]
+daisy-embassy = { path = "../vendor/daisy-embassy" }
+
 [dependencies]
 asperitas-dsp = { path = "../crates/asperitas-dsp" }
 asperitas-stimulus = { path = "../crates/asperitas-stimulus" }

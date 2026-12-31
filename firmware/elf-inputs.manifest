@@ -15,6 +15,7 @@ path memory-bootloaded.x
 path Cargo.toml
 path Cargo.lock
 path ../crates
+path ../vendor
 
 name *.rs
 name *.x

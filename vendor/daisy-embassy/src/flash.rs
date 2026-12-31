@@ -65,6 +65,10 @@ const SECTOR_ERASE_TIMEOUT: Duration = Duration::from_millis(600);
 // Max Page Write time is 0.8ms
 const PAGE_WRITE_TIMEOUT: Duration = Duration::from_micros(1600);
 
+/// The chip was still writing or erasing when the wait for it ran out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlashTimeout;
+
 pub struct FlashBuilder<'a> {
     pub pins: FlashPins<'a>,
     pub qspi: Peri<'a, QUADSPI>,
@@ -335,10 +339,16 @@ impl Flash<'_, Async> {
         self.qspi.read_dma(buffer, transaction).await;
     }
 
-    pub async fn write_async(&mut self, mut address: u32, data: &[u8]) {
+    /// Erases every sector `data` touches, then programs it. Stops at the first timeout, leaving the
+    /// range partly erased or programmed.
+    pub async fn write_async(
+        &mut self,
+        mut address: u32,
+        data: &[u8],
+    ) -> Result<(), FlashTimeout> {
         assert!(address <= MAX_ADDRESS);
         assert!(!data.is_empty());
-        self.erase_async(address, data.len() as u32).await;
+        self.erase_async(address, data.len() as u32).await?;
         let mut length = data.len() as u32;
         let mut start_cursor = 0;
 
@@ -361,7 +371,7 @@ impl Flash<'_, Async> {
             self.qspi
                 .write_dma(&data[start_cursor..start_cursor + size], transaction)
                 .await;
-            self.wait_for_write_async(PAGE_WRITE_TIMEOUT).await;
+            self.wait_for_write_async(PAGE_WRITE_TIMEOUT).await?;
             start_cursor += size;
 
             // Stop if this was the last needed page.
@@ -374,9 +384,15 @@ impl Flash<'_, Async> {
             address += page_remainder;
             address %= MAX_ADDRESS;
         }
+        Ok(())
     }
 
-    pub async fn erase_async(&mut self, mut address: u32, mut length: u32) {
+    /// Stops at the first sector that times out.
+    pub async fn erase_async(
+        &mut self,
+        mut address: u32,
+        mut length: u32,
+    ) -> Result<(), FlashTimeout> {
         assert!(address <= MAX_ADDRESS);
         assert!(length > 0);
 
@@ -393,7 +409,7 @@ impl Flash<'_, Async> {
             };
             self.qspi.blocking_command(transaction);
 
-            self.wait_for_write_async(SECTOR_ERASE_TIMEOUT).await;
+            self.wait_for_write_async(SECTOR_ERASE_TIMEOUT).await?;
 
             // Calculate number of bytes between address and end of the sector.
             let sector_remainder = SECTOR_SIZE - (address & (SECTOR_SIZE - 1));
@@ -408,9 +424,10 @@ impl Flash<'_, Async> {
             address += sector_remainder;
             address %= MAX_ADDRESS;
         }
+        Ok(())
     }
 
-    async fn wait_for_write_async(&mut self, timeout: Duration) {
+    async fn wait_for_write_async(&mut self, timeout: Duration) -> Result<(), FlashTimeout> {
         let transaction = TransferConfig {
             iwidth: QspiWidth::SING,
             awidth: QspiWidth::NONE,
@@ -431,6 +448,6 @@ impl Flash<'_, Async> {
             )
             .with_timeout(timeout)
             .await
-            .expect("Flash Timed out waiting for status match")
+            .map_err(|_| FlashTimeout)
     }
 }
