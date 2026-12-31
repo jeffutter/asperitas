@@ -14,7 +14,8 @@ use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 /// into both slots, so callers never have to branch on channel count. The returned spec
 /// still reports the file's original channel count.
 ///
-/// Returns an error if the file is not 16-bit PCM or 32-bit float, mono or stereo.
+/// Returns an error if the file is not 16-bit PCM or 32-bit float, mono or stereo, or if its
+/// sample rate is 0.
 pub fn read_wav(path: &str) -> Result<(WavSpec, Vec<Frame>), String> {
     let mut reader = WavReader::open(path).map_err(|e| format!("cannot open '{}': {e}", path))?;
 
@@ -51,7 +52,10 @@ pub fn read_wav(path: &str) -> Result<(WavSpec, Vec<Frame>), String> {
 /// full [`WavSpec`] let a caller pass one that disagreed with the interleaved-stereo
 /// payload - reusing a mono input's spec produced a file whose header claimed one channel
 /// while holding two.
+///
+/// Returns an error if `sample_rate` is 0, leaving `path` untouched.
 pub fn write_wav(path: &str, sample_rate: u32, frames: &[Frame]) -> Result<(), String> {
+    check_sample_rate(sample_rate)?;
     let spec = WavSpec {
         channels: 2,
         sample_rate,
@@ -94,6 +98,15 @@ fn validate_spec(spec: &WavSpec) -> Result<(), String> {
             "unsupported channel count: expected mono (1) or stereo (2), got {}",
             spec.channels
         ));
+    }
+    check_sample_rate(spec.sample_rate)
+}
+
+/// hound divides by the sample rate when it writes a header, and no DSP stage has a
+/// meaning for rate 0.
+fn check_sample_rate(sample_rate: u32) -> Result<(), String> {
+    if sample_rate == 0 {
+        return Err("unsupported sample rate: 0 Hz".to_string());
     }
     Ok(())
 }
@@ -188,6 +201,33 @@ mod tests {
         // hound refuses to write 16-bit float, so check the validator directly.
         let err = validate_spec(&spec).unwrap_err();
         assert!(err.contains("32"), "got: {err}");
+    }
+
+    #[test]
+    fn write_wav_rejects_rate_0_without_creating_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("zero.wav");
+        let err = write_wav(path.to_str().unwrap(), 0, &[[0.0, 0.0]]).unwrap_err();
+        assert!(err.contains("sample rate"), "got: {err}");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn read_wav_rejects_rate_0() {
+        let tmp = make_wav_path(WavSpec {
+            channels: 2,
+            bits_per_sample: 16,
+            sample_rate: 48000,
+            sample_format: SampleFormat::Int,
+        });
+        // hound cannot write a 0 Hz header, so patch one. Bytes 24..32 hold the sample rate
+        // and the bytes-per-second, which hound's reader requires to agree.
+        let mut bytes = std::fs::read(tmp.path()).unwrap();
+        bytes[24..32].fill(0);
+        std::fs::write(tmp.path(), bytes).unwrap();
+
+        let err = read_wav(tmp.path().to_str().unwrap()).unwrap_err();
+        assert!(err.contains("sample rate"), "got: {err}");
     }
 
     /// Float output must round-trip bit for bit, including values a 16-bit file would clamp.
