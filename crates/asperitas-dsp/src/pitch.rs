@@ -180,11 +180,12 @@ struct Candidate {
     clarity: f32,
 }
 
-/// One analysis band: a fourth-order Butterworth low-pass, a decimator, a ring of the most recent
-/// `W` decimated samples and the NSDF peak search over `N = max_lag + 2` lags.
 /// Dot product of two equal-length slices. Four independent sums, so the FPU's multiply-accumulate
 /// pipeline is not stalled on one running total: this is the tracker's inner loop.
-#[inline]
+///
+/// Kept out of line: inlined into the caller, the offsets into the tracker's buffers exceed the FPU
+/// load's immediate range, which costs about one address calculation per element.
+#[inline(never)]
 fn dot(a: &[f32], b: &[f32]) -> f32 {
     let mut sum = [0.0f32; 4];
     let (head_a, head_b) = (a.chunks_exact(4), b.chunks_exact(4));
@@ -202,6 +203,8 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     (sum[0] + sum[1]) + (sum[2] + sum[3]) + tail
 }
 
+/// One analysis band: a fourth-order Butterworth low-pass, a decimator, a ring of the most recent
+/// `W` decimated samples and the NSDF peak search over `N = max_lag + 2` lags.
 #[derive(Clone, Debug)]
 struct Band<const W: usize, const N: usize> {
     decim: usize,
