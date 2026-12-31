@@ -12,7 +12,8 @@ verified Seed3-in-Pod specifically: buttons, encoder, LEDs and both knobs all wo
 - 2 pushbuttons
 - 2 RGB LEDs
 - Stereo audio in / out on 3.5 mm
-- MIDI in / out
+- MIDI in / out - **MIDI in wants a TRS Type A** cable or DIN adapter (from Electro-Smith forum replies, not tried
+  here; see [drone mapping](#drone-mapping-as-built))
 - SD card, gate in/out
 
 ## Pin map
