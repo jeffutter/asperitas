@@ -44,6 +44,8 @@ use asperitas_pod::led::Led2;
 #[cfg(feature = "resonator")]
 use asperitas_pod::load::LoadMeter;
 #[cfg(feature = "resonator")]
+use asperitas_pod::peak::PeakHold;
+#[cfg(feature = "resonator")]
 use asperitas_pod::preset_gesture::{PresetOutcome, PresetRequest};
 #[cfg(feature = "resonator")]
 use asperitas_pod::resonator_surface::{
@@ -104,10 +106,10 @@ static KNOB_STATE: ControlState<2> = ControlState::new();
 #[cfg(feature = "resonator")]
 static CONTROL_STATE: ControlState<{ asperitas_dsp::RESONATOR_KNOB_COUNT }> = ControlState::new();
 
-/// Peak of the last audio block's input, linear, for LED 2. A single value the callback
-/// overwrites each block and the control task samples.
+/// The input's peak for LED 2 and the display. The callback records every block and the control
+/// task takes it at each LED refresh.
 #[cfg(feature = "resonator")]
-static INPUT_PEAK: AtomicU32 = AtomicU32::new(0);
+static INPUT_PEAK: PeakHold = PeakHold::new();
 
 /// The effect's follower level, walk value and effective root in hertz as of the last audio block,
 /// each an `f32` bit pattern, for the LEDs. The callback overwrites them each block and the control
@@ -146,8 +148,8 @@ impl AudioProcessor for KnobChain {
 ///
 /// Per block the callback reads the control atomics, merges host overrides (one critical section
 /// around a copy of the control floats), latches the controls, runs the tracker, root follow and
-/// modulated resonator over the block, and stores the input's peak, the follower and walk values and
-/// the effective root for the LEDs. It allocates nothing and holds no lock across the block.
+/// modulated resonator over the block, records the input's peak and stores the follower and walk
+/// values and the effective root for the LEDs. It allocates nothing and holds no lock across the block.
 #[cfg(feature = "resonator")]
 struct ResonatorChain {
     state: &'static ControlState<{ asperitas_dsp::RESONATOR_KNOB_COUNT }>,
@@ -164,10 +166,7 @@ impl AudioProcessor for ResonatorChain {
 
         let mut frames = [Frame::default(); BLOCK_LENGTH];
         decode_block(input, &mut frames);
-        let peak = frames
-            .iter()
-            .fold(0.0f32, |m, f| m.max(f[0].abs()).max(f[1].abs()));
-        INPUT_PEAK.store(peak.to_bits(), Ordering::Relaxed);
+        INPUT_PEAK.record(&frames);
         self.effect.process_block(&mut frames);
         let trace = self.effect.trace();
         FOLLOWER_LEVEL.store(trace.follower.to_bits(), Ordering::Relaxed);
@@ -273,7 +272,6 @@ async fn resonator_control_task(
     let mut last_tick = embassy_time::Instant::now();
     let mut tick: u32 = 0;
     let mut refreshes: u32 = 0;
-    let mut peak = 0.0f32;
     let mut last_led2: Option<Rgb> = None;
     let mut last_led1: Option<Rgb> = None;
     // Here rather than in thread mode, so the figures and the alarm keep up when that starves.
@@ -289,11 +287,6 @@ async fn resonator_control_task(
             state.write(surface.positions([k1, k2]));
         }
 
-        // The callback overwrites the peak every 0.67 ms; keep the largest seen over the window.
-        let sample = f32::from_bits(INPUT_PEAK.load(Ordering::Relaxed));
-        if sample > peak {
-            peak = sample;
-        }
         tick += 1;
         if tick >= LED_TICKS {
             tick = 0;
@@ -309,6 +302,7 @@ async fn resonator_control_task(
                 block_period_cycles,
                 audio::AUDIO_EXIT.load(Ordering::Relaxed) != 0,
             );
+            let peak = INPUT_PEAK.take();
             let level = led2_shown(
                 surface.preset_led(),
                 load.low(),
@@ -331,7 +325,6 @@ async fn resonator_control_task(
                     },
                 ));
             }
-            peak = 0.0;
             if last_led2 != Some(level) {
                 led2.set_channels(level.r, level.g, level.b);
                 last_led2 = Some(level);

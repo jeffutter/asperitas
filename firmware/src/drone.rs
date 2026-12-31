@@ -27,6 +27,7 @@ use asperitas_pod::encoder::ControlSurface;
 use asperitas_pod::led::Led2;
 use asperitas_pod::load::LoadMeter;
 use asperitas_pod::midi_pedal::MidiPedal;
+use asperitas_pod::peak::PeakHold;
 use asperitas_pod::resonator_surface::Rgb;
 use asperitas_pod::ticker_guard::should_reset;
 use daisy_embassy::hal::usart::RingBufferedUartRx;
@@ -53,6 +54,10 @@ static POSITIONS: ControlState<DRONE_ECHO_KNOB_COUNT> = ControlState::new();
 static STATUS: Signal<CriticalSectionRawMutex, Status> = Signal::new();
 static CHAIN: StaticCell<DroneChain> = StaticCell::new();
 
+/// The input's peak for LED 2 and the display. Not part of [`Status`], which a newer block
+/// overwrites before the control task has read it.
+static INPUT_PEAK: PeakHold = PeakHold::new();
+
 /// What the control task needs to know of one audio block. One value, so that its parts always
 /// belong together.
 #[derive(Clone, Copy)]
@@ -60,8 +65,6 @@ struct Status {
     state: PedalState,
     /// The root a press would take now.
     recent: Option<CapturedRoot>,
-    /// Peak of the input, linear.
-    peak: f32,
     /// Presses since boot.
     press: u32,
     /// Audio blocks from the last press to its root, or until now.
@@ -167,9 +170,7 @@ impl AudioProcessor for DroneChain {
 
         let mut frames = [Frame::default(); BLOCK_LENGTH];
         decode_block(input, &mut frames);
-        let peak = frames
-            .iter()
-            .fold(0.0f32, |m, f| m.max(f[0].abs()).max(f[1].abs()));
+        INPUT_PEAK.record(&frames);
         let before = self.effect.state();
         let dry = frames;
         self.analysis.process(&mut self.effect, &mut frames);
@@ -191,7 +192,6 @@ impl AudioProcessor for DroneChain {
         STATUS.signal(Status {
             state,
             recent: self.effect.recent_root(),
-            peak,
             press: self.press,
             waited_blocks: self.waited_blocks,
         });
@@ -287,12 +287,10 @@ pub async fn drone_control_task(
     let mut status = Status {
         state: PedalState::Up,
         recent: None,
-        peak: 0.0,
         press: 0,
         waited_blocks: 0,
     };
     let mut logged_press = 0;
-    let mut peak = 0.0f32;
     let mut last_led1: Option<Rgb> = None;
     let mut last_led2: Option<Rgb> = None;
     // Here rather than in thread mode, so the alarm keeps up when that starves.
@@ -321,8 +319,6 @@ pub async fn drone_control_task(
 
         if let Some(new) = STATUS.try_take() {
             status = new;
-            // The callback runs every 0.67 ms; keep the largest peak seen between refreshes.
-            peak = peak.max(status.peak);
             if status.press != logged_press && !matches!(status.state, PedalState::Waiting { .. }) {
                 logged_press = status.press;
                 log_press(&status);
@@ -341,6 +337,7 @@ pub async fn drone_control_task(
                 block_period_cycles,
                 audio::AUDIO_EXIT.load(Ordering::Relaxed) != 0,
             );
+            let peak = INPUT_PEAK.take();
             if refreshes.is_multiple_of(LOAD_LOG_REFRESHES) {
                 info!(
                     "Load: worst block {} %, lowest idle {} %, longest root analysis {} ms, audio {}",
@@ -375,7 +372,6 @@ pub async fn drone_control_task(
                 refreshes,
                 surface.echo_led(),
             );
-            peak = 0.0;
             if last_led2 != Some(shown) {
                 led2.set_channels(shown.r, shown.g, shown.b);
                 last_led2 = Some(shown);

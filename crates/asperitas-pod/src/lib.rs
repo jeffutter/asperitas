@@ -34,6 +34,9 @@ pub mod ticker_guard;
 // Processor load arithmetic. Pure logic, host-testable.
 pub mod load;
 
+// The input peak held for the meter and the clip LED. Pure logic, host-testable.
+pub mod peak;
+
 // Host override of knob values, upstream of DSP smoothing. Pure logic, host-testable.
 pub mod knob_override;
 
