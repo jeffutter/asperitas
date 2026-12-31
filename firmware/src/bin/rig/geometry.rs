@@ -95,8 +95,9 @@ pub(crate) const WINDOW_BYTES: usize = match WINDOW {
 };
 
 /// Backstop past a ring fill's expected end, in seconds. The producer's disarm is what closes a
-/// ring fill; this deadline only fires if it never comes (audio stopped mid-window), so the run still
-/// judges and dumps what it holds instead of waiting forever, and the judge reports the shortfall.
+/// ring fill; this deadline only fires if it never comes and audio reported no error (a reported
+/// error closes the window at once), so the run still judges and dumps what it holds instead of
+/// waiting forever, and the judge reports the shortfall.
 const RING_FILL_BACKSTOP_SECONDS: usize = 10;
 
 /// Seconds after arming at which the timeline closes the window if nothing closed it sooner.

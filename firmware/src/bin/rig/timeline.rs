@@ -13,7 +13,9 @@
 //!             - or earlier, if the ring fills and the producer disarms itself on overrun
 //!             A ring-fill build (`ASP_RIG_CAPTURE_SECONDS=ring`) has no window of seconds: that
 //!             overrun is how it ends, after exactly RING_BLOCKS, ~349.5 s. Its deadline is only a
-//!             backstop (RING_FILL_BACKSTOP_SECONDS past the ring's capacity) for audio that stops.
+//!             backstop (RING_FILL_BACKSTOP_SECONDS past the ring's capacity) for audio that stalls
+//!             without reporting an error.
+//!             - or at once, if audio ends with an error (AUDIO_EXIT): the block it was in is left out
 //!   then      judge the window; a one-shot build checks the stimulus fit and emits STIMSTART; dump
 //!             every captured block in ring order, emit DUMPEND
 //!   after     idle; CAPSTAT keeps reporting once a second
@@ -40,10 +42,16 @@ use asperitas_firmware::audio::{self, TimeBase};
 use asperitas_logging::{error, info};
 use core::sync::atomic::Ordering;
 
+/// Whether the audio path has ended with an error. No callback runs after that, so the producer's
+/// state is final.
+fn audio_ended() -> bool {
+    audio::AUDIO_EXIT.load(Ordering::Relaxed) != 0
+}
+
 /// Run the timeline above once, then idle. `one_shot` is the stimulus's `one_shot_samples`.
 pub(crate) async fn run_capture(ring: Ring, time_base: TimeBase, one_shot: Option<u32>) {
     while !AUDIO_STARTED.load(Ordering::Relaxed) {
-        if audio::AUDIO_EXIT.load(Ordering::Relaxed) != 0 {
+        if audio_ended() {
             error!("rig: audio never started; nothing to capture");
             return;
         }
@@ -62,15 +70,23 @@ pub(crate) async fn run_capture(ring: Ring, time_base: TimeBase, one_shot: Optio
 
     let deadline =
         embassy_time::Instant::now() + embassy_time::Duration::from_secs(DEADLINE_SECONDS as u64);
-    while ARMED.load(Ordering::Acquire) && embassy_time::Instant::now() < deadline {
+    while ARMED.load(Ordering::Acquire) && !audio_ended() && embassy_time::Instant::now() < deadline
+    {
         embassy_time::Timer::after_millis(CONTROL_POLL_MS).await;
     }
     ARMED.store(false, Ordering::Release);
     // The producer checks ARMED only at a block boundary, and it runs at P6 above this code, so
     // after the store above it can start no new block: waiting for FILLING to clear waits for the
-    // one block in flight, at most 341 ms.
-    while FILLING.load(Ordering::Acquire) {
+    // one block in flight, at most 341 ms. If audio has ended, that block never completes; PRODUCED
+    // counts only full blocks, so it is left out below.
+    while FILLING.load(Ordering::Acquire) && !audio_ended() {
         embassy_time::Timer::after_millis(CONTROL_POLL_MS).await;
+    }
+    if audio_ended() {
+        error!(
+            "rig: audio ended (exit {}); judging and dumping the blocks that landed",
+            audio::AUDIO_EXIT.load(Ordering::Relaxed)
+        );
     }
 
     let end_block = PRODUCED.load(Ordering::Acquire);
