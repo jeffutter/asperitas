@@ -5,13 +5,14 @@
 //!
 //! # Algorithm
 //!
-//! The walk moves between random targets in `[-1, 1]`. A phase in `[0, 1)` advances by
-//! `rate_hz / sample_rate_hz` per sample. The output is
+//! The walk moves between random targets in `[-1, 1]`. A phase, a `u32` fraction of a cycle,
+//! advances by `rate_hz / sample_rate_hz` of a cycle per sample. The output is
 //! `from + (to - from) * smoothstep(phase)` with `smoothstep(p) = 3p^2 - 2p^3`, which has zero
 //! slope at both ends, so the output has no corners where one segment hands over to the next.
-//! When the phase passes 1 the remainder is carried (never reset to 0), `from` becomes `to` and a
-//! new `to` is drawn, so a segment lasts exactly `1 / rate_hz` seconds on average at any sample
-//! rate.
+//! When the phase wraps the remainder is carried (never reset to 0), `from` becomes `to` and a
+//! new `to` is drawn, so a segment lasts on average `1 / rate_hz` seconds at any sample rate, to
+//! within the rounding of the step to 2^-32 of a cycle. A fixed-point phase advances by the same
+//! amount wherever it is, so a slow walk at a high sample rate does not stall.
 //!
 //! # Guarantees
 //!
@@ -20,10 +21,10 @@
 //! - Step: the largest change between consecutive samples is at most
 //!   `3 * rate_hz / sample_rate_hz` ([`RandomWalk::max_step`]): smoothstep's slope is at most 1.5
 //!   and two targets are at most 2 apart.
-//! - Determinism: all random state is `u32` and moves with wrapping integer operations, and a
-//!   draw becomes a float by an exact conversion of 24 bits, so the same seed gives the same bits
-//!   on the host and on the device. The sequence does not depend on how the samples are split into
-//!   blocks. [`RandomWalk::reset`] restores the exact state [`RandomWalk::new`] built.
+//! - Determinism: the phase and all random state are `u32` and move with wrapping integer
+//!   operations, and either becomes a float by an exact conversion of 24 bits, so the same seed
+//!   gives the same bits on the host and on the device. The sequence does not depend on how the
+//!   samples are split into blocks. [`RandomWalk::reset`] restores the exact state [`RandomWalk::new`] built.
 //! - Statistics: the targets are independent and uniform, so the mean is 0 and the wander time
 //!   scales with `1 / rate_hz`, independent of the sample rate.
 //!
@@ -35,6 +36,9 @@
 
 use crate::param::{ParamSpec, Taper};
 use crate::smooth::clean;
+
+/// One cycle of the `u32` phase.
+const CYCLE: f32 = 4_294_967_296.0;
 
 /// Parameter table for [`RandomWalk`]; the only source of its range, taper and default. The seed
 /// is a construction input, not a parameter.
@@ -84,9 +88,10 @@ pub struct RandomWalk {
     seed: u32,
     /// Requested rate, kept so `set_params` and `set_sample_rate` commute.
     rate_hz: f32,
-    increment: f32,
+    /// Phase step per sample, in 2^-32 of a cycle.
+    increment: u32,
     rng: u32,
-    phase: f32,
+    phase: u32,
     from: f32,
     to: f32,
     out: f32,
@@ -100,9 +105,9 @@ impl RandomWalk {
             sample_rate_hz: 48_000.0,
             seed,
             rate_hz: RANDOM_WALK_PARAMS[0].default,
-            increment: 0.0,
+            increment: 0,
             rng: 0,
-            phase: 0.0,
+            phase: 0,
             from: 0.0,
             to: 0.0,
             out: 0.0,
@@ -114,8 +119,10 @@ impl RandomWalk {
     }
 
     fn update_increment(&mut self) {
-        // At most one segment per sample, so the phase carry below stays below 1.
-        self.increment = (self.rate_hz / self.sample_rate_hz).min(1.0);
+        // Rounded to the nearest step. The cast saturates, so there is at most one segment per
+        // sample.
+        let cycles = (self.rate_hz / self.sample_rate_hz).min(1.0);
+        self.increment = (cycles * CYCLE + 0.5) as u32;
     }
 
     /// Retarget to a new sample rate; a rate that is not positive and finite is ignored.
@@ -135,7 +142,7 @@ impl RandomWalk {
     /// The bound on the change between two consecutive samples at the current rate and sample
     /// rate: `3 * rate_hz / sample_rate_hz`.
     pub fn max_step(&self) -> f32 {
-        3.0 * self.increment
+        3.0 * (self.increment as f32 / CYCLE)
     }
 
     fn next_target(&mut self) -> f32 {
@@ -151,13 +158,14 @@ impl RandomWalk {
     /// Advance by one sample and return the value, in `[-1, 1]`.
     #[inline]
     pub fn tick(&mut self) -> f32 {
-        self.phase += self.increment;
-        if self.phase >= 1.0 {
-            self.phase -= 1.0;
+        let (phase, wrapped) = self.phase.overflowing_add(self.increment);
+        self.phase = phase;
+        if wrapped {
             self.from = self.to;
             self.to = self.next_target();
         }
-        let p = self.phase.clamp(0.0, 1.0);
+        // 24 bits convert to f32 exactly; this maps to [0, 1 - 2^-24].
+        let p = (self.phase >> 8) as f32 / 16_777_216.0;
         let s = p * p * (3.0 - 2.0 * p);
         self.out = (self.from + (self.to - self.from) * s).clamp(-1.0, 1.0);
         self.out
@@ -178,7 +186,7 @@ impl RandomWalk {
     /// Return to the start of the seed's sequence, keeping the rate and sample rate.
     pub fn reset(&mut self) {
         self.rng = scramble(self.seed);
-        self.phase = 0.0;
+        self.phase = 0;
         self.from = 0.0;
         self.out = 0.0;
         self.to = self.next_target();
@@ -286,6 +294,22 @@ mod tests {
         for v in run(&mut w, 1000) {
             assert!((-1.0..=1.0).contains(&v));
         }
+    }
+
+    /// A segment at 0.01 Hz and 384 kHz is 38.4 million samples, and one phase step is too small
+    /// to add to an `f32` phase of one half.
+    #[test]
+    fn the_slowest_walk_advances_at_a_high_sample_rate() {
+        let mut w = RandomWalk::new(384_000.0, 4, &params(RANDOM_WALK_PARAMS[0].min));
+        let first = w.to;
+        for _ in 0..38_016_000 {
+            w.tick();
+        }
+        assert_eq!(w.from, 0.0, "the first segment ended early");
+        for _ in 38_016_000..38_784_000 {
+            w.tick();
+        }
+        assert_eq!(w.from, first, "the first segment never ended");
     }
 
     #[test]

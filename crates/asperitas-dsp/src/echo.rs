@@ -380,12 +380,12 @@ impl Softener {
     /// `x`, its attack ducked by `amount` of the way. Never louder than `x`.
     #[inline]
     fn tick(&mut self, x: f32, amount: f32) -> f32 {
-        self.peak = (self.peak * self.peak_keep).max(x.abs());
-        self.slow = if self.peak < self.slow {
+        self.peak = sanitize((self.peak * self.peak_keep).max(x.abs()));
+        self.slow = sanitize(if self.peak < self.slow {
             self.peak
         } else {
             self.slow + self.rise * (self.peak - self.slow)
-        };
+        });
         let target = ((self.slow + SOFTEN_FLOOR) / (self.peak + SOFTEN_FLOOR)).min(1.0);
         x * (1.0 - amount * (1.0 - target))
     }
@@ -1068,6 +1068,21 @@ mod tests {
         let peak = |r: core::ops::Range<usize>| out[r].iter().fold(0.0f32, |m, v| m.max(v.abs()));
         assert!(peak(0..480) < 0.15, "{}", peak(0..480));
         assert!(peak(24_000..48_000) > 0.46, "{}", peak(24_000..48_000));
+    }
+
+    #[test]
+    fn soften_leaves_no_subnormal_state_after_silence() {
+        // The echo runs the softener at half rate.
+        for fs in [FS / 2.0, FS] {
+            let mut softener = Softener::new(fs);
+            for x in sine(220.0, fs as usize) {
+                softener.tick(x, 1.0);
+            }
+            for _ in 0..10 * fs as usize {
+                softener.tick(0.0, 1.0);
+            }
+            assert_eq!([softener.peak, softener.slow], [0.0; 2], "{fs}");
+        }
     }
 
     #[test]

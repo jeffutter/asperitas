@@ -175,10 +175,10 @@ Code: `crates/asperitas-dsp/src/random_walk.rs`, exported as `RandomWalk`, `Rand
 `RANDOM_WALK_PARAMS`. A mono, `no_std`, allocation-free slowly wandering control value: a
 modulation source, not a `Processor`. The modulation stage below routes it to spread.
 
-The walk moves between random targets in -1..1. A phase advances by `rate_hz / sample_rate` per
-sample; the output is `from + (to - from) * smoothstep(phase)`, and when the phase passes 1 the
-remainder is carried, `from` becomes `to` and a new target is drawn. Smoothstep has zero slope at
-both ends, so segments join without corners.
+The walk moves between random targets in -1..1. A phase, a `u32` fraction of a cycle, advances by
+`rate_hz / sample_rate` of a cycle per sample; the output is `from + (to - from) * smoothstep(phase)`,
+and when the phase wraps the remainder is carried, `from` becomes `to` and a new target is drawn.
+Smoothstep has zero slope at both ends, so segments join without corners.
 
 | Name | Unit | Range | Taper | Default |
 |------|------|-------|-------|---------|

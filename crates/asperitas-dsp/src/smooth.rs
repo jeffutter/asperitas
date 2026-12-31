@@ -55,7 +55,7 @@ pub(crate) fn clean(v: f32, spec: &ParamSpec) -> f32 {
 /// Exponential smoother for a single floating-point value.
 ///
 /// Derived from a time constant (milliseconds): the value reaches ~63 % of a step change
-/// after `time_ms` milliseconds at the current sample rate.
+/// after `time_ms` milliseconds at the current sample rate, and in the end exactly the target.
 pub(crate) struct Smoother {
     current: f32,
     target: f32,
@@ -90,7 +90,13 @@ impl Smoother {
 
     /// Advance the smoother by one sample and return the smoothed value.
     pub fn advance(&mut self) -> f32 {
-        self.current = sanitize(self.current + self.alpha * (self.target - self.current));
+        let next = self.current + self.alpha * (self.target - self.current);
+        // Close to the target the step rounds to nothing, which would leave the value short of it.
+        self.current = sanitize(if next == self.current {
+            self.target
+        } else {
+            next
+        });
         self.current
     }
 
@@ -126,6 +132,25 @@ mod tests {
             let keep = x.is_finite() && x.abs() >= FLUSH_THRESHOLD;
             let want = if keep { x } else { 0.0 };
             assert_eq!(sanitize(x).to_bits(), want.to_bits(), "{x}");
+        }
+    }
+
+    #[test]
+    fn smoother_reaches_its_target_exactly() {
+        let (low, high) = (libm::logf(110.0), libm::logf(220.0));
+        for fs in [48_000.0, 384_000.0] {
+            for (from, to) in [(low, high), (high, low)] {
+                let mut smoother = Smoother::new(from, 50.0, fs);
+                smoother.set_target(to);
+                for _ in 0..10 * fs as usize {
+                    smoother.advance();
+                }
+                assert_eq!(
+                    smoother.current.to_bits(),
+                    to.to_bits(),
+                    "{fs}: {from} to {to}"
+                );
+            }
         }
     }
 }
