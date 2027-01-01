@@ -406,7 +406,8 @@ glide or offset), so a bank driven by the stage is bit-identical to one driven b
 ### Added latency
 
 Tracking adds the tracker's onset latency (4 ms at 1760 Hz to 52 ms at 41 Hz, from
-`docs/reference/pitch-tracker.md`), up to one 32-frame block (0.67 ms at 48 kHz) and the glide.
+`docs/reference/pitch-tracker.md`), one to two 32-frame blocks (0.67 to 1.33 ms at 48 kHz: the root of a
+block comes from input before it) and the glide.
 Measured with sine notes through the tracker and the stage (`root_follow_tests.rs`, 220 Hz to 330 Hz,
 a 7 semitone change): the root is within 20 cents of the new note 145 ms after the change, of which
 the glide is most (about 3.5 time constants, 70 ms, to cover 7 semitones to within 0.2). The
@@ -509,7 +510,8 @@ flash slots ([daisy-pod.md](daisy-pod.md#presets)).
 
 `asperitas-cli process in.wav out.wav --processor resonator [--params key=value ...]` renders a clip
 through `TrackedResonator` (`asperitas-dsp/src/tracked_resonator.rs`): the pitch tracker, the
-root-follow stage and the modulated resonator, run in that order once per 32-frame block. With
+root-follow stage and the modulated resonator. The root steps once per 32-frame block, from the
+input before that block, so the output does not depend on how the stream is chunked. With
 `root_source` manual and both depths 0 this is bit-identical to the bank alone. With `root_source`
 tracked the root lags the note by the tracker latency ([pitch-tracker.md](pitch-tracker.md)) plus the
 glide; the stage does not compensate. The output is stereo at the input's rate. `--params` takes the real-unit keys of

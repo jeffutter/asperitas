@@ -1070,7 +1070,7 @@ mod tests {
     #[test]
     fn low_pitched_resonator_capture_is_within_tolerance() {
         let taken = Capture::from_console_zst(root(
-            "captures/ASP-163.2/2026-12-24-rig-octave_mandolin_fast_run.console.zst",
+            "captures/ASP-218/2026-12-31-rig-octave_mandolin_fast_run.console.zst",
         ))
         .unwrap();
         let raw = std::fs::read(root("audio/instruments/octave_mandolin_fast_run.wav")).unwrap();

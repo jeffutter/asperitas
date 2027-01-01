@@ -7,7 +7,7 @@
 //! ([`Controls`]), so the rig measures what `main` ships and no knob mapping lives outside
 //! `asperitas-dsp`. The resonator is driven by all of [`ResonatorControls`]' normalised
 //! positions, modulation depths, rates and root source included, through `set_controls` before
-//! each block, and processes in chunks of [`BLOCK_FRAMES`], as the offline render does.
+//! each block.
 //!
 //! The pedal drone is driven by `PedalDroneControls`' positions, so the pedal is knob 3.
 //! [`ReplayFx::process`] analyses roots on the spot, as a host may. The rig's callback may not: it
@@ -17,7 +17,7 @@
 //! first [`FxKind::knob_count`] of them. State is held by value, so selecting a stage allocates
 //! nothing.
 
-use asperitas_dsp::asperitas::{Asperitas, Controls, BLOCK_FRAMES, KNOB_COUNT};
+use asperitas_dsp::asperitas::{Asperitas, Controls, KNOB_COUNT};
 #[cfg(feature = "pedal-drone")]
 use asperitas_dsp::pedal_drone::{PedalDrone, PedalDroneControls, PEDAL_DRONE_KNOB_COUNT};
 use asperitas_dsp::processor::{Frame, Processor};
@@ -232,11 +232,7 @@ impl ReplayFx {
         match self.kind {
             FxKind::Bypass => {}
             FxKind::Patch => self.patch.process_block(frames),
-            FxKind::Resonator => {
-                for chunk in frames.chunks_mut(BLOCK_FRAMES) {
-                    self.resonator.process_block(chunk);
-                }
-            }
+            FxKind::Resonator => self.resonator.process_block(frames),
             #[cfg(feature = "pedal-drone")]
             FxKind::PedalDrone => self.drone.process_block(frames),
         }
@@ -263,6 +259,7 @@ impl ReplayFx {
 mod tests {
     extern crate std;
     use super::*;
+    use asperitas_dsp::asperitas::BLOCK_FRAMES;
     use asperitas_dsp::resonator_bank::Resonator;
     use std::vec::Vec;
 
@@ -441,6 +438,29 @@ mod tests {
         fx.set_knobs([0.4, 0.9]);
         let after = run_block(&mut fx);
         assert_ne!(bits(&before), bits(&after));
+    }
+
+    #[test]
+    fn tracked_resonator_does_not_depend_on_the_chunk_size() {
+        let tracked = ResonatorControls::from_values(&[("root_source", 2.0)])
+            .unwrap()
+            .positions;
+        let input: Vec<Frame> = (0..16_000)
+            .map(|n| {
+                let v = if (n / 109) % 2 == 0 { 0.4 } else { -0.4 };
+                [v, v]
+            })
+            .collect();
+        let render = |size: usize| {
+            let mut fx = ReplayFx::new();
+            fx.select(FxKind::Resonator, tracked);
+            let mut out = input.clone();
+            for chunk in out.chunks_mut(size) {
+                fx.process(chunk);
+            }
+            bits(&out)
+        };
+        assert_eq!(render(1), render(BLOCK_FRAMES));
     }
 
     #[test]

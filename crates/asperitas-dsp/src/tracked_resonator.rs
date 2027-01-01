@@ -4,18 +4,19 @@
 //!
 //! # Order of work
 //!
-//! [`TrackedResonator::process_block`] takes a chunk of at most [`BLOCK_FRAMES`] frames (the
-//! caller splits a clip on the block grid, as `Automation::for_each_block` does). For each chunk:
+//! [`TrackedResonator::process_block`] takes any number of frames and works on a grid of
+//! [`BLOCK_FRAMES`] frames counted from the last reset, so the output does not depend on how the
+//! caller splits a stream:
 //!
-//! 1. the tracker is fed the mono mean of the chunk's input, non-finite samples counting as
-//!    silence;
-//! 2. [`RootFollow::process_block`] runs once with the tracker's estimate and confidence;
-//! 3. with tracking on, the result becomes the base root of the modulated resonator;
-//! 4. the chunk is processed.
+//! 1. at the start of each block, [`RootFollow::process_block`] runs once with the tracker's
+//!    estimate and confidence;
+//! 2. the tracker is fed the mono mean of the input, non-finite samples counting as silence;
+//! 3. with tracking on, that block's root is the base root of the modulated resonator;
+//! 4. the frames are processed.
 //!
-//! The root therefore reflects input up to and including the current chunk, and the tracker's own
-//! latency (see `docs/reference/pitch-tracker.md`) and the glide of [`RootFollow`] come on top; the
-//! stage does not compensate for either.
+//! The root therefore reflects input before the current block, and the tracker's own latency (see
+//! `docs/reference/pitch-tracker.md`) and the glide of [`RootFollow`] come on top; the stage does
+//! not compensate for any of it.
 //!
 //! # Tracking off
 //!
@@ -57,6 +58,10 @@ pub struct TrackedResonator {
     /// What was last handed to the stage, to skip a redundant `set_params`.
     applied: ModulationParams,
     mono: [f32; BLOCK_FRAMES],
+    /// Position in the current block of the grid.
+    frames: usize,
+    /// The followed root of the current block.
+    root: f32,
 }
 
 impl TrackedResonator {
@@ -75,6 +80,8 @@ impl TrackedResonator {
             applied: modulation.clone(),
             modulation,
             mono: [0.0; BLOCK_FRAMES],
+            frames: 0,
+            root: 0.0,
         }
     }
 
@@ -104,6 +111,7 @@ impl TrackedResonator {
     /// Forget all signal history (tracker, root glide, follower, walk, ring) and start from the
     /// controls in force with no smoothing ramp, as [`new`](Self::new) does.
     pub fn reset(&mut self) {
+        self.frames = 0;
         self.tracker.reset();
         self.root_follow.reset();
         self.stage.set_params(&self.modulation);
@@ -120,29 +128,33 @@ impl TrackedResonator {
         self.stage.snap_params();
     }
 
-    /// Process a chunk of at most [`BLOCK_FRAMES`] frames in place.
+    /// Process any number of frames in place.
     pub fn process_block(&mut self, block: &mut [Frame]) {
-        assert!(
-            block.len() <= BLOCK_FRAMES,
-            "chunk of {} frames exceeds a block of {BLOCK_FRAMES}",
-            block.len()
-        );
-        for (m, f) in self.mono.iter_mut().zip(block.iter()) {
-            *m = 0.5 * (sanitize(f[0]) + sanitize(f[1]));
+        let mut rest = block;
+        while !rest.is_empty() {
+            if self.frames == 0 {
+                self.root = self
+                    .root_follow
+                    .process_block(self.tracker.estimate_hz(), self.tracker.confidence());
+            }
+            let n = (BLOCK_FRAMES - self.frames).min(rest.len());
+            let (chunk, tail) = core::mem::take(&mut rest).split_at_mut(n);
+            for (m, f) in self.mono.iter_mut().zip(chunk.iter()) {
+                *m = 0.5 * (sanitize(f[0]) + sanitize(f[1]));
+            }
+            self.tracker.process_block(&self.mono[..n]);
+            let mut params = self.modulation.clone();
+            if self.follow.tracking {
+                params.base.root_hz = self.root;
+            }
+            if params != self.applied {
+                self.stage.set_params(&params);
+                self.applied = params;
+            }
+            self.stage.process_block(chunk);
+            self.frames = (self.frames + n) % BLOCK_FRAMES;
+            rest = tail;
         }
-        self.tracker.process_block(&self.mono[..block.len()]);
-        let root = self
-            .root_follow
-            .process_block(self.tracker.estimate_hz(), self.tracker.confidence());
-        let mut params = self.modulation.clone();
-        if self.follow.tracking {
-            params.base.root_hz = root;
-        }
-        if params != self.applied {
-            self.stage.set_params(&params);
-            self.applied = params;
-        }
-        self.stage.process_block(block);
     }
 
     /// The signals as of the latest block.
@@ -233,6 +245,25 @@ mod tests {
         assert_ne!(bits(&plain), bits(&modulated));
         assert!(traces.iter().any(|t| t.follower > 0.0));
         assert!(traces.iter().any(|t| t.walk != 0.0));
+    }
+
+    #[test]
+    fn output_does_not_depend_on_the_chunk_size() {
+        let c = controls(&[
+            ("root_source", 2.0),
+            ("follower_depth", 0.5),
+            ("walk_depth", 0.5),
+        ]);
+        let input = two_notes();
+        let (want, _) = run(&c, &input);
+        for size in [1, 7, 48] {
+            let mut stage = TrackedResonator::new(FS, &c);
+            let mut got = input.clone();
+            for chunk in got.chunks_mut(size) {
+                stage.process_block(chunk);
+            }
+            assert_eq!(bits(&got), bits(&want), "chunks of {size}");
+        }
     }
 
     #[test]
