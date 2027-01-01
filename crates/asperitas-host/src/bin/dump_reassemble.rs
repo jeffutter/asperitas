@@ -29,7 +29,7 @@
 //! - **The exit code is a verdict.** `0` means the capture holds the whole dump and proved it. `1`
 //!   means some block was incomplete, conflicted, short, or checksum-wrong, a frame failed its own
 //!   CRC, or a whole-capture rule of
-//!   [`Completeness`](asperitas_host::completeness::Completeness) broke. `2` means the run itself
+//!   [`Completeness`] broke. `2` means the run itself
 //!   failed: the input could not be read, which leaves the capture unexamined, or the `--out` file
 //!   could not be written or flushed (a closed pipe included), which leaves the PCM incomplete. `2`
 //!   outranks `1`. A rig that gates on this tool needs a code that means *no*, so reporting-only
